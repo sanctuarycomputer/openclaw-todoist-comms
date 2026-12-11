@@ -1,18 +1,37 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMuteList, RECHECK_MS } from "../src/mutes.js";
 import { createLoopBreaker, resolveLoopGuardConfig, loopAlertText, LOOP_BREAKER_BY, DEFAULT_CRITICAL_TO } from "../src/loop-breaker.js";
 import { ALERT_HEADER } from "../src/consumer.js";
 
+// twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
+const tempDirs = [];
+const tempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+after(() => {
+  const errors = [];
+  for (const dir of tempDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, `twist-plugin-399: ${errors.length} temp folder(s) not removed`);
+});
+
 const NOW = Date.parse("2026-11-11T12:00:00Z");
 const CONFIG = { enabled: true, maxTurns: 40, windowMinutes: 30, muteHours: 6 };
 const item = (peerId, over = {}) => ({ id: `x:${Math.random()}`, kind: "conv", peerId, senderId: 99, senderName: "Help Desk", ...over });
 
 function setup({ config = CONFIG, file } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "twistlb-"));
+  const dir = tempDir("twistlb-");
   const path = join(dir, "twist-muted.json");
   if (file) writeFileSync(path, JSON.stringify(file));
   const clock = { t: NOW };

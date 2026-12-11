@@ -1,11 +1,30 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWebhookTrace, DEFAULT_TRACE_MAX_BYTES } from "../src/webhook-trace.js";
 
-const tracePath = (name = "webhook-trace.jsonl") => join(mkdtempSync(join(tmpdir(), "twist-trace-")), name);
+// twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
+const tempDirs = [];
+const tempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+after(() => {
+  const errors = [];
+  for (const dir of tempDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, `twist-plugin-399: ${errors.length} temp folder(s) not removed`);
+});
+
+const tracePath = (name = "webhook-trace.jsonl") => join(tempDir("twist-trace-"), name);
 const lines = (p) => readFileSync(p, "utf8").trim().split("\n").filter(Boolean);
 
 test("trace: appends one JSON line per accepted hint", async () => {
@@ -31,7 +50,7 @@ test("trace: an absent eventTs is simply omitted, never written as null/NaN", as
 });
 
 test("trace: creates its directory on first write (fresh install)", async () => {
-  const p = join(mkdtempSync(join(tmpdir(), "twist-trace-")), "nested", "deeper", "trace.jsonl");
+  const p = join(tempDir("twist-trace-"), "nested", "deeper", "trace.jsonl");
   const trace = createWebhookTrace(p);
   await trace.record({ t: 1, k: "thread:1" });
   await trace.idle();
@@ -88,7 +107,7 @@ test("trace: picks up the size of a pre-existing file rather than starting from 
 
 test("trace: a write failure is contained, logged once, and never throws at the caller", async () => {
   // A directory where the file should be: every append fails.
-  const dir = mkdtempSync(join(tmpdir(), "twist-trace-"));
+  const dir = tempDir("twist-trace-");
   const logs = [];
   const trace = createWebhookTrace(dir, { log: (m) => logs.push(m) });
 

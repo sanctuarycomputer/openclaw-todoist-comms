@@ -1,10 +1,29 @@
 // test/queue.test.js
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQueueStore } from "../src/queue.js";
+
+// twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
+const tempDirs = [];
+const tempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+after(() => {
+  const errors = [];
+  for (const dir of tempDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, `twist-plugin-399: ${errors.length} temp folder(s) not removed`);
+});
 
 const T0 = 1_785_900_000_000;
 function item(id, over = {}) {
@@ -16,7 +35,7 @@ function item(id, over = {}) {
   };
 }
 function freshStore() {
-  const dir = mkdtempSync(join(tmpdir(), "twistq-"));
+  const dir = tempDir("twistq-");
   return { path: join(dir, "queue.json"), dir };
 }
 
@@ -129,7 +148,7 @@ test("selectClaimable: oldest first, skips busy peers, honors backoff and slots"
 });
 
 test("whenPersisted resolves only once pending writes are durable", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "twistq-"));
+  const dir = tempDir("twistq-");
   const store = createQueueStore(join(dir, "queue.json"));
   await store.load();
 
@@ -142,7 +161,7 @@ test("whenPersisted resolves only once pending writes are durable", async () => 
 });
 
 test("whenPersisted is safe to call before anything has been written", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "twistq-"));
+  const dir = tempDir("twistq-");
   const store = createQueueStore(join(dir, "queue.json"));
   await store.load();
   await store.whenPersisted(); // resolves; nothing to wait for
@@ -151,7 +170,7 @@ test("whenPersisted is safe to call before anything has been written", async () 
 // An enqueue that adds nothing does no write of its own, but must still report the
 // durability state of writes already in flight — that is the whole point of the accessor.
 test("whenPersisted reflects an in-flight write even when the caller added nothing", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "twistq-"));
+  const dir = tempDir("twistq-");
   const store = createQueueStore(join(dir, "queue.json"));
   await store.load();
 

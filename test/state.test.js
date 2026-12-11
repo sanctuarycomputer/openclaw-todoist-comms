@@ -1,15 +1,34 @@
 // test/state.test.js — cursor store durability. The cursor is "only" a refetch bound, but
 // a corrupt file that throws on load boot-loops the account, and a torn write can hand the
 // producer a cursor that never existed.
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCursorStore } from "../src/state.js";
 
+// twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
+const tempDirs = [];
+const tempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+after(() => {
+  const errors = [];
+  for (const dir of tempDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, `twist-plugin-399: ${errors.length} temp folder(s) not removed`);
+});
+
 const T0 = 1_785_900_000_000;
-const freshPath = () => join(mkdtempSync(join(tmpdir(), "twists-")), "cursors.json");
+const freshPath = () => join(tempDir("twists-"), "cursors.json");
 
 test("corrupt cursor file is quarantined, not fatal: store loads empty and stays usable", async () => {
   const path = freshPath();

@@ -1,11 +1,30 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQueueStore } from "../src/queue.js";
 import { createConsumer, BACKOFF_MS, MAX_ATTEMPTS, MAX_GLOBAL_TURNS, HIGH_WATER, HUNG_TURN_ALERT_MS, REPLAY_HORIZON_MS, isPermanentError, syncSkipReason } from "../src/consumer.js";
 import { storageAlertText, isRepeatIncident, incidentKey, ALERT_HEADER, backlogAlertText, hungTurnAlertText } from "../src/consumer.js";
+
+// twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
+const tempDirs = [];
+const tempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+after(() => {
+  const errors = [];
+  for (const dir of tempDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, `twist-plugin-399: ${errors.length} temp folder(s) not removed`);
+});
 
 const BOT = 634870;
 const T0 = 1_785_900_000_000;
@@ -20,7 +39,7 @@ function baseItem(id, over = {}) {
   };
 }
 async function harness({ items = [], clock = { t: T0 }, runTurn, probe, classifyPeer, admission, queue: sharedQueue, inFlight, calls: sharedCalls, isBotSender, isMuted, loopBreaker } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "twistc-"));
+  const dir = tempDir("twistc-");
   const queue = sharedQueue ?? createQueueStore(join(dir, "queue.json"));
   if (!sharedQueue) await queue.load();
   await queue.enqueueAll(items, clock.t);

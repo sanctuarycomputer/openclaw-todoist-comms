@@ -1,7 +1,7 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import * as nodeFs from "node:fs";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendUrgentWake, MAX_LINE_BYTES, subjectOfPeer, urgentDir, writeBots } from "../src/urgent-wakes.js";
@@ -9,12 +9,31 @@ import { createMuteList } from "../src/mutes.js";
 import { createBotSenders, MISS_REFRESH_MS, USERS_TTL_MS } from "../src/bot-senders.js";
 import { createCriticalNotifier, createLoopBreaker, loopAlertText } from "../src/loop-breaker.js";
 
+// twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
+const tempDirs = [];
+const tempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+after(() => {
+  const errors = [];
+  for (const dir of tempDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, `twist-plugin-399: ${errors.length} temp folder(s) not removed`);
+});
+
 // Stacksbot's docs/contracts/urgent.md 1.0 fake, vendored byte for byte from
 // scripts/stacksbot-sync/test/fixtures/urgent/wakes-sample.jsonl.
 const FIXTURE = new URL("./fixtures/urgent/wakes-sample.jsonl", import.meta.url);
 const NOW = Date.parse("2026-11-13T12:00:00Z");
 
-const tmp = () => mkdtempSync(join(tmpdir(), "tw-urgent-"));
+const tmp = () => tempDir("tw-urgent-");
 const wakesOf = (dir, day = "2026-11-13") => {
   const p = join(dir, "urgent", `wakes-${day}.jsonl`);
   return existsSync(p) ? readFileSync(p, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];

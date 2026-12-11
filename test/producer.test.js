@@ -1,6 +1,6 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQueueStore } from "../src/queue.js";
@@ -8,6 +8,25 @@ import { createCursorStore } from "../src/state.js";
 import { createProducer, MAX_PAGES_PER_POLL } from "../src/producer.js";
 import { createBotSenders, ADA_BOT_USER_ID, MISS_REFRESH_MS } from "../src/bot-senders.js";
 import { createMuteList } from "../src/mutes.js";
+
+// twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
+const tempDirs = [];
+const tempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+after(() => {
+  const errors = [];
+  for (const dir of tempDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, `twist-plugin-399: ${errors.length} temp folder(s) not removed`);
+});
 
 const BOT = 634870;
 const NOW_MS = 1_785_900_000_000;
@@ -42,7 +61,7 @@ function fakeClient(state) {
   };
 }
 async function build(state, { logs, fastAck, botSenders, mutes } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "twistp-"));
+  const dir = tempDir("twistp-");
   const queue = createQueueStore(join(dir, "queue.json"));
   const cursors = createCursorStore(join(dir, "cursors.json"));
   await queue.load(); await cursors.load();
@@ -713,7 +732,7 @@ test("bot senders: a failed lookup is retried after MISS_REFRESH_MS, not every p
 // A muted conversation or thread is dropped exactly where bot senders are: never queued,
 // never acked, and the cursor still walks past it so the next poll does not refetch it.
 test("mute list: a muted conversation and thread are dropped, the cursor advances, other peers still enqueue", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "twistm-"));
+  const dir = tempDir("twistm-");
   const path = join(dir, "twist-muted.json");
   const entry = { kind: "dm", reason: "spend", mutedAt: "2026-11-10T00:00:00Z", until: null, by: "spend-guard" };
   writeFileSync(path, JSON.stringify({ version: 1, conversations: { 9: entry }, threads: { 7: { ...entry, kind: "thread" } } }));

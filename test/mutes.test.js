@@ -1,14 +1,33 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMuteList, muteFilePath, isLive, RECHECK_MS, DEFAULT_NEVER_MUTE } from "../src/mutes.js";
 
+// twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
+const tempDirs = [];
+const tempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+after(() => {
+  const errors = [];
+  for (const dir of tempDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, `twist-plugin-399: ${errors.length} temp folder(s) not removed`);
+});
+
 const NOW = Date.parse("2026-11-11T12:00:00Z");
 const entry = (over = {}) => ({ kind: "dm", reason: "spend", mutedAt: "2026-11-10T00:00:00Z", until: null, by: "spend-guard", ...over });
 function setup(content, { clock = { t: NOW }, neverMute } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "twistmute-"));
+  const dir = tempDir("twistmute-");
   const path = join(dir, "twist-muted.json");
   if (content !== undefined) writeFileSync(path, typeof content === "string" ? content : JSON.stringify(content));
   const logs = [];
