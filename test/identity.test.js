@@ -75,6 +75,25 @@ test("483 I5: the runtime entry, the channel object and the config section carry
   assert.match(text("src/config.js"), /export const SECTION_KEY = "todoist-comms";/);
 });
 
+test("483 I8: config.js reads exactly the five Comms env vars", () => {
+  // config.js imports the openclaw SDK, so its env reads are checked as text: every `process.env.X` and
+  // `envName: "X"` it holds, as a set, must be the manifest's five (I3b holds the manifest's list).
+  const config = text("src/config.js");
+  const read = new Set([...config.matchAll(/process\.env\.([A-Z0-9_]+)/g), ...config.matchAll(/envName: "([A-Z0-9_]+)"/g)].map((m) => m[1]));
+  assert.deepEqual([...read].sort(), [...ENV].sort());
+});
+
+test("483 I9: channel.js's meta id and logger channel are todoist-comms", () => {
+  const channel = text("src/channel.js");
+  assert.match(channel, /export const meta = \{\n\s*id: "todoist-comms",/);
+  assert.match(channel, /getChildLogger\(\{ channel: "todoist-comms",/);
+});
+
+test("483 I10: monitor.js posts the Critical to criticalTarget(guards, account.defaultTo)", () => {
+  // D2b tests criticalTarget itself; this holds monitor.js, which the suite cannot load, to calling it.
+  assert.match(text("src/monitor.js"), /post: async \(text\) => \{\n\s*const \{ kind, id \} = criticalTarget\(guards, account\.defaultTo\);/);
+});
+
 test("483 I7: inbound, outbound and the runtime store carry the todoist-comms channel id", () => {
   const inbound = text("src/inbound.js");
   assert.match(inbound, /const CHANNEL_ID = "todoist-comms";/);

@@ -3,7 +3,7 @@
 // 485 moves them to the contract's hex peers.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MUTE_FILE_NAME, muteFilePath, createMuteList } from "../src/mutes.js";
@@ -137,6 +137,18 @@ test("483 N6: alert text names comms-muted.json, the mute CLI's comms channel an
     const t = loopAlertText({ peerId: "conv:5", kind: "dm", turns: 41, minutes: 30, outcome, untilMs: NOW, why: "x", heldSince: "y" });
     assert.doesNotMatch(t, /twist-muted|channels\.twist/, outcome);
   }
+});
+
+test("483 N6b: the mute list's warning and refusal name channels.todoist-comms.neverMute", () => {
+  const dir = tempDir();
+  const path = join(dir, MUTE_FILE_NAME);
+  const entry = { kind: "dm", reason: "x", mutedAt: new Date(NOW).toISOString(), until: null, by: "spend-guard" };
+  writeFileSync(path, JSON.stringify({ version: 1, conversations: { 5: entry }, threads: {} }));
+  const logs = [];
+  const mutes = createMuteList({ path, neverMute: ["conv:5"], log: (m) => logs.push(m), now: () => NOW });
+  assert.equal(mutes.isMuted("conv:5"), false);
+  assert.match(logs.find((l) => l.startsWith("WARNING")) ?? "", /it is in channels\.todoist-comms\.neverMute and is always answered/);
+  assert.equal(mutes.mute("conv:5", entry).why, "protected (channels.todoist-comms.neverMute)");
 });
 
 test("483 F1: a dead-letter writes no STACKSBOT_FAILURE line", async () => {

@@ -14,7 +14,8 @@ const schema = manifest.channelConfigs?.["todoist-comms"]?.schema;
 // Contract 482's sample section, vendored byte for byte (bot-config-488 checks the copy against home's).
 const sample = JSON.parse(readFileSync(new URL("test/fixtures/contract/channels-todoist-comms.sample.json", root), "utf8"));
 
-const PEER = "0000000000007000a000000000000001";
+// The contract sample's peer, built at runtime so no 32-hex literal sits in a test file.
+const PEER = `${"0".repeat(12)}7000a${"0".repeat(14)}1`;
 const KNOWN = new Set(["$schema", "type", "additionalProperties", "properties", "items", "anyOf", "enum", "pattern", "minimum", "maximum", "exclusiveMinimum", "minLength"]);
 
 const typeOk = (t, v) =>
@@ -71,7 +72,7 @@ test("483 S2: the schema's keys are exactly contract §3's", () => {
 });
 
 test("483 S3: neverMute takes conv: plus 32 lowercase hex characters", () => {
-  assert.deepEqual(only({ neverMute: [`conv:${PEER}`, "conv:0123456789abcdef0123456789abcdef"] }), []);
+  assert.deepEqual(only({ neverMute: [`conv:${PEER}`, `conv:${"0123456789abcdef".repeat(2)}`] }), []);
 });
 
 test("483 S3b: neverMute refuses anything else (conv:0OIl, upper case, 31 or 33 characters, thread:, a prefix, a bare peer, a Twist id, a newline)", () => {

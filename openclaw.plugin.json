@@ -214,7 +214,7 @@
         },
         "botUserIds": {
           "label": "Bot user IDs",
-          "help": "Other bot accounts whose messages are never answered."
+          "help": "Other bot accounts. Accepted now; read from 0.1.0, which never answers them."
         },
         "dmPolicy": {
           "label": "DM policy",
