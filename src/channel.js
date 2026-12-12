@@ -1,4 +1,4 @@
-// The Twist ChannelPlugin object, shared by the runtime entry (index.js) and the
+// The Todoist Comms ChannelPlugin object (forked from openclaw-twist), shared by the runtime entry (index.js) and the
 // lightweight setup entry (setup-entry.js).
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -8,10 +8,10 @@ import {
   resolveLoggerBackedRuntime,
 } from "openclaw/plugin-sdk/extension-shared";
 import { createAccountStatusSink } from "openclaw/plugin-sdk/channel-lifecycle";
-import { getTwistRuntime } from "./runtime.js";
-import { twistConfigAdapter, resolveTwistAccount, resolveRequireMention } from "./config.js";
-import { twistOutbound } from "./outbound.js";
-import { monitorTwistProvider } from "./monitor.js";
+import { getCommsRuntime } from "./runtime.js";
+import { commsConfigAdapter, resolveCommsAccount, resolveRequireMention } from "./config.js";
+import { commsOutbound } from "./outbound.js";
+import { monitorCommsProvider } from "./monitor.js";
 import { createCursorStore } from "./state.js";
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -25,37 +25,37 @@ const QUEUE_FILE = join(STATE_DIR, "queue.json");
 const TRACE_FILE = join(STATE_DIR, "webhook-trace.jsonl");
 
 export const meta = {
-  id: "twist",
-  label: "Twist",
-  selectionLabel: "Twist (Workspace + Token)",
-  detailLabel: "Twist",
-  docsPath: "/channels/twist",
-  blurb: "Twist channel — poll-based DM and @mention routing for a bot account.",
+  id: "todoist-comms",
+  label: "Todoist Comms",
+  selectionLabel: "Todoist Comms (Workspace + Token)",
+  detailLabel: "Todoist Comms",
+  docsPath: "/channels/todoist-comms",
+  blurb: "Todoist Comms direct messages for a bot account.",
   markdownCapable: true,
   quickstartAllowFrom: true,
 };
 
-async function startTwistAccount(ctx) {
-  const core = getTwistRuntime();
-  const account = resolveTwistAccount(ctx.cfg);
+async function startCommsAccount(ctx) {
+  const core = getCommsRuntime();
+  const account = resolveCommsAccount(ctx.cfg);
   if (!account.configured) {
     throw new Error(
-      `Twist is not configured for "${ctx.accountId}" — set channels.twist.token + workspaceId + botUserId ` +
-        "(or TWIST_TOKEN / TWIST_WORKSPACE_ID / TWIST_BOT_USER_ID env vars).",
+      `Todoist Comms is not configured for "${ctx.accountId}" — set channels.todoist-comms.token + workspaceId + botUserId ` +
+        "(or TODOIST_API_TOKEN / COMMS_WORKSPACE_ID / COMMS_BOT_USER_ID env vars).",
     );
   }
-  const logger = core.logging.getChildLogger({ channel: "twist", accountId: ctx.accountId });
+  const logger = core.logging.getChildLogger({ channel: "todoist-comms", accountId: ctx.accountId });
   const runtime = resolveLoggerBackedRuntime(ctx.runtime, logger);
   const statusSink = ctx.setStatus
     ? createAccountStatusSink({ accountId: ctx.accountId, setStatus: ctx.setStatus })
     : undefined;
-  const cursors = createCursorStore(STATE_FILE, { log: (m) => ctx.log?.info?.(`[${ctx.accountId}] twist: ${m}`) });
+  const cursors = createCursorStore(STATE_FILE, { log: (m) => ctx.log?.info?.(`[${ctx.accountId}] todoist-comms: ${m}`) });
   await cursors.load(Date.now());
-  ctx.log?.info?.(`[${ctx.accountId}] starting Twist poller (workspace ${account.workspaceId})`);
+  ctx.log?.info?.(`[${ctx.accountId}] starting Todoist Comms poller (workspace ${account.workspaceId})`);
   await runStoppablePassiveMonitor({
     abortSignal: ctx.abortSignal,
     start: async () =>
-      monitorTwistProvider({
+      monitorCommsProvider({
         accountId: account.accountId,
         config: ctx.cfg,
         runtime,
@@ -68,16 +68,16 @@ async function startTwistAccount(ctx) {
   });
 }
 
-export const twistPlugin = createChatChannelPlugin({
+export const commsPlugin = createChatChannelPlugin({
   base: {
-    id: "twist",
+    id: "todoist-comms",
     meta,
     capabilities: { chatTypes: ["direct", "group"], media: false, blockStreaming: true },
-    reload: { configPrefixes: ["channels.twist"] },
+    reload: { configPrefixes: ["channels.todoist-comms"] },
     config: {
-      ...twistConfigAdapter,
+      ...commsConfigAdapter,
       isConfigured: (account) => account.configured,
-      hasConfiguredState: ({ cfg }) => resolveTwistAccount(cfg).configured,
+      hasConfiguredState: ({ cfg }) => resolveCommsAccount(cfg).configured,
       describeAccount: (account) => ({
         configured: account.configured,
         extra: { workspaceId: account.workspaceId, botUserId: account.botUserId },
@@ -85,17 +85,17 @@ export const twistPlugin = createChatChannelPlugin({
     },
     groups: {
       resolveRequireMention: ({ cfg, groupId }) =>
-        resolveRequireMention(resolveTwistAccount(cfg), groupId),
+        resolveRequireMention(resolveCommsAccount(cfg), groupId),
     },
-    gateway: { startAccount: startTwistAccount },
+    gateway: { startAccount: startCommsAccount },
   },
   security: {
     dm: {
-      channelKey: "twist",
+      channelKey: "todoist-comms",
       resolvePolicy: (account) => account.config.dmPolicy,
       resolveAllowFrom: (account) => account.config.allowFrom,
       defaultPolicy: "open",
     },
   },
-  outbound: twistOutbound,
+  outbound: commsOutbound,
 });

@@ -79,7 +79,7 @@ export function createCursorStore(filePath, { log } = {}) {
   }
 
   function ensureLoaded() {
-    if (!loaded) throw new Error("twist cursor store used before load()");
+    if (!loaded) throw new Error("comms cursor store used before load()");
   }
 
   return {

@@ -17,7 +17,7 @@ const STUBS = {
   "openclaw/plugin-sdk/inbound-envelope": `
     export function resolveInboundRouteEnvelopeBuilderWithRuntime() {
       return {
-        route: { agentId: "main", sessionKey: "agent:main:twist:direct:u1", accountId: "default" },
+        route: { agentId: "main", sessionKey: "agent:main:todoist-comms:direct:u1", accountId: "default" },
         buildEnvelope: ({ body }) => ({ storePath: "/nonexistent", body }),
       };
     }`,
@@ -58,7 +58,7 @@ async function runDm() {
   let captured;
   const posts = [];
   const deliveries = [];
-  runtimeStore.setTwistRuntime({
+  runtimeStore.setCommsRuntime({
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher: () => {} },
       inbound: { dispatchReply: (p) => { captured = p; } },

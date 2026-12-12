@@ -22,6 +22,7 @@ const typeOk = (t, v) =>
   : t === "number" ? typeof v === "number" && Number.isFinite(v)
   : t === "object" ? v !== null && typeof v === "object" && !Array.isArray(v)
   : t === "array" ? Array.isArray(v)
+  : t === "null" ? v === null
   : typeof v === t;
 
 /** Errors of `value` against draft-07 subset `s`, as "path: why" strings; [] when valid. */
@@ -107,7 +108,7 @@ test("483 S5b: botUserIds refuses a non-array, an empty string, a float, null an
 
 test("483 S7: workspaceId, botUserId, allowFrom and groupAllowFrom take ids only (an integer or a non-empty string)", () => {
   assert.deepEqual(only({ workspaceId: 1, botUserId: "Ab3x", allowFrom: [1, "*"], groupAllowFrom: ["Ab3x"] }), []);
-  for (const bad of [{ workspaceId: "" }, { workspaceId: 1.5 }, { botUserId: "" }, { botUserId: 1.5 }, { allowFrom: [""] }, { allowFrom: [1.5] }, { groupAllowFrom: [""] }, { groupAllowFrom: [1.5] }, { groupAllowFrom: [null] }]) {
+  for (const bad of [{ workspaceId: "" }, { workspaceId: 1.5 }, { botUserId: "" }, { botUserId: 1.5 }, { allowFrom: [""] }, { allowFrom: [1.5] }, { groupAllowFrom: [""] }, { groupAllowFrom: [1.5] }, { groupAllowFrom: [null] }, { workspaceId: null }, { botUserId: null }, { allowFrom: [null] }]) {
     assert.notDeepEqual(only(bad), [], JSON.stringify(bad));
   }
 });

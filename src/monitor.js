@@ -10,7 +10,7 @@
 // This module owns nothing but the effects the consumer needs (network, config,
 // SDK) — all decision logic lives in producer.js / consumer.js / routing.js.
 import { createTwistClient, conversationParticipantCount } from "./twist-client.js";
-import { resolveTwistAccount } from "./config.js";
+import { resolveCommsAccount } from "./config.js";
 import {
   classifyConversation,
   contentMentionsBot,
@@ -47,7 +47,7 @@ import {
 } from "./cycle.js";
 import { createWebhookTrace } from "./webhook-trace.js";
 import { registerTwistWebhookRoute } from "./webhook-route.js";
-import { getTwistRuntime } from "./runtime.js";
+import { getCommsRuntime } from "./runtime.js";
 
 const ITEM_FETCH_LIMIT = 30;
 // On first sight of a thread/conv, items posted within this window before boot still
@@ -65,7 +65,7 @@ const WEBHOOK_HINT_DEBOUNCE_MS = 2000;
  * Per-process, per-queue-file ingestion state: one store, one in-flight map, one boot
  * recovery. Keyed by queue path because that is what identifies the durable queue.
  *
- * OpenCLAW hot-reload (`channels.twist` → restart-channel:twist) calls stopChannel() then
+ * OpenCLAW hot-reload (`channels.todoist-comms` → restart-channel:todoist-comms) calls stopChannel() then
  * startChannel() in the SAME process, and stop() does not drain in-flight settle() work.
  * So an outgoing monitor's turns keep running against the queue while the incoming monitor
  * builds a fresh producer and consumer. Three things must therefore outlive a restart:
@@ -110,17 +110,17 @@ function acquireQueueStore(queuePath, log) {
  * @param {string} p.queuePath  path to the durable queue file (sibling of the cursors file)
  * @returns {Promise<{stop: () => void}>}
  */
-export async function monitorTwistProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, tracePath }) {
-  const core = getTwistRuntime();
+export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, tracePath }) {
+  const core = getCommsRuntime();
   const cfg = config ?? core.config.current();
-  const account = resolveTwistAccount(cfg);
+  const account = resolveCommsAccount(cfg);
   if (!account.configured) {
-    throw new Error("twist: not configured (need token, workspaceId, botUserId in channels.twist)");
+    throw new Error("todoist-comms: not configured (need token, workspaceId, botUserId in channels.todoist-comms)");
   }
-  if (!queuePath) throw new Error("twist: queuePath is required (durable ingestion queue)");
+  if (!queuePath) throw new Error("todoist-comms: queuePath is required (durable ingestion queue)");
   const client = createTwistClient({ token: account.token, workspaceId: account.workspaceId });
   const botUserId = account.botUserId;
-  const log = (m) => runtime.log?.(`[twist] ${m}`);
+  const log = (m) => runtime.log?.(`[todoist-comms] ${m}`);
   // Anything posted at/after this (seconds) is "fresh" on first sight; older is backlog.
   const freshSinceTs = Math.floor((Date.now() - FIRST_SIGHT_GRACE_MS) / 1000);
 
@@ -663,7 +663,7 @@ export async function monitorTwistProvider({ accountId, config, runtime, abortSi
         // An ERROR, not a debug line: the operator explicitly asked for webhook ingress and
         // is not getting it. Silence here looks exactly like "webhooks are broken".
         (runtime.error ?? log)(
-          `[twist] webhook ingress REFUSED: channels.twist.webhookToken is shorter than ${MIN_WEBHOOK_TOKEN_LENGTH} characters. ` +
+          `[todoist-comms] webhook ingress REFUSED: channels.todoist-comms.webhookToken is shorter than ${MIN_WEBHOOK_TOKEN_LENGTH} characters. ` +
             "The token travels in the webhook URL and is the endpoint's only authentication — use a long random value " +
             "(e.g. `openssl rand -hex 32`). Continuing with poll only.",
         );

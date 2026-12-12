@@ -54,7 +54,7 @@ export function buildAgentBody({ contextBlock, fromLabel, rawBody }) {
 export function buildInboundBodies({ message, rawBody, fromLabel, timestamp, buildEnvelope }) {
   const contextBlock = buildTwistContextBlock(message);
   const agentBody = buildAgentBody({ contextBlock, fromLabel, rawBody });
-  const { storePath, body } = buildEnvelope({ channel: "Twist", from: fromLabel, timestamp, body: agentBody });
+  const { storePath, body } = buildEnvelope({ channel: "Todoist Comms", from: fromLabel, timestamp, body: agentBody });
   return {
     storePath,
     bodies: { Body: body, BodyForAgent: agentBody, RawBody: rawBody, CommandBody: rawBody },

@@ -1,18 +1,18 @@
 {
-  "name": "openclaw-twist",
-  "version": "0.7.1",
-  "description": "OpenCLAW Twist (Doist) channel plugin — poll-based DM and @mention routing for a bot account.",
+  "name": "openclaw-todoist-comms",
+  "version": "0.1.0-dev",
+  "description": "OpenCLAW Todoist Comms channel plugin: poll-based direct messages for a bot account.",
   "license": "MIT",
   "author": "Sanctuary Computer",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sanctuarycomputer/openclaw-twist"
+    "url": "https://github.com/sanctuarycomputer/openclaw-todoist-comms"
   },
-  "homepage": "https://github.com/sanctuarycomputer/openclaw-twist#readme",
+  "homepage": "https://github.com/sanctuarycomputer/openclaw-todoist-comms#readme",
   "bugs": {
-    "url": "https://github.com/sanctuarycomputer/openclaw-twist/issues"
+    "url": "https://github.com/sanctuarycomputer/openclaw-todoist-comms/issues"
   },
-  "keywords": ["openclaw", "openclaw-plugin", "openclaw-channel", "twist", "doist", "chatops"],
+  "keywords": ["openclaw", "openclaw-plugin", "openclaw-channel", "todoist", "comms", "chatops"],
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -31,19 +31,19 @@
       "pluginApi": ">=2026.6.6"
     },
     "channel": {
-      "id": "twist",
-      "label": "Twist",
-      "selectionLabel": "Twist (Workspace + Token)",
-      "detailLabel": "Twist",
-      "docsPath": "/channels/twist",
-      "docsLabel": "twist",
-      "blurb": "Twist threads/conversations with DM and @mention routing.",
+      "id": "todoist-comms",
+      "label": "Todoist Comms",
+      "selectionLabel": "Todoist Comms (Workspace + Token)",
+      "detailLabel": "Todoist Comms",
+      "docsPath": "/channels/todoist-comms",
+      "docsLabel": "todoist-comms",
+      "blurb": "Todoist Comms direct messages for a bot account.",
       "order": 90,
       "quickstartAllowFrom": true,
       "configuredState": {
-        "env": { "allOf": ["TWIST_TOKEN", "TWIST_WORKSPACE_ID"] },
+        "env": { "allOf": ["TODOIST_API_TOKEN", "COMMS_WORKSPACE_ID"] },
         "specifier": "./configured-state.js",
-        "exportName": "hasTwistConfiguredState"
+        "exportName": "hasCommsConfiguredState"
       }
     }
   },

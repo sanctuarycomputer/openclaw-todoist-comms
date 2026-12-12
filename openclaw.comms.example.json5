@@ -1,0 +1,43 @@
+// Example OpenCLAW config snippet for the Todoist Comms channel (the shape of
+// contract comms-channel 1.0's sample section; every id below is a placeholder).
+// Merge these keys into your ~/.openclaw/openclaw.json.
+//
+// SECURITY: do NOT commit a real token. Prefer the TODOIST_API_TOKEN env var (leave
+// `token` unset), or `${TODOIST_API_TOKEN}` substitution, or `tokenFile`.
+{
+  channels: {
+    "todoist-comms": {
+      enabled: true,
+      // token: "${TODOIST_API_TOKEN}",  // or set TODOIST_API_TOKEN in the gateway env, or use tokenFile
+      // tokenFile: "/run/secrets/todoist_api_token",
+      workspaceId: 100001,               // or set COMMS_WORKSPACE_ID
+      botUserId: 100002,                 // the bot account's user id (or COMMS_BOT_USER_ID)
+      botUserIds: [],                    // other bot accounts, never answered
+      pollIntervalMs: 5000,              // or COMMS_POLL_INTERVAL_MS
+
+      // DM access: only the listed users may DM the bot.
+      dmPolicy: "allowlist",
+      allowFrom: [100003],
+      groupPolicy: "disabled",
+
+      // Proactive posts and loop-breaker Criticals (unset criticalTo → defaultTo).
+      defaultTo: "conv:0000000000007000a000000000000001",   // or COMMS_DEFAULT_TO
+      criticalTo: "conv:0000000000007000a000000000000001",
+
+      // Loop guards. No peer is protected unless listed here.
+      neverMute: ["conv:0000000000007000a000000000000001"],
+      allowBots: false,
+      loopBreaker: { enabled: true, maxTurns: 40, windowMinutes: 30, muteHours: 6 },
+    },
+  },
+
+  // Register the plugin (local checkout). Prefer `openclaw plugins install --link .`
+  plugins: {
+    load: {
+      paths: ["/absolute/path/to/openclaw-todoist-comms"],
+    },
+    entries: {
+      "todoist-comms": { enabled: true },
+    },
+  },
+}
