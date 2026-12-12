@@ -416,7 +416,7 @@ for (const [fault, deps] of Object.entries(FAULTS)) {
 
 // ------------------------------------------------------------------- the default sink, the unlimited alert lines, one line per incident
 
-test("T3-1 without a failureSink the consumer writes its line to process.stdout", async () => {
+test("T3-1 without a failureSink the consumer writes nothing to process.stdout (comms-channel 1.0 §11)", async () => {
   const realWrite = process.stdout.write;
   const written = [];
   process.stdout.write = function (chunk, ...rest) {
@@ -428,8 +428,7 @@ test("T3-1 without a failureSink the consumer writes its line to process.stdout"
   } finally {
     process.stdout.write = realWrite;
   }
-  assert.equal(written.length, 1, written.join(""));
-  assert.deepEqual(parsed(written), [retryLine(T0, "connection", 2)]);
+  assert.deepEqual(written, []);
 });
 
 test("T3-2/T3-3 alert lines never pass the limiter: one that refuses everything still lets them through", async () => {
@@ -491,7 +490,7 @@ const LOOP_PEER = "conv:4242";
  */
 function loopHarness({ notify, neverMute, failureSink } = {}) {
   const dir = tempDir("twistlbfl-");
-  const path = join(dir, "twist-muted.json");
+  const path = join(dir, "comms-muted.json");
   const clock = { t: T0 };
   const lines = [];
   const logs = [];
@@ -658,21 +657,19 @@ for (const [fault, deps] of Object.entries(LOOP_FAULTS)) {
   });
 }
 
-test("T3-1 (loop half) without a failureSink the loop breaker writes its line to process.stdout", async () => {
+test("T3-1 (loop half) without a failureSink the loop breaker writes nothing to process.stdout (comms-channel 1.0 §11)", async () => {
   const realWrite = process.stdout.write;
   const written = [];
   process.stdout.write = function (chunk, ...rest) {
     if (typeof chunk === "string" && chunk.startsWith(PREFIX)) { written.push(chunk); return true; }
     return realWrite.call(this, chunk, ...rest);
   };
-  let at;
   try {
-    at = await loopHarness({ failureSink: null }).trip();
+    await loopHarness({ failureSink: null }).trip();
   } finally {
     process.stdout.write = realWrite;
   }
-  assert.equal(written.length, 1, written.join(""));
-  assert.deepEqual(parsed(written), [loopLine(at, true)]);
+  assert.deepEqual(written, []);
 });
 
 test("T4-1 the loop line's at is the trip time, read before a slow Critical resolves", async () => {

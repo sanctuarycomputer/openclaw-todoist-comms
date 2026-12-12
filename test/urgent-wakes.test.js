@@ -207,14 +207,14 @@ test("appendUrgentWake: nothing off the box, and never throws", () => {
 test("writeBots: an atomic { at, ids } snapshot", () => {
   const dir = tmp();
   const env = { OPENCLAW_STATE_DIR: dir };
-  const path = join(dir, "urgent", "bots.json");
+  const path = join(dir, "urgent", "bots-comms.json");
   assert.equal(writeBots(new Set(["2601", 77]), { env, nowMs: NOW }), true);
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { at: "2026-11-13T12:00:00.000Z", ids: ["2601", "77"] });
   const ino = statSync(path).ino;
   assert.equal(writeBots(["5"], { env, nowMs: NOW + 1000 }), true);
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { at: "2026-11-13T12:00:01.000Z", ids: ["5"] });
   assert.notEqual(statSync(path).ino, ino, "replaced by rename, not rewritten in place");
-  assert.deepEqual(readdirSync(join(dir, "urgent")), ["bots.json"]);
+  assert.deepEqual(readdirSync(join(dir, "urgent")), ["bots-comms.json"]);
 
   const calls = [];
   const spy = {
@@ -231,15 +231,15 @@ test("writeBots: an atomic { at, ids } snapshot", () => {
 
   const failing = { ...nodeFs, renameSync: () => { throw new Error("EXDEV"); } };
   assert.equal(writeBots(["1"], { env, nowMs: NOW, fs: failing }), false);
-  assert.deepEqual(readdirSync(join(dir, "urgent")), ["bots.json"], "no temp file left behind");
+  assert.deepEqual(readdirSync(join(dir, "urgent")), ["bots-comms.json"], "no temp file left behind");
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).ids, ["9"]);
 
   assert.equal(writeBots(["1"], { env: {}, nowMs: NOW }), false);
 });
 
-test("subjectOfPeer: the queue's peer ids become the contract's Twist subjects", () => {
-  assert.equal(subjectOfPeer("conv:1349360"), "twist:conv:1349360");
-  assert.equal(subjectOfPeer("thread:9"), "twist:thread:9");
+test("subjectOfPeer: the queue's peer ids become the contract's Comms subjects", () => {
+  assert.equal(subjectOfPeer("conv:1349360"), "comms:conv:1349360");
+  assert.equal(subjectOfPeer("thread:9"), "comms:thread:9");
 });
 
 // ---- The loop breaker's anchor wake (Task 2) ----
@@ -249,7 +249,7 @@ const HOUR = 3600_000;
 
 function breakerSetup({ notify = async () => ({ messageId: "4242", dm: true }), neverMute, file, mutePath, appendWake, env } = {}) {
   const dir = tmp();
-  const path = mutePath === undefined ? join(dir, "twist-muted.json") : mutePath;
+  const path = mutePath === undefined ? join(dir, "comms-muted.json") : mutePath;
   if (file && path) writeFileSync(path, JSON.stringify(file));
   const clock = { t: NOW };
   const logs = [];
@@ -290,19 +290,20 @@ test("loop breaker: a muting trip appends the anchor wake after notify", async (
   assertContractRow(w);
   const tripAt = NOW + 2000;
   assert.deepEqual(w, {
-    id: `8:twist:conv:1349360:${tripAt}`,
+    id: `8:comms:conv:1349360:${tripAt}`,
     at: new Date(tripAt).toISOString(),
     source: "floor",
     signal: 8,
-    subject: "twist:conv:1349360",
-    dm_posted: true,
-    message_id: "4242",
+    subject: "comms:conv:1349360",
+    // The Critical went out as a DM with an id, but it is a Comms post: no Twist DM to adopt.
+    dm_posted: false,
+    message_id: null,
     facts: {
-      by: "twist-loop-breaker",
+      by: "comms-loop-breaker",
       title: "Loop in my DM with Ada Bot (conversation 1349360)",
       what: "I answered 3 messages there in 1 minutes.",
       lever: "mute-conversation",
-      lever_args: { conversation: "1349360" },
+      lever_args: { channel: "comms", conversation: "1349360" },
       turns: 3,
       minutes: 1,
       outcome: "muted",
@@ -317,8 +318,8 @@ test("loop breaker: a thread trip names the thread", async () => {
   await s.trip("thread:9", "thread", "Zapier");
   const [w] = wakesOf(s.dir);
   assertContractRow(w);
-  assert.equal(w.subject, "twist:thread:9");
-  assert.deepEqual([w.facts.title, w.facts.lever, w.facts.lever_args], ["Loop in thread 9", "mute-conversation", { thread: "9" }]);
+  assert.equal(w.subject, "comms:thread:9");
+  assert.deepEqual([w.facts.title, w.facts.lever, w.facts.lever_args], ["Loop in thread 9", "mute-conversation", { channel: "comms", thread: "9" }]);
 });
 
 test("loop breaker: no message id, or not a DM, means no DM was posted", async () => {
@@ -339,13 +340,13 @@ test("loop breaker: protected and held trips wake once per alert, with nothing t
   const pw = wakesOf(p.dir);
   assert.equal(pw.length, 1);
   assertContractRow(pw[0]);
-  assert.deepEqual([pw[0].facts.outcome, pw[0].facts.lever, pw[0].facts.lever_args, pw[0].dm_posted], ["protected", "propose", {}, true]);
+  assert.deepEqual([pw[0].facts.outcome, pw[0].facts.lever, pw[0].facts.lever_args, pw[0].dm_posted], ["protected", "propose", {}, false]);
   assert.equal(p.alerts[0].text, loopAlertText({ peerId: "conv:1349360", kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "protected" }));
 
   // Held: the breaker's own entry, cut short by hand an hour after it was set.
   const mutedAt = new Date(NOW - 2 * HOUR).toISOString();
   const until = new Date(NOW - HOUR).toISOString();
-  const h = breakerSetup({ file: { version: 1, conversations: { 1349360: { kind: "dm", mutedAt, until, by: "twist-loop-breaker", reason: "x" } }, threads: {} } });
+  const h = breakerSetup({ file: { version: 1, conversations: { 1349360: { kind: "dm", mutedAt, until, by: "comms-loop-breaker", reason: "x" } }, threads: {} } });
   assert.equal(await h.trip(), true);
   assert.equal(await h.trip(), true);
   assert.equal(h.alerts.length, 1);
@@ -387,10 +388,13 @@ test("loop breaker: a fault in the wake path changes nothing else", async () => 
   assert.ok(thrower.logs.some((l) => /urgent wake not written for conv:1349360: Error: disk on fire/.test(l)));
   assert.ok(!thrower.logs.some((l) => /loop breaker failed/.test(l)));
 
-  const badResult = breakerSetup({ notify: async () => ({ messageId: "1", get dm() { throw new Error("getter"); } }) });
+  // 483: the wake no longer reads the notify result (dm_posted is always false), so a result
+  // whose fields throw still leaves the trip and the wake standing.
+  const badResult = breakerSetup({ notify: async () => ({ messageId: "1", get dm() { throw new Error("getter"); }, get held() { throw new Error("getter"); } }) });
   assert.equal(await badResult.trip(), false);
   assert.equal(badResult.alerts.length, 1);
-  assert.ok(badResult.logs.some((l) => /urgent wake not written/.test(l)));
+  assert.equal(wakesOf(badResult.dir).length, 1);
+  assert.ok(!badResult.logs.some((l) => /urgent wake not written/.test(l)));
 
   const file = join(tmp(), "not-a-dir");
   writeFileSync(file, "x");
@@ -409,7 +413,7 @@ test("loop breaker: the wake goes where its env says", async () => {
   assert.equal(seen[0].opts.env, env, "the breaker's own env, not process.env");
   const tripAt = NOW + 2000;
   assert.equal(seen[0].opts.nowMs, tripAt);
-  assert.deepEqual([seen[0].row.id, seen[0].row.at], [`8:twist:conv:1349360:${tripAt}`, new Date(tripAt).toISOString()]);
+  assert.deepEqual([seen[0].row.id, seen[0].row.at], [`8:comms:conv:1349360:${tripAt}`, new Date(tripAt).toISOString()]);
   assert.equal(s.logs.filter((l) => /urgent wake not written/.test(l)).length, 0);
 });
 
@@ -438,7 +442,7 @@ function botSetup({ users = [{ id: 2601, bot: true }, { id: 77, bot: true }, { i
   const client = { getWorkspaceUsers: async () => { if (state.fail) throw new Error("503"); return state.users; } };
   const logs = [];
   const bots = createBotSenders({ client, log: (m) => logs.push(m), now: () => clock.t, env: { OPENCLAW_STATE_DIR: dir } });
-  return { dir, clock, state, bots, logs, botsPath: join(dir, "urgent", "bots.json") };
+  return { dir, clock, state, bots, logs, botsPath: join(dir, "urgent", "bots-comms.json") };
 }
 
 test("bot filter: bots.json after a good lookup only", async () => {
@@ -458,7 +462,7 @@ test("bot filter: bots.json after a good lookup only", async () => {
   await s.bots.prime([5]);
   assert.deepEqual(JSON.parse(readFileSync(s.botsPath, "utf8")).ids, ["9"]);
   assert.notEqual(statSync(s.botsPath).ino, firstIno, "replaced by rename, not rewritten in place");
-  assert.deepEqual(readdirSync(join(s.dir, "urgent")), ["bots.json"]);
+  assert.deepEqual(readdirSync(join(s.dir, "urgent")), ["bots-comms.json"]);
 });
 
 test("bot filter: a drop writes no wake, for any sender, peer or time; the drop log keeps its rhythm", () => {
@@ -503,7 +507,7 @@ test("each wake reads the clock once: its id, time and day file agree under a ti
   for (let i = 0; i < 3; i++) await breaker.admit({ id: `t${i}`, kind: "conv", peerId: "conv:1", senderId: 1, senderName: "A" }, { kind: "dm" });
   assert.equal(seen.length, 1);
   const { row, opts } = seen[0];
-  assert.equal(row.id, `8:twist:conv:1:${Date.parse(row.at)}`);
+  assert.equal(row.id, `8:comms:conv:1:${Date.parse(row.at)}`);
   assert.equal(opts.nowMs, Date.parse(row.at));
 
 });
@@ -519,12 +523,12 @@ test("twist-plugin-402: Ada notices in a muted DM with no reply write no wake an
   const { createProducer } = await import("../src/producer.js");
   const { createQueueStore } = await import("../src/queue.js");
   const { createCursorStore } = await import("../src/state.js");
-  const { ADA_BOT_USER_ID } = await import("../src/bot-senders.js");
+  const ADA_BOT_USER_ID = 2601; // Ada Bot: flagged `bot` by this test's user lookup
   const dir = tmp();
   const env = { OPENCLAW_STATE_DIR: dir };
   const CONV = 1349360;
   const SELF = 634870;
-  const mutePath = join(dir, "twist-muted.json");
+  const mutePath = join(dir, "comms-muted.json");
   const entry = { kind: "dm", reason: "spend", mutedAt: "2026-11-10T18:02:00Z", until: null, by: "spend-guard" };
   writeFileSync(mutePath, JSON.stringify({ version: 1, conversations: { [CONV]: entry }, threads: {} }));
   const clock = { t: Date.parse("2026-11-30T15:00:00Z") };
@@ -556,7 +560,7 @@ test("twist-plugin-402: Ada notices in a muted DM with no reply write no wake an
     await producer.pollOnce();
   }
   // No wake on any day: only bots.json is in the urgent directory.
-  assert.deepEqual(readdirSync(join(dir, "urgent")), ["bots.json"]);
+  assert.deepEqual(readdirSync(join(dir, "urgent")), ["bots-comms.json"]);
   for (const day of ["2026-11-30", "2026-12-01", "2026-12-03"]) assert.deepEqual(wakesOf(dir, day), []);
   // Still dropped, never queued, and the cursor walks past every notice.
   assert.equal(queue.itemsInState("queued").length, 0);

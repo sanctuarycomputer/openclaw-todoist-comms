@@ -5,7 +5,7 @@
 // everything else gets stopped — a counterpart posting as a normal user, or a conversation
 // that is simply costing too much.
 //
-// CONTRACT (version 1). Path: $OPENCLAW_STATE_DIR/twist-muted.json; no env var = no file =
+// CONTRACT (version 1; contract comms-channel 1.0 §8). Path: $OPENCLAW_STATE_DIR/comms-muted.json; no env var = no file =
 // nothing muted.
 //   { "version": 1,
 //     "conversations": { "<convId>":   { "kind", "reason", "mutedAt": ISO, "until": ISO|null, "by" } },
@@ -16,14 +16,11 @@
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
-export const MUTE_FILE_NAME = "twist-muted.json";
+export const MUTE_FILE_NAME = "comms-muted.json";
 export const RECHECK_MS = 10_000; // how often the file's identity is re-stat'd; a changed file is re-read
 export const DROP_LOG_MS = 60_000; // one drop line per peer per minute; the rest are counted
-// Hugh's own DM with the bot and the ops thread. A mute on either would cut Hugh off from
-// the bot, so it is ignored with a warning; a runaway there is alerted, never silenced.
-export const DEFAULT_NEVER_MUTE = Object.freeze(["conv:1367817", "thread:7882650"]);
 
-/** `$OPENCLAW_STATE_DIR/twist-muted.json`, or null when the env var is unset (nothing is muted). */
+/** `$OPENCLAW_STATE_DIR/comms-muted.json`, or null when the env var is unset (nothing is muted). */
 export function muteFilePath(env = process.env) {
   return env.OPENCLAW_STATE_DIR ? join(env.OPENCLAW_STATE_DIR, MUTE_FILE_NAME) : null;
 }
@@ -79,7 +76,7 @@ function writeAtomic(path, data) {
  * still stops here (until restart). A mute that WAS written lives only in the file, so a person
  * unmuting it there is obeyed at the next re-read.
  */
-export function createMuteList({ path, neverMute = DEFAULT_NEVER_MUTE, log, now = Date.now }) {
+export function createMuteList({ path, neverMute = [], log, now = Date.now }) {
   const protectedPeers = new Set((neverMute ?? []).map(String));
   let file = { version: 1, conversations: {}, threads: {} };
   let fileKey = null; // ino:size:mtime of what `file` was read from
@@ -143,7 +140,7 @@ export function createMuteList({ path, neverMute = DEFAULT_NEVER_MUTE, log, now 
         const warnKey = `${key}|${entry.mutedAt}`;
         if (!protectWarned.has(warnKey)) {
           protectWarned.add(warnKey);
-          log(`WARNING: ignoring mute of ${key} (by ${entry.by ?? "someone"}: ${entry.reason ?? "no reason given"}): it is in channels.twist.neverMute and is always answered`);
+          log(`WARNING: ignoring mute of ${key} (by ${entry.by ?? "someone"}: ${entry.reason ?? "no reason given"}): it is in channels.todoist-comms.neverMute and is always answered`);
         }
         return null;
       }
@@ -167,7 +164,7 @@ export function createMuteList({ path, neverMute = DEFAULT_NEVER_MUTE, log, now 
      */
     mute(peerId, entry) {
       const key = String(peerId);
-      if (protectedPeers.has(key)) return { written: false, why: "protected (channels.twist.neverMute)" };
+      if (protectedPeers.has(key)) return { written: false, why: "protected (channels.todoist-comms.neverMute)" };
       const memoryOnly = (why) => { local.set(key, entry); return { written: false, why }; };
       const t = peerTarget(key);
       if (!t) return memoryOnly(`not a mutable peer id: ${key}`);

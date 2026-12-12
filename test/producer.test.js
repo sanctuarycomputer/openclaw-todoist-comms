@@ -6,7 +6,10 @@ import { join } from "node:path";
 import { createQueueStore } from "../src/queue.js";
 import { createCursorStore } from "../src/state.js";
 import { createProducer, MAX_PAGES_PER_POLL } from "../src/producer.js";
-import { createBotSenders, ADA_BOT_USER_ID, MISS_REFRESH_MS } from "../src/bot-senders.js";
+import { createBotSenders, MISS_REFRESH_MS } from "../src/bot-senders.js";
+
+// Ada Bot's id. 483 removed its hard deny: it is a bot only when the user lookup flags it.
+const ADA_BOT_USER_ID = 2601;
 import { createMuteList } from "../src/mutes.js";
 
 // twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
@@ -648,7 +651,7 @@ test("bot senders: a Twist bot's DM messages are dropped, the human's dispatched
   assert.match(drops[0], /conv-msg:501 from bot Some Bot \(55501\)/);
 });
 
-test("bot senders: Ada Bot (2601) is dropped even when the user lookup fails; humans still pass", async () => {
+test("bot senders: no sender is denied by id when the user lookup fails: 2601 is queued like a human", async () => {
   const logs = [];
   const state = {
     usersThrow: true,
@@ -660,8 +663,8 @@ test("bot senders: Ada Bot (2601) is dropped even when the user lookup fails; hu
   };
   const { queue, cursors, producer } = await build(state, { logs, botSenders: withBots(state, logs) });
   await producer.pollOnce();
-  assert.equal(queue.has("conv-msg:601"), false);
-  assert.equal(queue.has("conv-msg:602"), true); // a failed lookup fails OPEN for people
+  assert.equal(queue.has("conv-msg:601"), true); // no hard-denied id: a failed lookup fails OPEN for every sender
+  assert.equal(queue.has("conv-msg:602"), true);
   assert.equal(cursors.getCursor("conversations", 1349360), 1);
   assert.ok(logs.some((l) => l.startsWith("bot-sender lookup failed")));
 });
@@ -701,12 +704,12 @@ test("bot senders: forward pages drop bots and the cursor walks the whole page; 
   assert.equal(state.userCalls.length, 1); // one users fetch, not one per page or poll
 });
 
-test("bot senders: allowBots answers flagged bots again, but never Ada", async () => {
-  const state = { users: [{ id: BOT_USER, bot: true }] };
+test("bot senders: allowBots answers every flagged bot, 2601 included", async () => {
+  const state = { users: [{ id: BOT_USER, bot: true }, { id: ADA_BOT_USER_ID, bot: true }] };
   const bots = createBotSenders({ client: fakeClient(state), log: () => {}, now: () => NOW_MS, allowBots: true, env: {} });
-  await bots.prime([BOT_USER]);
+  await bots.prime([BOT_USER, ADA_BOT_USER_ID]);
   assert.equal(bots.isBot(BOT_USER), false);
-  assert.equal(bots.isBot(ADA_BOT_USER_ID), true);
+  assert.equal(bots.isBot(ADA_BOT_USER_ID), false);
   assert.equal(state.userCalls, undefined); // no lookup needed when bots are allowed
 });
 
@@ -733,7 +736,7 @@ test("bot senders: a failed lookup is retried after MISS_REFRESH_MS, not every p
 // never acked, and the cursor still walks past it so the next poll does not refetch it.
 test("mute list: a muted conversation and thread are dropped, the cursor advances, other peers still enqueue", async () => {
   const dir = tempDir("twistm-");
-  const path = join(dir, "twist-muted.json");
+  const path = join(dir, "comms-muted.json");
   const entry = { kind: "dm", reason: "spend", mutedAt: "2026-11-10T00:00:00Z", until: null, by: "spend-guard" };
   writeFileSync(path, JSON.stringify({ version: 1, conversations: { 9: entry }, threads: { 7: { ...entry, kind: "thread" } } }));
   const logs = [];

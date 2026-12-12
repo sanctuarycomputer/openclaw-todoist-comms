@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMuteList, muteFilePath, isLive, RECHECK_MS, DEFAULT_NEVER_MUTE } from "../src/mutes.js";
+import { createMuteList, muteFilePath, isLive, RECHECK_MS } from "../src/mutes.js";
 
 // twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
 const tempDirs = [];
@@ -28,15 +28,15 @@ const NOW = Date.parse("2026-11-11T12:00:00Z");
 const entry = (over = {}) => ({ kind: "dm", reason: "spend", mutedAt: "2026-11-10T00:00:00Z", until: null, by: "spend-guard", ...over });
 function setup(content, { clock = { t: NOW }, neverMute } = {}) {
   const dir = tempDir("twistmute-");
-  const path = join(dir, "twist-muted.json");
+  const path = join(dir, "comms-muted.json");
   if (content !== undefined) writeFileSync(path, typeof content === "string" ? content : JSON.stringify(content));
   const logs = [];
   const mutes = createMuteList({ path, log: (m) => logs.push(m), now: () => clock.t, ...(neverMute ? { neverMute } : {}) });
   return { dir, path, logs, mutes, clock };
 }
 
-test("muteFilePath: $OPENCLAW_STATE_DIR/twist-muted.json, or null (nothing muted) without it", () => {
-  assert.equal(muteFilePath({ OPENCLAW_STATE_DIR: "/data" }), "/data/twist-muted.json");
+test("muteFilePath: $OPENCLAW_STATE_DIR/comms-muted.json, or null (nothing muted) without it", () => {
+  assert.equal(muteFilePath({ OPENCLAW_STATE_DIR: "/data" }), "/data/comms-muted.json");
   assert.equal(muteFilePath({}), null);
   const mutes = createMuteList({ path: null, log: () => {} });
   assert.equal(mutes.isMuted("conv:9"), false);
@@ -92,9 +92,9 @@ test("the file is re-read when it changes (at most one stat per RECHECK_MS)", ()
   assert.equal(mutes.isMuted("conv:9"), false);
 });
 
-test("Hugh's DM and the ops thread are never muted: the entry is ignored with one warning", () => {
-  assert.deepEqual([...DEFAULT_NEVER_MUTE], ["conv:1367817", "thread:7882650"]);
-  const { mutes, logs } = setup({ version: 1, conversations: { 1367817: entry() }, threads: { 7882650: entry() } });
+test("peers passed as neverMute are never muted: the entry is ignored with one warning", () => {
+  // 483: there is no built-in list; the config names the protected peers.
+  const { mutes, logs } = setup({ version: 1, conversations: { 1367817: entry() }, threads: { 7882650: entry() } }, { neverMute: ["conv:1367817", "thread:7882650"] });
   assert.equal(mutes.isMuted("conv:1367817"), false);
   assert.equal(mutes.isMuted("conv:1367817"), false);
   assert.equal(mutes.isMuted("thread:7882650"), false);
@@ -121,7 +121,7 @@ test("mute(): merges into the file atomically, keeping every other entry and unk
   assert.deepEqual(file.threads["7"], mine);
   assert.equal(file.note, "keep me");
   assert.equal(mutes.isMuted("thread:7"), true);
-  assert.deepEqual(readdirSync(dir), ["twist-muted.json"], "no temp file left behind");
+  assert.deepEqual(readdirSync(dir), ["comms-muted.json"], "no temp file left behind");
 });
 
 test("mute(): never rewrites another writer's entry, and never overwrites a corrupt file; the peer is still muted in memory", () => {

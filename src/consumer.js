@@ -1,7 +1,7 @@
 // State-machine orchestration. All effects are injected; nothing here touches
 // the network or the SDK directly, so the whole delivery guarantee is testable.
 import { contentMentionsBot, fastAckDecision } from "./routing.js";
-import { createRateLimiter, emitFailure, failureCause, stdoutSink } from "./failure-line.js";
+import { createRateLimiter, emitFailure, failureCause } from "./failure-line.js";
 
 export const BACKOFF_MS = [30_000, 120_000, 600_000, 3_600_000, 3_600_000];
 export const MAX_ATTEMPTS = 6;
@@ -121,10 +121,11 @@ export function syncSkipReason(item, nowMs, botUserId, isBotSender = () => false
  * @param {ReturnType<typeof import("./loop-breaker.js").createLoopBreaker>} [deps.loopBreaker]
  *   Asked once per turn, right before it is dispatched; `false` means this turn tripped it and
  *   the peer is now muted, so the item is skipped as `muted` instead. Omitted = no breaker.
- * @param {(line: string) => unknown} [deps.failureSink] where the failure lines go (failure-line.js); stdout by default.
+ * @param {(line: string) => unknown} [deps.failureSink] where the failure lines go (failure-line.js); none by default,
+ *   so nothing is written (contract comms-channel 1.0 §11: no Comms failure lines in milestone 1).
  * @param {ReturnType<typeof createRateLimiter>} [deps.failureLimiter] rate-limits the retry lines; a fresh one by default.
  */
-export function createConsumer({ queue, botUserId, now, log, classifyPeer, admission, runTurn, probe, react, alert, replyInPlace, inFlight = new Map(), isBotSender = () => false, isMuted = () => false, loopBreaker, failureSink = stdoutSink, failureLimiter = createRateLimiter() }) {
+export function createConsumer({ queue, botUserId, now, log, classifyPeer, admission, runTurn, probe, react, alert, replyInPlace, inFlight = new Map(), isBotSender = () => false, isMuted = () => false, loopBreaker, failureSink = undefined, failureLimiter = createRateLimiter() }) {
   const settlePromises = new Set(); // test-only visibility into in-flight settle() work; see idle()
   let highWaterAlerted = false;
   let storageAlerted = false; // one storage alert per process; monitor's alert() dedupes across restarts

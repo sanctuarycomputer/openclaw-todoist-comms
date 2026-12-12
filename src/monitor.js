@@ -27,7 +27,7 @@ import { createQueueStore } from "./queue.js";
 import { createProducer } from "./producer.js";
 import { createBotSenders } from "./bot-senders.js";
 import { createMuteList, muteFilePath } from "./mutes.js";
-import { createCriticalNotifier, createLoopBreaker } from "./loop-breaker.js";
+import { createCriticalNotifier, createLoopBreaker, criticalTarget } from "./loop-breaker.js";
 import { createConsumer, REPLAY_HORIZON_MS } from "./consumer.js";
 import { createOpsAlert } from "./ops-alert.js";
 import {
@@ -364,15 +364,14 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     log,
   });
 
-  // A Critical goes where Hugh reads (his DM, by default), not the ops thread he doesn't.
+  // A Critical goes to criticalTo, or defaultTo when that is unset (criticalTarget, loop-breaker.js).
   // If that post fails it still goes out, through the ordinary alert path.
-  // It returns the post's id, so the loop breaker's Urgent wake can name the DM (loop-breaker.js).
   const critical = createCriticalNotifier({
-    to: guards.criticalTo,
+    to: guards.criticalTo ?? account.defaultTo,
     log,
     fallback: alert,
     post: async (text) => {
-      const { kind, id } = resolveOutboundTarget(guards.criticalTo, account.defaultTo);
+      const { kind, id } = criticalTarget(guards, account.defaultTo);
       return { ...(await postToTwist({ client, kind, id, text, botUserId })), kind };
     },
   });
