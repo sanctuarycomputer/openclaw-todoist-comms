@@ -29,11 +29,15 @@ const fixtureWakes = readFileSync(new URL("./fixtures/contract/wakes-comms-sampl
   .trim().split("\n").map((l) => JSON.parse(l));
 
 /** Spy on process.stdout for STACKSBOT_FAILURE lines while `fn` runs. */
+const FAILURE_PREFIX = "STACKSBOT_FAILURE ";
+
 async function failureLinesDuring(fn) {
   const realWrite = process.stdout.write;
   const seen = [];
   process.stdout.write = function (chunk, ...rest) {
-    if (String(chunk).includes("STACKSBOT_FAILURE")) { seen.push(String(chunk)); return true; }
+    // A failure line starts with the prefix (failure-line.js PREFIX). Matching anywhere in the chunk would also catch
+    // the test runner's own report, which carries this file's test names, when it shares stdout (CI, Node 24).
+    if (typeof chunk === "string" && chunk.startsWith(FAILURE_PREFIX)) { seen.push(chunk); return true; }
     return realWrite.call(this, chunk, ...rest);
   };
   try {
