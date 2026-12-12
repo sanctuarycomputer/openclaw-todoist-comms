@@ -60,7 +60,7 @@ export function createQueueStore(filePath, { log } = {}) {
     loaded = true;
   }
   function ensure() {
-    if (!loaded) throw new Error("twist queue store used before load()");
+    if (!loaded) throw new Error("comms queue store used before load()");
   }
   function persist() {
     const snapshot = JSON.stringify(data, null, 1);

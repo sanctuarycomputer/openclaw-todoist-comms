@@ -1,0 +1,33 @@
+{
+  "about": "comms-channel 1.0 §5: openclaw session keys for both chat services, each with the Urgent subject and the mute target the scripts derive from it. Synthetic Comms ids; the Twist rows reuse the Urgent fake's example ids. Every todoist-comms session equals its own toLowerCase(); peers are 32 lowercase hex characters (§4).",
+  "sessions": [
+    {
+      "session": "agent:main:todoist-comms:direct:dm:0000000000007000a000000000000001",
+      "channel": "todoist-comms",
+      "peer": "0000000000007000a000000000000001",
+      "subject": "comms:conv:0000000000007000a000000000000001",
+      "mute_target": { "channel": "comms", "conversation": "0000000000007000a000000000000001" }
+    },
+    {
+      "session": "agent:main:todoist-comms:direct:dm:0000000000007000a0000000000000fe",
+      "channel": "todoist-comms",
+      "peer": "0000000000007000a0000000000000fe",
+      "subject": "comms:conv:0000000000007000a0000000000000fe",
+      "mute_target": { "channel": "comms", "conversation": "0000000000007000a0000000000000fe" }
+    },
+    {
+      "session": "agent:main:twist:direct:dm:1349360",
+      "channel": "twist",
+      "peer": "1349360",
+      "subject": "twist:conv:1349360",
+      "mute_target": { "conversation": "1349360" }
+    },
+    {
+      "session": "agent:main:twist:group:thread:9",
+      "channel": "twist",
+      "peer": "9",
+      "subject": "twist:thread:9",
+      "mute_target": { "thread": "9" }
+    }
+  ]
+}

@@ -7,16 +7,16 @@ import {
   defineStableChannelIngressIdentity,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { resolveInboundRouteEnvelopeBuilderWithRuntime } from "openclaw/plugin-sdk/inbound-envelope";
-import { getTwistRuntime } from "./runtime.js";
+import { getCommsRuntime } from "./runtime.js";
 import { resolveRequireMention } from "./config.js";
 import { contentMentionsBot, cleanTwistMarkup, stripIncompleteTurnFallback, replyAudience } from "./routing.js";
 import { buildInboundBodies } from "./agent-body.js";
 import { postToTwist } from "./outbound.js";
 
-const CHANNEL_ID = "twist";
+const CHANNEL_ID = "todoist-comms";
 
-const twistIngressIdentity = defineStableChannelIngressIdentity({
-  key: "twist-id",
+const commsIngressIdentity = defineStableChannelIngressIdentity({
+  key: "todoist-comms-id",
   normalizeEntry: (v) => {
     const s = String(v ?? "").trim();
     return s && s !== "*" ? s : null;
@@ -40,7 +40,7 @@ const twistIngressIdentity = defineStableChannelIngressIdentity({
  * @returns {Promise<{admit: boolean, admission: string, commandAuthorized: boolean}>}
  */
 export async function admissionVerdict({ message, account, cfg }) {
-  const core = getTwistRuntime();
+  const core = getCommsRuntime();
   const rawBody = cleanTwistMarkup((message.text ?? "").trim());
 
   const dmPolicy = account.config.dmPolicy ?? "open";
@@ -55,7 +55,7 @@ export async function admissionVerdict({ message, account, cfg }) {
   const access = await createChannelIngressResolver({
     channelId: CHANNEL_ID,
     accountId: account.accountId,
-    identity: twistIngressIdentity,
+    identity: commsIngressIdentity,
     cfg,
     readStoreAllowFrom: async () => [],
   }).message({
@@ -101,7 +101,7 @@ export async function admissionVerdict({ message, account, cfg }) {
  *   nothing, instead of recording the item answered. See turnDeliveryVerdict.
  */
 export async function handleTwistInbound({ message, account, cfg, runtime, client, statusSink, verdict, onDelivery }) {
-  const core = getTwistRuntime();
+  const core = getCommsRuntime();
   const rawBody = cleanTwistMarkup((message.text ?? "").trim());
   if (!rawBody) return;
   statusSink?.({ lastInboundAt: message.timestamp });
@@ -110,7 +110,7 @@ export async function handleTwistInbound({ message, account, cfg, runtime, clien
 
   if (!verdict.admit) {
     runtime.log?.(
-      `twist: drop ${message.kind} ${message.peerId} (admission=${verdict.admission})`,
+      `todoist-comms: drop ${message.kind} ${message.peerId} (admission=${verdict.admission})`,
     );
     return;
   }
@@ -148,8 +148,8 @@ export async function handleTwistInbound({ message, account, cfg, runtime, clien
 
   const ctxPayload = core.channel.reply.finalizeInboundContext({
     ...bodies,
-    From: `twist:${message.peerId}`,
-    To: `twist:${message.peerId}`,
+    From: `todoist-comms:${message.peerId}`,
+    To: `todoist-comms:${message.peerId}`,
     SessionKey: route.sessionKey,
     AccountId: route.accountId,
     ChatType: message.isGroup ? "group" : "direct",
@@ -187,7 +187,7 @@ export async function handleTwistInbound({ message, account, cfg, runtime, clien
         if (hadFallback && !body) {
           // Placeholder-only: nothing to say. Tell the caller, which fails the turn so the
           // consumer's retry ladder takes over instead of recording it answered.
-          runtime.log?.(`twist: suppressed incomplete_turn fallback for ${message.peerId} (not delivered): ${text.slice(0, 120)}`);
+          runtime.log?.(`todoist-comms: suppressed incomplete_turn fallback for ${message.peerId} (not delivered): ${text.slice(0, 120)}`);
           onDelivery?.({ suppressed: "incomplete-turn" });
           return;
         }
@@ -195,7 +195,7 @@ export async function handleTwistInbound({ message, account, cfg, runtime, clien
           // Mixed payload (openclaw's `terminalToolPresentation + placeholder` shape): the
           // tool output really happened, so it ships — minus the placeholder. The turn counts
           // as delivered; retrying it would re-post that output.
-          runtime.log?.(`twist: stripped an incomplete_turn placeholder from a mixed payload to ${message.peerId} (delivering the remaining ${body.length} chars, not retrying)`);
+          runtime.log?.(`todoist-comms: stripped an incomplete_turn placeholder from a mixed payload to ${message.peerId} (delivering the remaining ${body.length} chars, not retrying)`);
         }
         try {
           const res = await postToTwist({
@@ -213,19 +213,19 @@ export async function handleTwistInbound({ message, account, cfg, runtime, clien
           // so an unrecorded failure here means the turn returns clean, the item records
           // `done`, and the reply is simply GONE. Record it: the caller retries the turn when
           // nothing else in it landed.
-          runtime.error?.(`twist reply delivery to ${message.peerId} failed: ${String(err)}`);
+          runtime.error?.(`todoist-comms reply delivery to ${message.peerId} failed: ${String(err)}`);
           onDelivery?.({ failed: true });
         }
       },
       observeMessageSent: true,
       onError: (err, info) => {
-        runtime.error?.(`twist ${info?.kind ?? "reply"} delivery failed: ${String(err)}`);
+        runtime.error?.(`todoist-comms ${info?.kind ?? "reply"} delivery failed: ${String(err)}`);
       },
     },
     replyPipeline: {},
     replyOptions: {},
     record: {
-      onRecordError: (err) => runtime.error?.(`twist: session meta update failed: ${String(err)}`),
+      onRecordError: (err) => runtime.error?.(`todoist-comms: session meta update failed: ${String(err)}`),
     },
   });
 }

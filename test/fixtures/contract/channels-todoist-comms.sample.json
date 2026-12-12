@@ -1,0 +1,16 @@
+{
+  "enabled": true,
+  "token": "__INJECTED_AT_BOOTSTRAP__",
+  "workspaceId": 100001,
+  "botUserId": 100002,
+  "botUserIds": [],
+  "pollIntervalMs": 5000,
+  "dmPolicy": "allowlist",
+  "allowFrom": [100003],
+  "groupPolicy": "disabled",
+  "defaultTo": "conv:0000000000007000a000000000000001",
+  "criticalTo": "conv:0000000000007000a000000000000001",
+  "neverMute": ["conv:0000000000007000a000000000000001"],
+  "allowBots": false,
+  "loopBreaker": { "enabled": true, "maxTurns": 40, "windowMinutes": 30, "muteHours": 6 }
+}

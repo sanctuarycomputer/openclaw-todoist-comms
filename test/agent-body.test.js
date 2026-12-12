@@ -45,7 +45,7 @@ test("buildInboundBodies: the MODEL's body carries the transcript; command/raw b
   assert.equal(bodies.RawBody, "If I merge that PR will it deploy?");
   assert.equal(bodies.CommandBody, "If I merge that PR will it deploy?");
   assert.equal(bodies.Body, `[Twist Hugh Francis] ${bodies.BodyForAgent}`);
-  assert.deepEqual(calls, [{ channel: "Twist", from: "Hugh Francis", timestamp: 1789000000000, body: bodies.BodyForAgent }]);
+  assert.deepEqual(calls, [{ channel: "Todoist Comms", from: "Hugh Francis", timestamp: 1789000000000, body: bodies.BodyForAgent }]);
 });
 
 test("buildInboundBodies: without context every body is the raw message", () => {

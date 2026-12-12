@@ -1,14 +1,13 @@
-// Account/config resolution for the single-account Twist channel.
+// Account/config resolution for the single-account Todoist Comms channel (forked from openclaw-twist).
 import { readFileSync } from "node:fs";
 import { createTopLevelChannelConfigAdapter } from "openclaw/plugin-sdk/channel-config-helpers";
-import { resolveWebhookIngressConfig } from "./webhook.js";
 import { resolveLoopGuardConfig } from "./loop-breaker.js";
 
-export const SECTION_KEY = "twist";
+export const SECTION_KEY = "todoist-comms";
 export const DEFAULT_ACCOUNT_ID = "default";
 export const DEFAULT_POLL_INTERVAL_MS = 15000;
 
-/** @typedef {{accountId:string, config:any, token?:string, workspaceId?:number|string, botUserId?:number|string, pollIntervalMs:number, configured:boolean, defaultTo?:string}} TwistAccount */
+/** @typedef {{accountId:string, config:any, token?:string, workspaceId?:number|string, botUserId?:number|string, pollIntervalMs:number, configured:boolean, defaultTo?:string}} CommsAccount */
 
 const firstNonEmpty = (...vals) => {
   for (const v of vals) {
@@ -35,27 +34,20 @@ function resolveSecret({ value, file, envName }) {
 }
 
 /**
- * Resolve the Twist account from `channels.twist`, with env-var / tokenFile
+ * Resolve the account from `channels.todoist-comms`, with env-var / tokenFile
  * fallbacks so no secret needs to live in committed config:
- *   token       ← config.token | config.tokenFile | $TWIST_TOKEN
- *   workspaceId ← config.workspaceId | $TWIST_WORKSPACE_ID
- *   botUserId   ← config.botUserId | $TWIST_BOT_USER_ID
+ *   token       ← config.token | config.tokenFile | $TODOIST_API_TOKEN
+ *   workspaceId ← config.workspaceId | $COMMS_WORKSPACE_ID
+ *   botUserId   ← config.botUserId | $COMMS_BOT_USER_ID
  */
-export function resolveTwistAccount(cfg) {
+export function resolveCommsAccount(cfg) {
   const section = cfg?.channels?.[SECTION_KEY] ?? {};
-  const token = resolveSecret({ value: section.token, file: section.tokenFile, envName: "TWIST_TOKEN" });
-  const workspaceId = firstNonEmpty(section.workspaceId, process.env.TWIST_WORKSPACE_ID);
-  const botUserId = firstNonEmpty(section.botUserId, process.env.TWIST_BOT_USER_ID);
+  const token = resolveSecret({ value: section.token, file: section.tokenFile, envName: "TODOIST_API_TOKEN" });
+  const workspaceId = firstNonEmpty(section.workspaceId, process.env.COMMS_WORKSPACE_ID);
+  const botUserId = firstNonEmpty(section.botUserId, process.env.COMMS_BOT_USER_ID);
   const pollIntervalMs =
-    Number(section.pollIntervalMs ?? process.env.TWIST_POLL_INTERVAL_MS) || DEFAULT_POLL_INTERVAL_MS;
-  const defaultTo = firstNonEmpty(section.defaultTo, process.env.TWIST_DEFAULT_TO);
-  // Webhook ingress is a progressive enhancement over the poll loop and is OFF unless both
-  // halves are present and the token is long enough to be a real secret. The policy lives
-  // in webhook.js so it is unit-testable — this module imports the openclaw SDK and cannot
-  // be loaded in the plugin's own test environment.
-  const webhookPath = firstNonEmpty(section.webhook, process.env.TWIST_WEBHOOK_PATH);
-  const webhookToken = resolveSecret({ value: section.webhookToken, envName: "TWIST_WEBHOOK_TOKEN" });
-  const webhookIngress = resolveWebhookIngressConfig({ path: webhookPath, token: webhookToken });
+    Number(section.pollIntervalMs ?? process.env.COMMS_POLL_INTERVAL_MS) || DEFAULT_POLL_INTERVAL_MS;
+  const defaultTo = firstNonEmpty(section.defaultTo, process.env.COMMS_DEFAULT_TO);
   return {
     accountId: DEFAULT_ACCOUNT_ID,
     config: section,
@@ -64,23 +56,20 @@ export function resolveTwistAccount(cfg) {
     botUserId,
     pollIntervalMs,
     defaultTo,
-    webhookPath,
-    webhookToken,
-    webhookEnabled: webhookIngress.enabled,
-    webhookDisabledReason: webhookIngress.enabled ? undefined : webhookIngress.reason,
     // neverMute / criticalTo / loopBreaker, defaults applied (see loop-breaker.js).
     loopGuards: resolveLoopGuardConfig(section),
     configured: Boolean(token && workspaceId && botUserId),
   };
 }
 
-export const twistConfigAdapter = createTopLevelChannelConfigAdapter({
+export const commsConfigAdapter = createTopLevelChannelConfigAdapter({
   sectionKey: SECTION_KEY,
-  resolveAccount: resolveTwistAccount,
+  resolveAccount: resolveCommsAccount,
   clearBaseFields: [
     "token",
     "workspaceId",
     "botUserId",
+    "botUserIds",
     "pollIntervalMs",
     "allowFrom",
     "groupAllowFrom",
@@ -89,8 +78,6 @@ export const twistConfigAdapter = createTopLevelChannelConfigAdapter({
     "dmPolicy",
     "groupPolicy",
     "defaultTo",
-    "webhook",
-    "webhookToken",
     "allowBots",
     "neverMute",
     "criticalTo",

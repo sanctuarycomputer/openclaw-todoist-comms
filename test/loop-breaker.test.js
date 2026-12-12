@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMuteList, RECHECK_MS } from "../src/mutes.js";
-import { createLoopBreaker, resolveLoopGuardConfig, loopAlertText, LOOP_BREAKER_BY, DEFAULT_CRITICAL_TO } from "../src/loop-breaker.js";
+import { createLoopBreaker, resolveLoopGuardConfig, loopAlertText, LOOP_BREAKER_BY } from "../src/loop-breaker.js";
 import { ALERT_HEADER } from "../src/consumer.js";
 
 // twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
@@ -30,14 +30,14 @@ const NOW = Date.parse("2026-11-11T12:00:00Z");
 const CONFIG = { enabled: true, maxTurns: 40, windowMinutes: 30, muteHours: 6 };
 const item = (peerId, over = {}) => ({ id: `x:${Math.random()}`, kind: "conv", peerId, senderId: 99, senderName: "Help Desk", ...over });
 
-function setup({ config = CONFIG, file } = {}) {
+function setup({ config = CONFIG, file, neverMute } = {}) {
   const dir = tempDir("twistlb-");
-  const path = join(dir, "twist-muted.json");
+  const path = join(dir, "comms-muted.json");
   if (file) writeFileSync(path, JSON.stringify(file));
   const clock = { t: NOW };
   const logs = [];
   const alerts = [];
-  const mutes = createMuteList({ path, log: (m) => logs.push(m), now: () => clock.t });
+  const mutes = createMuteList({ path, neverMute, log: (m) => logs.push(m), now: () => clock.t });
   const breaker = createLoopBreaker({ mutes, notify: async (t) => { alerts.push(t); }, config, log: (m) => logs.push(m), now: () => clock.t, env: {}, failureSink: () => {} });
   return { path, clock, logs, alerts, mutes, breaker };
 }
@@ -53,8 +53,8 @@ async function run(breaker, clock, peerId, n, stepMs, over) {
 
 test("resolveLoopGuardConfig: defaults, overrides, and junk numbers fall back", () => {
   assert.deepEqual(resolveLoopGuardConfig({}), {
-    neverMute: ["conv:1367817", "thread:7882650"],
-    criticalTo: DEFAULT_CRITICAL_TO,
+    neverMute: [], // 483: no built-in protected peers
+    criticalTo: undefined, // unset: Criticals go to defaultTo (criticalTarget)
     loopBreaker: { enabled: true, maxTurns: 40, windowMinutes: 30, muteHours: 6 },
   });
   const custom = resolveLoopGuardConfig({ neverMute: ["conv:5"], criticalTo: "thread:1", loopBreaker: { enabled: false, maxTurns: 10, windowMinutes: -1, muteHours: "x" } });
@@ -101,7 +101,7 @@ test("peers are counted separately", async () => {
 });
 
 test("a protected peer (Hugh's DM) trips: alert only, it keeps being answered, and the alert is not repeated every window", async () => {
-  const { breaker, clock, alerts, path, mutes } = setup();
+  const { breaker, clock, alerts, path, mutes } = setup({ neverMute: ["conv:1367817"] });
   const verdicts = await run(breaker, clock, "conv:1367817", 41 * 3, 10_000, { senderName: "Hugh" });
   assert.ok(verdicts.every(Boolean), "never refused");
   assert.equal(mutes.isMuted("conv:1367817"), false);
@@ -137,7 +137,7 @@ test("when the file cannot be written the peer is still muted here, and the aler
   await run(breaker, clock, "conv:9", 41, 1000);
   assert.equal(mutes.isMuted("conv:9"), true);
   assert.equal(readFileSync(path, "utf8"), "{ half-edited");
-  assert.match(alerts[0], /or the next restart.*couldn't record it in twist-muted\.json/s);
+  assert.match(alerts[0], /or the next restart.*couldn't record it in comms-muted\.json/s);
 });
 
 test("a fault inside the breaker lets the turn through", async () => {

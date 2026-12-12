@@ -9,13 +9,13 @@ export function mentionMarker(botUserId) {
 
 /**
  * Parse an outbound target string into {kind,id}. Accepts (optionally prefixed
- * with "twist:"):
+ * with "todoist-comms:", contract comms-channel 1.0 §6):
  *   - "thread:<id>"                          → a channel thread
  *   - "conv:<id>" / "conversation:<id>" / "dm:<id>" → a conversation (DM/group DM)
  *   - bare "<id>" (digits)                   → defaults to a conversation
  */
 export function parseTarget(to) {
-  const raw = String(to).trim().replace(/^twist:/, "");
+  const raw = String(to).trim().replace(/^todoist-comms:/, "");
   if (/^\d+$/.test(raw)) return { kind: "conv", id: raw }; // bare id → conversation
   const sep = raw.indexOf(":");
   const kindRaw = sep >= 0 ? raw.slice(0, sep) : "";
@@ -24,7 +24,7 @@ export function parseTarget(to) {
     if (kindRaw === "thread") return { kind: "thread", id };
     if (kindRaw === "conv" || kindRaw === "conversation" || kindRaw === "dm") return { kind: "conv", id };
   }
-  throw new Error(`twist: invalid target "${to}" (expected thread:<id>, conv:<id>, conversation:<id>, dm:<id>, or a bare conversation id)`);
+  throw new Error(`todoist-comms: invalid target "${to}" (expected thread:<id>, conv:<id>, conversation:<id>, dm:<id>, or a bare conversation id)`);
 }
 
 /**
@@ -37,7 +37,7 @@ export function resolveOutboundTarget(to, defaultTo) {
   if (raw) return parseTarget(raw);
   const fallback = defaultTo == null ? "" : String(defaultTo).trim();
   if (fallback) return parseTarget(fallback);
-  throw new Error("twist: no delivery target and no channels.twist.defaultTo configured");
+  throw new Error("todoist-comms: no delivery target and no channels.todoist-comms.defaultTo configured");
 }
 
 /** Rewrite Twist mention markup `[Name](twist-mention://id)` to readable `@Name`. */
@@ -449,9 +449,9 @@ export function firstSightCursor(items, fallbackObjIndex, freshSinceTs) {
 /**
  * Build the OpenCLAW routing peer for the envelope/session-key builder.
  * Session-key shapes (per channel-routing docs):
- *   dm       → direct  : agent:<id>:twist:dm:<convId>      (persistent, option A)
- *   groupdm  → group   : agent:<id>:twist:group:conv:<id>  (respond on mention)
- *   thread   → group   : agent:<id>:twist:group:thread:<id> (separate per thread)
+ *   dm       → direct  : agent:<id>:todoist-comms:dm:<convId>      (persistent, option A)
+ *   groupdm  → group   : agent:<id>:todoist-comms:group:conv:<id>  (respond on mention)
+ *   thread   → group   : agent:<id>:todoist-comms:group:thread:<id> (separate per thread)
  * @param {{ kind:"dm"|"groupdm"|"thread", conversationId?:string|number, threadId?:string|number }} p
  * @returns {{ peerKind:"direct"|"group", peerId:string, isGroup:boolean }}
  */

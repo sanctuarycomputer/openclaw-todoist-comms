@@ -4,10 +4,10 @@
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 
 const store = createPluginRuntimeStore({
-  channel: "twist",
-  errorMessage: "Twist runtime not initialized",
+  channel: "todoist-comms",
+  errorMessage: "Todoist Comms runtime not initialized",
 });
 
-export const setTwistRuntime = store.setRuntime;
-export const getTwistRuntime = store.getRuntime;
-export const clearTwistRuntime = store.clearRuntime;
+export const setCommsRuntime = store.setRuntime;
+export const getCommsRuntime = store.getRuntime;
+export const clearCommsRuntime = store.clearRuntime;

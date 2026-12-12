@@ -5,18 +5,13 @@
 // Twist `bot` flag can.
 //
 // For Stacksbot's Urgent tier (urgent-wakes.js) it also writes the looked-up bot ids to
-// bots.json, which the watcher's signal 3 reads when Stacksbot does answer one of them.
+// bots-comms.json (urgent 1.2), which the watcher's signal 3 reads when Stacksbot does answer one of them.
 // A drop itself raises no Urgent wake (twist-plugin-402): a dropped message got no reply and
 // no model turn, so it is the filter working, not a loop. A bot that posts into a muted DM
 // (Ada's team-membership notices) would otherwise DM Hugh once per notice. What does show a
 // loop wakes elsewhere: the loop breaker on Stacksbot's own turns, signal 3 on its replies to a
 // bot, and Spend Guard on spend. Nothing is posted.
 import { writeBots } from "./urgent-wakes.js";
-
-// Ada Bot, Twist's help/billing bot. Denied by id regardless of what the user lookup says,
-// so the one bot we know loops is blocked even when that lookup is down.
-export const ADA_BOT_USER_ID = 2601;
-const HARD_DENIED = new Set([String(ADA_BOT_USER_ID)]);
 
 export const USERS_TTL_MS = 6 * 3600_000; // bot flags almost never change
 export const MISS_REFRESH_MS = 10 * 60_000; // an unknown sender may refresh early, this often at most
@@ -25,13 +20,12 @@ export const DROP_LOG_MS = 60_000; // one drop line per sender per minute; the r
 /**
  * @param {object} deps
  * @param {{getWorkspaceUsers: (signal?: AbortSignal) => Promise<any>}} deps.client
- * @param {boolean} [deps.allowBots] `channels.twist.allowBots`: true answers bots again
- *   (the hard-denied ids stay denied).
- * @param {object} [deps.env] where bots.json goes ($OPENCLAW_STATE_DIR); process.env by default
+ * @param {boolean} [deps.allowBots] `channels.todoist-comms.allowBots`: true answers bots again.
+ * @param {object} [deps.env] where bots-comms.json goes ($OPENCLAW_STATE_DIR); process.env by default
  *
  * A failed lookup keeps the last good set and treats unknown senders as human: failing
- * closed would silence every person in the workspace whenever `workspaces/get_users` blips,
- * and the bot we know loops is denied by id anyway.
+ * closed would silence every person in the workspace whenever `workspaces/get_users` blips;
+ * the loop breaker stops a loop the lookup misses.
  */
 export function createBotSenders({ client, log, now = Date.now, allowBots = false, env = process.env }) {
   let botIds = new Set();
@@ -52,8 +46,8 @@ export function createBotSenders({ client, log, now = Date.now, allowBots = fals
       writeBots(botIds, { env, nowMs: now() }); // a failed write leaves the watcher its last good copy
     } catch (err) {
       // Retried after MISS_REFRESH_MS (see prime): not every poll while the endpoint is down,
-      // and not 6h later either, so one aborted cycle can't hide every bot but Ada for hours.
-      log(`bot-sender lookup failed (keeping ${botIds.size} known bot(s); ${ADA_BOT_USER_ID} still denied): ${String(err)}`);
+      // and not 6h later either, so one aborted cycle can't hide every bot for hours.
+      log(`bot-sender lookup failed (keeping ${botIds.size} known bot(s)): ${String(err)}`);
     }
   }
 
@@ -69,7 +63,7 @@ export function createBotSenders({ client, log, now = Date.now, allowBots = fals
 
     isBot(senderId) {
       const id = String(senderId);
-      return HARD_DENIED.has(id) || (!allowBots && botIds.has(id));
+      return !allowBots && botIds.has(id);
     },
 
     /** One log line per sender per DROP_LOG_MS, carrying how many drops it stood for. */

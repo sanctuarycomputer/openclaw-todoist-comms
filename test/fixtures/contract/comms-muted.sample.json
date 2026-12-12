@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "conversations": {
+    "0000000000007000a0000000000000fc": {
+      "kind": "dm",
+      "reason": "spend: pace and money exceeded",
+      "mutedAt": "2026-12-11T12:00:00.000Z",
+      "until": null,
+      "by": "spend-guard"
+    },
+    "0000000000007000a0000000000000fd": {
+      "kind": "dm",
+      "reason": "urgent: judged a runaway",
+      "mutedAt": "2026-12-10T08:00:00.000Z",
+      "until": "2026-12-10T14:00:00.000Z",
+      "by": "urgent"
+    }
+  },
+  "threads": {}
+}

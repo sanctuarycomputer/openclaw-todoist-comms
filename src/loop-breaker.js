@@ -9,26 +9,27 @@
 // State is in memory: a restart resets the windows, which costs at most one more window of
 // turns. The mute itself persists, because it is in the file.
 import { ALERT_HEADER } from "./consumer.js";
-import { DEFAULT_NEVER_MUTE, isLive, peerTarget } from "./mutes.js";
+import { isLive, peerTarget } from "./mutes.js";
 import { appendUrgentWake, subjectOfPeer } from "./urgent-wakes.js";
-import { emitFailure, stdoutSink } from "./failure-line.js";
+import { emitFailure } from "./failure-line.js";
+import { resolveOutboundTarget } from "./routing.js";
 
-export const LOOP_BREAKER_BY = "twist-loop-breaker";
+// The wake writer named by contract comms-channel 1.0 §9.
+export const LOOP_BREAKER_BY = "comms-loop-breaker";
 export const DEFAULT_LOOP_BREAKER = Object.freeze({ enabled: true, maxTurns: 40, windowMinutes: 30, muteHours: 6 });
-// Hugh does not read the ops thread; a Critical goes to his DM with the bot.
-export const DEFAULT_CRITICAL_TO = "conv:1367817";
 
 const positive = (v, dflt) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : dflt);
 
 /**
- * `channels.twist` → the loop guard settings, defaults applied. Lives here rather than in
+ * `channels.todoist-comms` → the loop guard settings, defaults applied. No peer is protected and
+ * no Critical target is set unless the config says so (an unset criticalTo means defaultTo). Lives here rather than in
  * config.js because config.js imports the openclaw SDK and cannot load under `npm test`.
  */
 export function resolveLoopGuardConfig(section = {}) {
   const lb = section.loopBreaker ?? {};
   return {
-    neverMute: Array.isArray(section.neverMute) ? section.neverMute.map(String) : [...DEFAULT_NEVER_MUTE],
-    criticalTo: typeof section.criticalTo === "string" && section.criticalTo.trim() ? section.criticalTo.trim() : DEFAULT_CRITICAL_TO,
+    neverMute: Array.isArray(section.neverMute) ? section.neverMute.map(String) : [],
+    criticalTo: typeof section.criticalTo === "string" && section.criticalTo.trim() ? section.criticalTo.trim() : undefined,
     loopBreaker: {
       enabled: lb.enabled !== false,
       maxTurns: positive(lb.maxTurns, DEFAULT_LOOP_BREAKER.maxTurns),
@@ -36,6 +37,11 @@ export function resolveLoopGuardConfig(section = {}) {
       muteHours: positive(lb.muteHours, DEFAULT_LOOP_BREAKER.muteHours),
     },
   };
+}
+
+/** Where a Critical goes: `criticalTo` when set, else the channel's `defaultTo`. Throws when neither is. */
+export function criticalTarget(guards, defaultTo) {
+  return resolveOutboundTarget(guards?.criticalTo, defaultTo);
 }
 
 const utc = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
@@ -58,15 +64,15 @@ export function loopAlertText(t) {
   // In a DM the other side is in the place name; elsewhere it is whoever posted last.
   const latest = t.kind === "dm" ? "" : ` The latest was from ${t.senderName || "someone"}.`;
   const head = `${ALERT_HEADER}\nCritical: ${where(t)} looks like a loop. I answered ${t.turns} messages there in ${t.minutes} minutes, faster than any person writes.${latest}`;
-  const undo = `To undo it sooner, delete its entry ("${id}") in twist-muted.json, or run \`node scripts/twist-mute.mjs unmute ${id}\` in the stacksbot repo on the Render shell.`;
+  const undo = `To undo it sooner, delete its entry ("${id}") in comms-muted.json, or run \`node scripts/twist-mute.mjs unmute ${id} --channel comms\` in the stacksbot repo on the Render shell.`;
   if (t.outcome === "muted") return `${head} I've stopped answering it until ${utc(t.untilMs)}. ${undo}`;
   if (t.outcome === "memory-only") {
-    return `${head} I've stopped answering it until ${utc(t.untilMs)} or the next restart, whichever comes first. I couldn't record it in twist-muted.json (${t.why}), so restarting the service on Render undoes it.`;
+    return `${head} I've stopped answering it until ${utc(t.untilMs)} or the next restart, whichever comes first. I couldn't record it in comms-muted.json (${t.why}), so restarting the service on Render undoes it.`;
   }
   if (t.outcome === "held") {
-    return `${head} I'm still answering it because someone unmuted it at ${t.heldSince}. If it is a loop, mute it again: set its entry's "until" to null in twist-muted.json.`;
+    return `${head} I'm still answering it because someone unmuted it at ${t.heldSince}. If it is a loop, mute it again: set its entry's "until" to null in comms-muted.json.`;
   }
-  return `${head} I'm still answering it because it is on the never-mute list (channels.twist.neverMute). If it is a loop, restart the service on Render.`;
+  return `${head} I'm still answering it because it is on the never-mute list (channels.todoist-comms.neverMute). If it is a loop, restart the service on Render.`;
 }
 
 /**
@@ -104,10 +110,10 @@ export function createCriticalNotifier({ post, fallback, log, to }) {
  * @param {{enabled:boolean, maxTurns:number, windowMinutes:number, muteHours:number}} deps.config
  * @param {object} [deps.env] where the Urgent wake goes ($OPENCLAW_STATE_DIR); process.env by default
  * @param {typeof appendUrgentWake} [deps.appendWake] injectable for tests
- * @param {(line: string) => unknown} [deps.failureSink] where each trip's STACKSBOT_FAILURE line goes; the
- *   gateway's stdout by default
+ * @param {(line: string) => unknown} [deps.failureSink] where each trip's STACKSBOT_FAILURE line goes; none by
+ *   default, so nothing is written (contract comms-channel 1.0 §11: no Comms failure lines in milestone 1)
  */
-export function createLoopBreaker({ mutes, notify, config = DEFAULT_LOOP_BREAKER, log, now = Date.now, env = process.env, appendWake = appendUrgentWake, failureSink = stdoutSink }) {
+export function createLoopBreaker({ mutes, notify, config = DEFAULT_LOOP_BREAKER, log, now = Date.now, env = process.env, appendWake = appendUrgentWake, failureSink = undefined }) {
   const windowMs = config.windowMinutes * 60_000;
   const muteMs = config.muteHours * 3600_000;
   const turns = new Map(); // peerId -> dispatch times inside the window, oldest first
@@ -167,7 +173,6 @@ export function createLoopBreaker({ mutes, notify, config = DEFAULT_LOOP_BREAKER
       const subject = subjectOfPeer(facts.peerId);
       const target = peerTarget(facts.peerId);
       const did = written && target;
-      const dmPosted = Boolean(sent?.dm && sent?.messageId);
       const ok = appendWake(
         {
           id: `8:${subject}:${at}`,
@@ -175,14 +180,16 @@ export function createLoopBreaker({ mutes, notify, config = DEFAULT_LOOP_BREAKER
           source: "floor",
           signal: 8,
           subject,
-          dm_posted: dmPosted,
-          message_id: dmPosted ? sent.messageId : null,
+          // Always false: the Critical goes to Comms, and the Urgent runner's anchor is a Twist DM
+          // (contract comms-channel 1.0 §9).
+          dm_posted: false,
+          message_id: null,
           facts: {
             by: LOOP_BREAKER_BY,
             title: `Loop in ${where(facts)}`,
             what: `I answered ${facts.turns} messages there in ${facts.minutes} minutes.`,
             lever: did ? "mute-conversation" : "propose",
-            lever_args: did ? (target.bucket === "threads" ? { thread: target.id } : { conversation: target.id }) : {},
+            lever_args: did ? (target.bucket === "threads" ? { channel: "comms", thread: target.id } : { channel: "comms", conversation: target.id }) : {},
             turns: facts.turns,
             minutes: facts.minutes,
             outcome,

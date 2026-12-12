@@ -1,8 +1,8 @@
-// Outbound delivery to Twist. Used both by the inbound dispatch reply path and
+// Outbound delivery for the Todoist Comms channel (still over the Twist transport until 485). Used both by the inbound dispatch reply path and
 // by the channel's outbound adapter (the `message` tool). A target is encoded as
-// "thread:<id>" or "conv:<id>" (optionally prefixed "twist:").
+// "thread:<id>" or "conv:<id>" (optionally prefixed "todoist-comms:").
 import { createTwistClient } from "./twist-client.js";
-import { resolveTwistAccount } from "./config.js";
+import { resolveCommsAccount } from "./config.js";
 import { parseTarget, resolveOutboundTarget, channelDefaultRecipients, threadFallbackAudience, stripPreHeaderNarration, isBareCronFailureAlert, isCronMetaRecap } from "./routing.js";
 import { findRecentSelfPost } from "./recap-receipt.js";
 
@@ -33,7 +33,7 @@ async function resolveThreadAudience(client, threadId, botUserId) {
   try {
     thread = await client.getThread(threadId);
   } catch (err) {
-    console.warn(`[twist] thread ${threadId} unreadable while resolving the audience (${String(err).slice(0, 80)}) — posting with Twist's default`);
+    console.warn(`[todoist-comms] thread ${threadId} unreadable while resolving the audience (${String(err).slice(0, 80)}) — posting with Twist's default`);
     return null;
   }
   if (thread?.channel_id) {
@@ -56,12 +56,12 @@ async function resolveThreadAudience(client, threadId, botUserId) {
  */
 export async function postToTwist({ client, kind, id, text, audience, botUserId }) {
   if (isBareCronFailureAlert(text)) {
-    console.warn(`[twist] suppressed bare cron failure alert to ${kind}:${id} (redundant with Job Failure Alert): ${String(text).slice(0, 160)}`);
+    console.warn(`[todoist-comms] suppressed bare cron failure alert to ${kind}:${id} (redundant with Job Failure Alert): ${String(text).slice(0, 160)}`);
     return { messageId: undefined, suppressed: true };
   }
   const body = stripPreHeaderNarration(text);
   if (body !== text) {
-    console.warn(`[twist] stripped ${text.length - body.length} chars of pre-header narration from post to ${kind}:${id}`);
+    console.warn(`[todoist-comms] stripped ${text.length - body.length} chars of pre-header narration from post to ${kind}:${id}`);
   }
   if (kind === "thread") {
     // `audience` mirrors the triggering post (see replyAudience); undefined means there is
@@ -70,7 +70,7 @@ export async function postToTwist({ client, kind, id, text, audience, botUserId 
     // Twist's EVERYONE_IN_THREAD default.
     const resolved = audience !== undefined ? audience : await resolveThreadAudience(client, id, botUserId);
     if (audience === undefined) {
-      console.warn(`[twist] agent-initiated post to thread:${id} — audience ${resolved ? `recipients=${JSON.stringify(resolved.recipients)} groups=${JSON.stringify(resolved.groups)}` : "Twist default (thread unreadable)"}`);
+      console.warn(`[todoist-comms] agent-initiated post to thread:${id} — audience ${resolved ? `recipients=${JSON.stringify(resolved.recipients)} groups=${JSON.stringify(resolved.groups)}` : "Twist default (thread unreadable)"}`);
     }
     const res = await client.addThreadComment(id, body, resolved ? { recipients: resolved.recipients, groups: resolved.groups } : {});
     return { messageId: res?.id != null ? String(res.id) : undefined };
@@ -81,13 +81,13 @@ export async function postToTwist({ client, kind, id, text, audience, botUserId 
 
 /** Build a TwistClient from the current config. */
 export function clientFromConfig(cfg) {
-  const account = resolveTwistAccount(cfg);
-  if (!account.configured) throw new Error("twist: not configured (token/workspaceId/botUserId)");
+  const account = resolveCommsAccount(cfg);
+  if (!account.configured) throw new Error("todoist-comms: not configured (token/workspaceId/botUserId)");
   return { client: createTwistClient({ token: account.token, workspaceId: account.workspaceId }), account };
 }
 
 /** Outbound adapter shape for createChatChannelPlugin (message tool path). */
-export const twistOutbound = {
+export const commsOutbound = {
   base: {
     deliveryMode: "direct",
     chunkerMode: "markdown",
@@ -98,7 +98,7 @@ export const twistOutbound = {
     textChunkLimit: 9000,
   },
   attachedResults: {
-    channel: "twist",
+    channel: "todoist-comms",
     sendText: async ({ cfg, to, text }) => {
       const { client, account } = clientFromConfig(cfg);
       const { kind, id } = resolveOutboundTarget(to, account.defaultTo);
@@ -112,10 +112,10 @@ export const twistOutbound = {
       if (isCronMetaRecap(text)) {
         const prior = await findRecentSelfPost(client, { kind, id, botUserId: account.botUserId });
         if (prior) {
-          console.warn(`[twist] suppressed cron meta-recap to ${kind}:${id} (deliverable already tool-posted as ${prior.messageId}): ${String(text).slice(0, 160)}`);
+          console.warn(`[todoist-comms] suppressed cron meta-recap to ${kind}:${id} (deliverable already tool-posted as ${prior.messageId}): ${String(text).slice(0, 160)}`);
           return { messageId: prior.messageId, suppressed: true };
         }
-        console.warn(`[twist] suppressed cron meta-recap to ${kind}:${id} (no recent bot post found — claim unverified, run reported not-delivered): ${String(text).slice(0, 160)}`);
+        console.warn(`[todoist-comms] suppressed cron meta-recap to ${kind}:${id} (no recent bot post found — claim unverified, run reported not-delivered): ${String(text).slice(0, 160)}`);
         return { messageId: undefined, suppressed: true };
       }
       return await postToTwist({ client, kind, id, text, botUserId: account.botUserId });

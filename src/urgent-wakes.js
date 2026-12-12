@@ -1,16 +1,16 @@
 // Wakes for Stacksbot's Urgent runner. The plugin's hard limits (the loop breaker, the bot
 // filter) keep acting and alerting on their own; these files only tell the runner what they
-// did, so it adopts the loop breaker's Critical DM as the incident's thread instead of sending a
-// second one. The bot filter writes bots.json for the watcher's signal 3 and no wake: a dropped
+// did. The loop breaker's wake says no DM was posted (its Critical goes to Comms, and the runner's
+// anchor is a Twist DM). The bot filter writes bots-comms.json for the watcher's signal 3 and no wake: a dropped
 // bot message is not a loop (twist-plugin-402).
 //
-// CONTRACT: stacksbot docs/contracts/urgent.md, version 1.0. Directory
+// CONTRACT: stacksbot docs/contracts/urgent.md, version 1.2, with comms-channel 1.0 §8-§9. Directory
 // $OPENCLAW_STATE_DIR/urgent (no env var: nothing is written).
 // - wakes-YYYY-MM-DD.jsonl (UTC day of the write clock), append-only and shared with other
 //   writers: each row is one JSON line of at most 4096 bytes including its "\n", written with
 //   O_APPEND and ONE write(), so concurrent appends never interleave. Never seek, truncate,
 //   rewrite or delete it.
-// - bots.json, { at, ids: string[] }: this plugin is its only writer; replaced whole (temp file in
+// - bots-comms.json, { at, ids: string[] }: this plugin is its only writer; replaced whole (temp file in
 //   the same directory, then rename), so a reader never sees half a file.
 // Stacksbot's tests own the shared fake; test/fixtures/urgent/wakes-sample.jsonl is its copy.
 import * as nodeFs from "node:fs";
@@ -59,14 +59,14 @@ export function appendUrgentWake(row, { env = process.env, nowMs = Date.now(), f
   }
 }
 
-/** Replace bots.json with these bot user ids. → whether it was written. Never throws. */
+/** Replace bots-comms.json with these bot user ids. → whether it was written. Never throws. */
 export function writeBots(ids, { env = process.env, nowMs = Date.now(), fs = nodeFs } = {}) {
   let tmp = null;
   try {
     const dir = urgentDir(env);
     if (!dir) return false;
     fs.mkdirSync(dir, { recursive: true });
-    const path = join(dir, "bots.json");
+    const path = join(dir, "bots-comms.json");
     tmp = `${path}.${process.pid}.${nowMs}.tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify({ at: new Date(nowMs).toISOString(), ids: [...ids].map(String) })}\n`);
     fs.renameSync(tmp, path);
@@ -83,5 +83,5 @@ export function writeBots(ids, { env = process.env, nowMs = Date.now(), fs = nod
   }
 }
 
-/** The queue's peer id (`conv:<id>` or `thread:<id>`) → the Urgent subject (`twist:conv:<id>`). */
-export const subjectOfPeer = (peerId) => `twist:${String(peerId)}`;
+/** The queue's peer id (`conv:<id>` or `thread:<id>`) → the Urgent subject (`comms:conv:<id>`, urgent 1.2). */
+export const subjectOfPeer = (peerId) => `comms:${String(peerId)}`;
