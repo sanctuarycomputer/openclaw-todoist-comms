@@ -81,12 +81,21 @@ test("483 I8: config.js reads exactly the five Comms env vars", () => {
   const config = text("src/config.js");
   const read = new Set([...config.matchAll(/process\.env\.([A-Z0-9_]+)/g), ...config.matchAll(/envName: "([A-Z0-9_]+)"/g)].map((m) => m[1]));
   assert.deepEqual([...read].sort(), [...ENV].sort());
+  // The token's env var is read through resolveSecret's one dynamic read.
+  assert.match(config, /return firstNonEmpty\(process\.env\[envName\]\);/);
 });
 
-test("483 I9: channel.js's meta id and logger channel are todoist-comms", () => {
+test("483 I9: channel.js's meta, logger channel and not-configured error are todoist-comms", () => {
   const channel = text("src/channel.js");
   assert.match(channel, /export const meta = \{\n\s*id: "todoist-comms",/);
   assert.match(channel, /getChildLogger\(\{ channel: "todoist-comms",/);
+  assert.match(channel, /set channels\.todoist-comms\.token \+ workspaceId \+ botUserId/);
+  // meta's labels, docs path and blurb are the package's channel block's (spec What changes 1).
+  const block = channel.slice(channel.indexOf("export const meta = {"), channel.indexOf("};", channel.indexOf("export const meta = {")));
+  const pkg = json("package.json").openclaw.channel;
+  for (const k of ["label", "selectionLabel", "detailLabel", "docsPath", "blurb"]) {
+    assert.equal(new RegExp(`\\n\\s*${k}: "([^"]*)",`).exec(block)?.[1], pkg[k], k);
+  }
 });
 
 test("483 I10: monitor.js posts the Critical to criticalTarget(guards, account.defaultTo)", () => {
