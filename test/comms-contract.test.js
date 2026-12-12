@@ -1,0 +1,199 @@
+// comms-plugin-483: the state, mute, bots and wake names of contract comms-channel 1.0 (§8, §9, §11), and no failure
+// line in milestone 1. The transport is still Twist's until 485, so peers here are Twist-shaped (`conv:<digits>`);
+// 485 moves them to the contract's hex peers.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MUTE_FILE_NAME, muteFilePath, createMuteList } from "../src/mutes.js";
+import { writeBots, subjectOfPeer } from "../src/urgent-wakes.js";
+import { createLoopBreaker, loopAlertText, LOOP_BREAKER_BY } from "../src/loop-breaker.js";
+import { createQueueStore } from "../src/queue.js";
+import { createConsumer, MAX_ATTEMPTS } from "../src/consumer.js";
+import { parseTarget, resolveOutboundTarget } from "../src/routing.js";
+import { createBotSenders } from "../src/bot-senders.js";
+
+const tempDirs = [];
+const tempDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), "comms483-"));
+  tempDirs.push(dir);
+  return dir;
+};
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+const NOW = Date.parse("2026-12-11T12:00:00Z");
+const fixtureWakes = readFileSync(new URL("./fixtures/contract/wakes-comms-sample.jsonl", import.meta.url), "utf8")
+  .trim().split("\n").map((l) => JSON.parse(l));
+
+/** Spy on process.stdout for STACKSBOT_FAILURE lines while `fn` runs. */
+async function failureLinesDuring(fn) {
+  const realWrite = process.stdout.write;
+  const seen = [];
+  process.stdout.write = function (chunk, ...rest) {
+    if (String(chunk).includes("STACKSBOT_FAILURE")) { seen.push(String(chunk)); return true; }
+    return realWrite.call(this, chunk, ...rest);
+  };
+  try {
+    await fn();
+  } finally {
+    process.stdout.write = realWrite;
+  }
+  return seen;
+}
+
+/** A loop breaker over a real mute file; `trip()` runs three turns 1 s apart, the third trips (maxTurns 2). */
+function breaker({ neverMute, notify = async () => ({ messageId: "4242", dm: true }) } = {}) {
+  const dir = tempDir();
+  const clock = { t: NOW };
+  const wakes = [];
+  const mutes = createMuteList({ path: join(dir, MUTE_FILE_NAME), neverMute, log: () => {}, now: () => clock.t });
+  const b = createLoopBreaker({
+    mutes, notify, config: { enabled: true, maxTurns: 2, windowMinutes: 30, muteHours: 6 }, log: () => {}, now: () => clock.t,
+    env: { OPENCLAW_STATE_DIR: dir }, appendWake: (row) => { wakes.push(row); return true; },
+  });
+  const trip = async (peerId) => {
+    for (let i = 0; i < 3; i++) {
+      await b.admit({ id: `x${i}`, kind: "conv", peerId, senderId: 99, senderName: "Help Desk" }, { kind: "dm" });
+      clock.t += 1000;
+    }
+  };
+  return { dir, wakes, trip };
+}
+
+test("483 N1: the mute file is comms-muted.json", () => {
+  assert.equal(MUTE_FILE_NAME, "comms-muted.json");
+  assert.equal(muteFilePath({ OPENCLAW_STATE_DIR: "/data/.openclaw" }), "/data/.openclaw/comms-muted.json");
+});
+
+test("483 N2: the bots snapshot is urgent/bots-comms.json", () => {
+  const dir = tempDir();
+  assert.equal(writeBots(["Ab3x"], { env: { OPENCLAW_STATE_DIR: dir }, nowMs: NOW }), true);
+  assert.deepEqual(readdirSync(join(dir, "urgent")), ["bots-comms.json"]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "urgent", "bots-comms.json"), "utf8")), { at: new Date(NOW).toISOString(), ids: ["Ab3x"] });
+});
+
+/** One muting trip of conv:1349360 whose Critical posted a DM with an id. → its wake. */
+async function mutingWake() {
+  const s = breaker();
+  await s.trip("conv:1349360");
+  assert.equal(s.wakes.length, 1, "one wake per trip");
+  return s.wakes[0];
+}
+
+test("483 N3: a muting trip's wake is a floor, signal 8 row for comms:conv:<id>", async () => {
+  const w = await mutingWake();
+  assert.equal(w.subject, "comms:conv:1349360");
+  assert.equal(w.id, `8:comms:conv:1349360:${Date.parse(w.at)}`);
+  assert.equal(w.source, "floor");
+  assert.equal(w.signal, 8);
+});
+
+test("483 N3b: the wake says no DM was posted, though the Critical went out as a DM with an id", async () => {
+  const w = await mutingWake();
+  assert.deepEqual([w.dm_posted, w.message_id], [false, null], "the Critical is a Comms post: the Urgent runner never adopts it");
+});
+
+test("483 N3c: the wake's writer is comms-loop-breaker", async () => {
+  const w = await mutingWake();
+  assert.equal(w.facts.by, "comms-loop-breaker");
+  assert.equal(LOOP_BREAKER_BY, "comms-loop-breaker");
+});
+
+test("483 N3d: the wake's lever is mute-conversation with channel comms, and its fields are the fixture's", async () => {
+  const w = await mutingWake();
+  assert.equal(w.facts.lever, "mute-conversation");
+  assert.deepEqual(w.facts.lever_args, { channel: "comms", conversation: "1349360" });
+  const [muting] = fixtureWakes;
+  assert.deepEqual(Object.keys(w).sort(), Object.keys(muting).sort(), "the contract fixture's fields");
+  assert.deepEqual(Object.keys(w.facts).sort(), Object.keys(muting.facts).sort());
+});
+
+test("483 N4: a protected trip's wake proposes, with nothing to undo, as the fixture's second row", async () => {
+  const s = breaker({ neverMute: ["conv:1349360"] });
+  await s.trip("conv:1349360");
+  const [w] = s.wakes;
+  const protectedRow = fixtureWakes[1];
+  assert.deepEqual([w.facts.by, w.facts.lever, w.facts.lever_args, w.facts.outcome, w.dm_posted], ["comms-loop-breaker", "propose", {}, "protected", false]);
+  assert.deepEqual([protectedRow.facts.lever, protectedRow.facts.lever_args], ["propose", {}]);
+});
+
+test("483 N5: subjects are comms:", () => {
+  assert.equal(subjectOfPeer("conv:1349360"), "comms:conv:1349360");
+});
+
+test("483 N6: alert text names comms-muted.json, the mute CLI's comms channel and channels.todoist-comms", () => {
+  const muted = loopAlertText({ peerId: "conv:5", kind: "dm", senderName: "A", turns: 41, minutes: 30, outcome: "muted", untilMs: NOW });
+  assert.match(muted, /comms-muted\.json/);
+  assert.match(muted, /node scripts\/twist-mute\.mjs unmute 5 --channel comms/);
+  assert.match(loopAlertText({ peerId: "conv:5", kind: "dm", turns: 41, minutes: 30, outcome: "protected" }), /channels\.todoist-comms\.neverMute/);
+  for (const outcome of ["muted", "memory-only", "held", "protected"]) {
+    const t = loopAlertText({ peerId: "conv:5", kind: "dm", turns: 41, minutes: 30, outcome, untilMs: NOW, why: "x", heldSince: "y" });
+    assert.doesNotMatch(t, /twist-muted|channels\.twist/, outcome);
+  }
+});
+
+test("483 F1: a dead-letter writes no STACKSBOT_FAILURE line", async () => {
+  const dir = tempDir();
+  const queue = createQueueStore(join(dir, "queue.json"));
+  await queue.load();
+  await queue.enqueueAll([{
+    id: "conv-msg:1", kind: "conv", peerId: "conv:1", conversationId: 1, messageId: 500, objIndex: 0, senderId: 7, senderName: "A",
+    content: "hi", postedTs: NOW / 1000, firstSightBacklog: false, state: "queued", attempts: MAX_ATTEMPTS - 1, nextAttemptAt: 0, enqueuedAt: NOW,
+  }], NOW);
+  const alerts = [];
+  const consumer = createConsumer({
+    queue, botUserId: 1, now: () => NOW, log: () => {},
+    classifyPeer: async () => "dm",
+    admission: async () => ({ admit: true, admission: "dispatch", commandAuthorized: false }),
+    runTurn: async () => { throw new Error("socket hang up"); },
+    probe: async () => false,
+    react: async () => {},
+    alert: async (text) => { alerts.push(text); },
+    replyInPlace: async () => {},
+  });
+  const lines = await failureLinesDuring(async () => { await consumer.tick(); await consumer.idle(); });
+  assert.equal(queue.itemsInState("failed").length, 1, "the item was dead-lettered");
+  assert.equal(alerts.length, 1, "and alerted, as before");
+  assert.deepEqual(lines, []);
+});
+
+test("483 F2: a loop-breaker trip writes no STACKSBOT_FAILURE line", async () => {
+  const s = breaker();
+  const lines = await failureLinesDuring(() => s.trip("conv:1349360"));
+  assert.equal(s.wakes.length, 1, "the trip happened");
+  assert.deepEqual(lines, []);
+});
+
+test("483 N7: the guard and alert modules name no Twist file, config key, subject or writer", () => {
+  // The alert header and the inbox alert bodies keep their Twist words until milestone 2: home's failure-log selectors
+  // (test/fixtures/failure-log/twist-selectors.json) pin them, and milestone 2 moves them with the Comms sources.
+  const files = ["consumer.js", "ops-alert.js", "loop-breaker.js", "mutes.js", "bot-senders.js", "urgent-wakes.js", "monitor.js"];
+  const banned = /twist-muted|channels\.twist\b|["'`]bots\.json|`twist:|["'`]twist:|twist-loop-breaker|TWIST_[A-Z_]+/;
+  const offending = [];
+  for (const f of files) {
+    readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8").split("\n").forEach((line, i) => {
+      if (/^\s*(\/\/|\*|\/\*)/.test(line)) return;
+      if (banned.test(line)) offending.push(`src/${f}:${i + 1}: ${line.trim()}`);
+    });
+  }
+  assert.deepEqual(offending, []);
+});
+
+test("483 N8: targets take the todoist-comms: prefix (contract §6), not twist:, and the no-target error names channels.todoist-comms", () => {
+  assert.deepEqual(parseTarget("todoist-comms:conv:1349360"), { kind: "conv", id: "1349360" });
+  assert.deepEqual(parseTarget("conv:1349360"), { kind: "conv", id: "1349360" });
+  assert.throws(() => parseTarget("twist:conv:1349360"), /invalid target/);
+  assert.throws(() => resolveOutboundTarget(undefined, undefined), /channels\.todoist-comms\.defaultTo/);
+});
+
+test("483 N9: no sender is denied by id: with the lookup down, and with allowBots, 2601 is not a bot", async () => {
+  const down = createBotSenders({ client: { getWorkspaceUsers: async () => { throw new Error("503"); } }, log: () => {}, now: () => NOW, env: {} });
+  await down.prime([2601]);
+  assert.equal(down.isBot(2601), false, "lookup down");
+  const allow = createBotSenders({ client: { getWorkspaceUsers: async () => [{ id: 2601, bot: true }] }, log: () => {}, now: () => NOW, allowBots: true, env: {} });
+  await allow.prime([2601]);
+  assert.equal(allow.isBot(2601), false, "allowBots");
+});
