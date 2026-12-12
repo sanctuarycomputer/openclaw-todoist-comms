@@ -9,8 +9,8 @@ Forked from [openclaw-twist](https://github.com/sanctuarycomputer/openclaw-twist
 ## What it does
 
 - **Direct messages.** Every message in a 1:1 DM with the bot is queued and answered, one turn per conversation at a time and at most three at once. The session is kept per DM.
-- **Reactions as status.** ⏳ when a message is durably queued (acknowledged, not yet answered), ✅ when it is answered, ❌ only when it has finally failed after its retries. A retryable error clears the ⏳ and tries again later.
-- **A durable queue.** A producer polls for new messages and enqueues each one by id (idempotent); a consumer claims, answers and records a terminal state for every item (`done`, `skipped:<reason>`, `failed`). Every transition is written (tmp file, fsync, rename) before its side effects. A failed turn retries at 30s, 2m, 10m, 1h, 1h; a turn that delivered nothing counts as a failure. After the last attempt the item fails loudly: ❌, a reply telling the sender, and an alert. On boot, items left `processing` by a crash are probed and either marked done or requeued.
+- **Reactions as status.** ⏳ when a message is durably queued (acknowledged, not yet answered), ✅ when it is answered, ❌ only when it has finally failed after its retries. The ⏳ stays through the retries and is cleared only by a final outcome.
+- **A durable queue.** A producer polls for new messages and enqueues each one by id (idempotent); a consumer claims, answers and records a terminal state for every item (`done`, `skipped:<reason>`, `failed`). Every state change is written with a tmp file, fsync and rename, and a claim is written before its turn runs. A failed turn retries at 30s, 2m, 10m, 1h, 1h; a turn that delivered nothing counts as a failure. After the last attempt the item fails loudly: ❌, a reply telling the sender, and an alert. On boot, items left `processing` by a crash are probed and either marked done or requeued.
 - **Loop guards** (below).
 
 The channel polls from inside the gateway (`gateway.startAccount`); there is no separate service and no webhook.
