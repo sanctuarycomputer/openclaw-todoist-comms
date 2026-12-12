@@ -30,23 +30,7 @@ import { createMuteList, muteFilePath } from "./mutes.js";
 import { createCriticalNotifier, createLoopBreaker, criticalTarget } from "./loop-breaker.js";
 import { createConsumer, REPLAY_HORIZON_MS } from "./consumer.js";
 import { createOpsAlert } from "./ops-alert.js";
-import {
-  MIN_WEBHOOK_TOKEN_LENGTH,
-  createHintDebouncer,
-  createWebhookHandler,
-  extractContainerHint,
-} from "./webhook.js";
-import {
-  CYCLE_DEADLINE_MS,
-  DEADLINE_EXPIRED,
-  composeCycleSignal,
-  createHintFunnel,
-  createHintSweeper,
-  createPokeGate,
-  settleWithinDeadline,
-} from "./cycle.js";
-import { createWebhookTrace } from "./webhook-trace.js";
-import { registerTwistWebhookRoute } from "./webhook-route.js";
+import { CYCLE_DEADLINE_MS, composeCycleSignal } from "./cycle.js";
 import { getCommsRuntime } from "./runtime.js";
 
 const ITEM_FETCH_LIMIT = 30;
@@ -56,10 +40,6 @@ const ITEM_FETCH_LIMIT = 30;
 // skipped by the consumer. Sized to span a realistic outage (not just a deploy): a
 // 10-minute window silently swallowed thread mentions that landed during longer downtime.
 const FIRST_SIGHT_GRACE_MS = 2 * 60 * 60 * 1000;
-// Trailing window for webhook hints. One human action can fan out into several deliveries;
-// this collapses them into a single targeted sweep while keeping hint→sweep latency well
-// inside the "⏳ within ~5s" product contract the fast-ack path is sized against.
-const WEBHOOK_HINT_DEBOUNCE_MS = 2000;
 
 /**
  * Per-process, per-queue-file ingestion state: one store, one in-flight map, one boot
@@ -110,7 +90,7 @@ function acquireQueueStore(queuePath, log) {
  * @param {string} p.queuePath  path to the durable queue file (sibling of the cursors file)
  * @returns {Promise<{stop: () => void}>}
  */
-export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, tracePath }) {
+export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath }) {
   const core = getCommsRuntime();
   const cfg = config ?? core.config.current();
   const account = resolveCommsAccount(cfg);
@@ -129,9 +109,9 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   let cycle = 0;
   // Cancels everything this monitor has in flight. The account's own abortSignal is not
   // enough: stop() is also called directly (channel hot reload) WITHOUT the host aborting
-  // ctx.abortSignal, and in that case nothing would cancel an in-flight bypass sweep — it
-  // would keep hitting Twist on behalf of a monitor that no longer exists. Cycles and
-  // sweeps compose their deadlines from this, so both routes to shutdown cancel them.
+  // ctx.abortSignal, and in that case nothing would cancel an in-flight cycle — it would
+  // keep hitting the API on behalf of a monitor that no longer exists. Cycles compose
+  // their deadlines from this, so both routes to shutdown cancel them.
   const lifecycle = new AbortController();
   abortSignal?.addEventListener?.("abort", () => lifecycle.abort(), { once: true });
 
@@ -343,13 +323,10 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     return (await participantKind(item.conversationId, signal)) === "dm";
   }
   // NOTE: this is reached only from the producer, for items an authenticated fetch actually
-  // returned and that were durably enqueued. Acking straight off a webhook payload's message
-  // id would be faster and is deliberately not done — the payload is unsigned, so that id is
-  // unverified and a forged request could make the bot paint reactions on arbitrary
-  // messages. See the contract at the top of webhook.js.
-  // `signal` is the SWEEP's signal (threaded by producer.enqueueAcked), not the account's:
-  // both Twist calls below must be cancellable by that sweep's deadline, or a hung reaction
-  // pins the container guard and a fast-path slot for the life of the process.
+  // returned and that were durably enqueued.
+  // `signal` is the cycle's signal (threaded by producer.enqueueAcked), not the account's:
+  // both Twist calls below must be cancellable by that cycle's deadline, or a hung reaction
+  // holds the poll chain until the deadline race releases it.
   async function fastAck(item, signal = abortSignal) {
     if (!(await shouldFastAck(item, signal))) return;
     await react(item, "add", "⏳", signal); // react() is already best-effort; the producer contains throws anyway
@@ -410,67 +387,21 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
 
   // ------------------------------------------------------------------ poll loop
   //
-  // THE SEAM webhook hints funnel into, and why it is this one.
-  //
-  // Before webhooks, mutual exclusion between cycles was implicit: `loop()` only re-armed
-  // its timer AFTER its cycle resolved, so exactly one cycle could ever be in flight and
-  // nothing needed a lock. A webhook-triggered sweep firing on its own would break that by
-  // construction — two concurrent sweeps of the same container would double-fetch from the
-  // same cursor, and both would see the same items as "not yet queued" (`queue.has` is read
-  // before the awaited `enqueueAll`), so the loser's fast-ack would fire twice and the
-  // cursor could be written backwards.
-  //
-  // Rather than bolt a lock onto a loop that never had one, hints funnel into
-  // `pendingHints` and every cycle — scheduled or webhook-triggered — goes through
-  // `runExclusive`, which chains cycles onto a single promise. That makes the old implicit
-  // invariant explicit and total: at most one cycle body runs at a time, webhook and poll
-  // sweeps included, and they take the queue/cursor stores in the same order they always
-  // did. The alternative (a mutex around producer.sweep*) would have serialized the sweeps
-  // but still let a webhook cycle's consumer.tick() interleave with the poll cycle's, which
-  // is a different race for no benefit.
-  //
-  // The funnel is a bounded Map keyed by container, so a hint arriving while a cycle is
-  // running is absorbed into the NEXT cycle rather than dropped or duplicated — and a
-  // FLOOD of hints degrades to "just do a full poll" instead of queueing unbounded work.
-  // See cycle.js for why every overflow path is safe.
-  const funnel = createHintFunnel({ log });
+  // Every cycle goes through `runExclusive`, which chains cycles onto a single promise, so at
+  // most one cycle body runs at a time and the queue and cursor stores are taken in one order.
   let cycleChain = Promise.resolve();
 
-  async function runCycle({ full = false, tickOnly = false, signal }) {
-    const drained = funnel.drain();
-    let sweepAll = full || drained.sweepAll;
-    // A queued webhook cycle whose hints an earlier cycle already drained has nothing to do.
-    // `tickOnly` is the exception: a bypass sweep has already enqueued (and acked) its work
-    // off-chain and just needs the claim pass to run.
-    if (!sweepAll && drained.hints.length === 0 && !tickOnly) return;
+  async function runCycle({ signal }) {
     cycle++;
-    // This cycle's producer carries this cycle's deadline, so a stalling Twist read is
-    // actively cancelled rather than merely abandoned.
+    // This cycle's producer carries this cycle's deadline, so a stalling read is actively
+    // cancelled rather than merely abandoned.
     const producer = makeProducer(signal);
-    for (const hint of drained.hints) {
-      if (stopped) return;
-      try {
-        const outcome = await producer.sweepContainer(hint);
-        // An untracked container is not swept directly: for threads that would ingest what
-        // the poll's direct_mention filter would never have touched, and for conversations
-        // it would be an authenticated enumeration primitive. Either way the hint degrades
-        // to a full poll, which still picks the container up if the poll would have.
-        if (outcome?.swept === false) {
-          sweepAll = true;
-          if (core.logging?.shouldLogVerbose?.()) {
-            log(`webhook hint ${hint.kind}:${hint.id} degraded to a full poll (${outcome.reason})`);
-          }
-        }
-      } catch (err) {
-        log(`webhook sweep ${hint.kind}:${hint.id} failed: ${String(err)}`);
-      }
-    }
-    if (sweepAll) await producer.pollOnce();
+    await producer.pollOnce();
     if (stopped) return;
     await consumer.tick();
     // Pruning walks the whole queue and rewrites the file; it is housekeeping, not
-    // latency-critical, so it rides the scheduled poll rather than every claim poke.
-    if (!tickOnly) await queue.prune(Date.now());
+    // latency-critical, so it rides the scheduled poll.
+    await queue.prune(Date.now());
     if (core.logging?.shouldLogVerbose?.()) {
       log(`poll #${cycle}: queue depth ${queue.nonTerminalCount()}, ${consumer.inFlightCount()} turn(s) in flight`);
     }
@@ -488,12 +419,12 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
    * batches already durably enqueued, enqueue is idempotent by item id, and `tick()` has
    * its own reentrancy guard — so the next cycle simply re-sweeps.
    */
-  async function runCycleWithDeadline(opts) {
+  async function runCycleWithDeadline() {
     const { signal, deadline } = composeCycleSignal(lifecycle.signal, { deadlineMs: CYCLE_DEADLINE_MS });
     let done = false;
     let failure = null;
     // Always settles, so abandoning it below can never leave an unhandled rejection.
-    const body = runCycle({ ...opts, signal }).then(
+    const body = runCycle({ signal }).then(
       () => { done = true; },
       (err) => { done = true; failure = err; },
     );
@@ -518,14 +449,11 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   }
 
   /** Run a cycle with global mutual exclusion; never rejects (failures are logged). */
-  function runExclusive(opts = {}) {
+  function runExclusive() {
     const run = cycleChain.then(async () => {
-      // Before the `stopped` check: a poke that never runs must still free the gate, or a
-      // restarted monitor could never queue another one.
-      if (opts.tickOnly) pokeGate.starting();
       if (stopped) return;
       try {
-        await runCycleWithDeadline(opts);
+        await runCycleWithDeadline();
       } catch (err) {
         log(`poll cycle failed: ${String(err)}`);
       }
@@ -535,170 +463,17 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     return run;
   }
 
-  // At most one queued claim pass at a time — see createPokeGate for why N sweeps must not
-  // become N cycles.
-  const pokeGate = createPokeGate(() => void runExclusive({ tickOnly: true }));
-
   async function loop() {
     if (stopped) return;
-    await runExclusive({ full: true });
+    await runExclusive();
     if (stopped) return;
     timer = setTimeout(loop, account.pollIntervalMs);
   }
 
-  // ------------------------------------------------------------- webhook ingress
-
-  const trace = tracePath ? createWebhookTrace(tracePath, { log }) : null;
-
-  /**
-   * The FAST PATH. A targeted hint sweep runs the moment it is flushed, off the exclusive
-   * chain — that queueing delay was the entire 3.0s-vs-6.6s ingest variance. See
-   * createHintSweeper for the concurrency-safety argument (verified against producer.js,
-   * queue.js and state.js).
-   *
-   * Everything that is NOT a targeted sweep of a tracked container stays chain-bound and
-   * unchanged: the full-poll degrades, the unrecognizable-payload fallback, and claiming.
-   */
-  const sweeper = createHintSweeper({
-    log,
-    sweep: async (hint) => {
-      // Each bypass sweep carries its own deadline, exactly like a chain cycle.
-      const { signal, deadline } = composeCycleSignal(lifecycle.signal, { deadlineMs: CYCLE_DEADLINE_MS });
-      const work = makeProducer(signal)
-        .sweepContainer(hint)
-        .then((outcome) => ({ outcome }), (err) => ({ err }));
-
-      // The signal alone cannot be trusted to end this: it only reaches calls that thread
-      // it, so one un-signalled path is enough to hang the sweep forever — and a hung sweep
-      // holds this container's guard AND one of the few fast-path slots for the life of the
-      // process, silently. The race guarantees we let go on time regardless.
-      //
-      // Releasing the guard while the abandoned work may still be running is safe, and this
-      // is exactly why the concurrency argument had to be nailed down first: an orphan
-      // overlapping a fresh sweep of the same container is the same interleaving the poll
-      // loop already races, covered by the atomic filter+enqueue (no double-enqueue or
-      // double-ack), monotonic cursors, and the whenPersisted durability edge.
-      const settled = await settleWithinDeadline(work, deadline);
-      if (settled === DEADLINE_EXPIRED) {
-        log(
-          `hint sweep ${hint.kind}:${hint.id} exceeded the ${CYCLE_DEADLINE_MS}ms deadline — abandoning it and releasing the container; falling back to a full poll`,
-        );
-        return { swept: false, reason: "deadline" };
-      }
-      if (settled.err) {
-        if (deadline?.aborted) {
-          log(`hint sweep ${hint.kind}:${hint.id} was cancelled by its ${CYCLE_DEADLINE_MS}ms deadline — falling back to a full poll`);
-          return { swept: false, reason: "deadline" };
-        }
-        throw settled.err;
-      }
-      return settled.outcome;
-    },
-    // The ⏳ already went out inside the sweep (producer fastAck), so all that is left is the
-    // claim pass — and that stays chain-serialized, because per-peer and global turn caps
-    // depend on exactly one claim pass running at a time.
-    onSwept: () => pokeGate.request(),
-    onDegrade: (hint, reason) => {
-      if (reason === "at-capacity") {
-        // Too many bypass sweeps already running. Fall back to the pre-0.5.2 behaviour:
-        // hand the hint to the funnel so a chain cycle sweeps it, still targeted, still
-        // coalesced and capped. Only if the funnel itself overflows does it become a poll.
-        funnel.push(hint);
-      } else {
-        // Untracked container, or a blown deadline — the poll is the strict superset.
-        funnel.requestFullSweep();
-      }
-      void runExclusive();
-    },
-  });
-
-  // Hints are debounced per container, then dispatched. The debouncer collapses an event
-  // burst for ONE container (leading + at most one trailing); the sweeper bounds how many
-  // containers sweep at once; the funnel catches whatever the sweeper declines.
-  const hintDebouncer = createHintDebouncer({
-    delayMs: WEBHOOK_HINT_DEBOUNCE_MS,
-    log,
-    onFlush: (hint) => {
-      if (stopped) return;
-      if (hint.kind === "all") {
-        funnel.requestFullSweep();
-        void runExclusive();
-        return;
-      }
-      sweeper.dispatch(hint);
-    },
-  });
-
-  let unregisterWebhook = null;
-
   function shutdown() {
     stopped = true;
     if (timer) clearTimeout(timer);
-    hintDebouncer.cancelAll();
-    lifecycle.abort(); // cancel in-flight bypass sweeps and the running cycle, if any
-    try {
-      unregisterWebhook?.();
-    } catch (err) {
-      log(`webhook deregistration failed: ${String(err)}`);
-    }
-    unregisterWebhook = null;
-  }
-
-  /**
-   * Open the webhook route. Deliberately NOT called until boot orphan recovery has
-   * settled: a hint that lands mid-recovery would schedule a cycle, and that cycle's
-   * consumer.tick() would run against items recoverOrphans() is still probing — exactly
-   * the double-dispatch the "recovery completes before the first tick" invariant exists
-   * to prevent. Latency costs nothing here; correctness does.
-   */
-  function startWebhookIngress() {
-    // `stopped` is re-checked HERE, not only at the top of the monitor: this runs after an
-    // awaited boot recovery, and the account can be aborted during that await. Registering
-    // a route for an account that is already shutting down would leak it — shutdown() has
-    // already run and will not run again to deregister it.
-    if (stopped) return;
-    if (!account.webhookEnabled) {
-      if (account.webhookDisabledReason === "token-too-short") {
-        // An ERROR, not a debug line: the operator explicitly asked for webhook ingress and
-        // is not getting it. Silence here looks exactly like "webhooks are broken".
-        (runtime.error ?? log)(
-          `[todoist-comms] webhook ingress REFUSED: channels.todoist-comms.webhookToken is shorter than ${MIN_WEBHOOK_TOKEN_LENGTH} characters. ` +
-            "The token travels in the webhook URL and is the endpoint's only authentication — use a long random value " +
-            "(e.g. `openssl rand -hex 32`). Continuing with poll only.",
-        );
-      }
-      return;
-    }
-    const onEvent = createWebhookHandler({
-      extract: extractContainerHint,
-      log,
-      // Scheduling only — this returns immediately so the HTTP 200 is not held behind a
-      // Twist round-trip. "poll" rides the same debouncer under a reserved key so a flood
-      // of unrecognizable deliveries collapses exactly like a flood of real ones.
-      schedule: (decision) => {
-        const hint = decision.action === "sweep" ? decision.hint : { kind: "all", id: "*" };
-        // Best-effort breadcrumb: lets the ledger split Twist's delivery leg from ours.
-        // Never awaited — a diagnostics write must not sit in front of the HTTP 200.
-        void trace?.record({ t: Date.now(), k: `${hint.kind}:${hint.id}`, e: decision.eventTs });
-        hintDebouncer.push(hint);
-      },
-    });
-    try {
-      unregisterWebhook = registerTwistWebhookRoute({
-        accountId: account.accountId,
-        path: account.webhookPath,
-        secret: account.webhookToken,
-        config: cfg,
-        runtime,
-        statusSink,
-        onEvent,
-      });
-      log(`webhook ingress enabled at ${account.webhookPath} (hint-only; poll remains authoritative)`);
-    } catch (err) {
-      // Never fatal: the poll loop is the source of truth and works without this.
-      log(`webhook ingress registration failed (continuing with poll only): ${String(err)}`);
-      unregisterWebhook = null;
-    }
+    lifecycle.abort(); // cancel the running cycle, if any
   }
 
   abortSignal?.addEventListener?.("abort", shutdown);
@@ -716,7 +491,6 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   await queueEntry.recovery;
 
   log(`polling workspace ${account.workspaceId} every ${account.pollIntervalMs}ms (bot ${botUserId})`);
-  startWebhookIngress(); // only now — recovery has settled, so a hint can safely schedule a cycle
   void loop();
 
   return { stop: shutdown };
