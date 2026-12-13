@@ -1,0 +1,43 @@
+{
+  "seq": 29,
+  "request": {
+    "method": "POST",
+    "path": "reactions/add",
+    "query": null,
+    "body": {
+      "reaction": "⏳",
+      "message_id": "ChyCUpN8bdzQg1DHbVjQ8"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "alt-svc": "<value>",
+      "connection": "<value>",
+      "content-encoding": "<value>",
+      "content-type": "application/json",
+      "date": "<value>",
+      "referrer-policy": "<value>",
+      "server": "<value>",
+      "strict-transport-security": "<value>",
+      "transfer-encoding": "<value>",
+      "vary": "<value>",
+      "via": "<value>",
+      "x-amz-cf-id": "<value>",
+      "x-amz-cf-pop": "<value>",
+      "x-cache": "<value>",
+      "x-content-type-options": "<value>",
+      "x-frame-options": "<value>",
+      "x-web-version": "<value>"
+    },
+    "body": {
+      "reactions": {
+        "⏳": [
+          1000001
+        ]
+      },
+      "version": 1,
+      "message_id": "ChyCUpN8bdzQg1DHbVjQ8"
+    }
+  }
+}
