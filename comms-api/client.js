@@ -1,0 +1,223 @@
+// Thin Todoist Comms REST client for the plugin's DM path. No openclaw coupling. Ids here are the API's base58 ids;
+// callers convert peers with ./ids.js. The token goes in the Authorization header and nowhere else: never in an error,
+// a URL or a returned object.
+// Reading messages from an index expects a message at that index, or none after it. If Comms ever removes a row
+// outright, every read from that index throws a CommsError until the caller moves its cursor past it.
+import { isPostId } from "./ids.js";
+
+const BASE = "https://comms.todoist.com/api/v1.0";
+// doctrine-exception(L-RESIL-3): no jitter. One process makes these calls, and the waits are the ticket's 1, 2, 4 s.
+const RETRY_STATUSES = new Set([429, 502, 503]);
+const MAX_RETRIES = 3;
+// The API names no limits. Past a minute a wait outlives the callers' deadlines (the poll cycle's is 120 s), so a
+// longer Retry-After fails the call instead of holding its slot.
+const MAX_RETRY_AFTER_S = 60;
+
+/** An answer the API refused, or one the client can't read. `error_code` and `error_string` are null when absent. */
+export class CommsError extends Error {
+  constructor(path, { status, error_code = null, error_string = null }) {
+    super(`comms ${path}: ${error_string ? `${error_string} (HTTP ${status})` : `HTTP ${status}`}`);
+    this.name = "CommsError";
+    this.status = status;
+    this.error_code = error_code;
+    this.error_string = error_string;
+  }
+}
+
+/** A 422 has no error_string but `detail: [{loc, msg}]` (the OpenAPI spec's HTTPValidationError). */
+function errorFields(body) {
+  const detail = Array.isArray(body?.detail)
+    ? body.detail.map((d) => `${[d?.loc].flat().join(".")}: ${d?.msg}`).join("; ")
+    : null;
+  return {
+    error_code: typeof body?.error_code === "number" ? body.error_code : null,
+    error_string: typeof body?.error_string === "string" ? body.error_string : detail,
+  };
+}
+
+/**
+ * A page of messages, sorted here: the API keeps the newest rows for DESC and the oldest for ASC, but lists each page
+ * the other way round (481). A row without an index can't be placed, so it fails instead of landing anywhere.
+ */
+function sortedPage(path, rows, newestFirst) {
+  if (!rows.every((m) => Number.isInteger(m?.obj_index))) {
+    throw new CommsError(path, { status: 200, error_string: "a message has no obj_index" });
+  }
+  return rows.toSorted((a, b) => (newestFirst ? b.obj_index - a.obj_index : a.obj_index - b.obj_index));
+}
+
+/**
+ * Whether a conversation is the owner's DM with the bot. `user_ids` alone can't say: an open channel of a two-person
+ * workspace lists the same two people (481, Q11). So it must also be private and untitled, and a field that is missing
+ * or of another type means no.
+ */
+export function isOwnerDm(conversation, { ownerId, botId }) {
+  if (!Number.isInteger(ownerId) || !Number.isInteger(botId) || ownerId === botId) {
+    throw new TypeError("isOwnerDm needs two different integer user ids");
+  }
+  const { user_ids: users, private: isPrivate, title } = conversation ?? {};
+  if (isPrivate !== true) return false;
+  if (title !== null && title !== "") return false;
+  return Array.isArray(users) && users.length === 2 && users.includes(ownerId) && users.includes(botId);
+}
+
+/** Abortable delay; rejects with the signal's own reason. */
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * @param {object} opts
+ * @param {string} opts.token          the bot's Todoist API token, as Todoist shows it (no "oauth2:" or "Bearer")
+ * @param {number|string} opts.workspaceId
+ * @param {typeof fetch} [opts.fetchImpl]
+ * @param {number} [opts.timeoutMs]    per attempt; four attempts and the 1, 2, 4 s waits fit the 120 s poll deadline
+ */
+export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeoutMs = 20_000 }) {
+  // fetch quotes a bad header value in its error, so a token it would refuse is refused here, unquoted.
+  if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) throw new Error("comms: token is missing or malformed");
+  if (!workspaceId) throw new Error("comms: workspaceId is required");
+
+  /** One attempt: the answer's status, headers and text, or a throw. A timeout throws a TimeoutError. */
+  async function attemptOnce(url, init, path, signal) {
+    const own = new AbortController();
+    const timer = setTimeout(
+      () => own.abort(new DOMException(`comms ${path}: no answer within ${timeoutMs} ms`, "TimeoutError")),
+      timeoutMs,
+    );
+    try {
+      const res = await fetchImpl(url, { ...init, signal: signal ? AbortSignal.any([signal, own.signal]) : own.signal });
+      return { res, text: await res.text() };
+    } catch (err) {
+      if (own.signal.aborted) return { timeout: own.signal.reason };
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function request(path, { method = "GET", query, body, signal, list = false } = {}) {
+    const url = query ? `${BASE}/${path}?${new URLSearchParams(query)}` : `${BASE}/${path}`;
+    const headers = { Authorization: `Bearer ${token}` };
+    if (body) headers["Content-Type"] = "application/json";
+    // Serialised once: every attempt sends the same bytes, so a retried post keeps its id.
+    // redirect: a followed 302 would turn a POST into a GET and read as success.
+    const init = { method, headers, body: body && JSON.stringify(body), redirect: "error" };
+
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
+      const { res, text, timeout } = await attemptOnce(url, init, path, signal);
+      const backoffS = 2 ** attempt;
+      if (timeout) {
+        if (attempt === MAX_RETRIES) throw timeout;
+        await sleep(backoffS * 1000, signal);
+        continue;
+      }
+      if (RETRY_STATUSES.has(res.status) && attempt < MAX_RETRIES) {
+        const asked = Number(res.headers.get("retry-after"));
+        const waitS = asked > 0 ? asked : backoffS; // absent, 0 or a date: the ladder
+        if (waitS <= MAX_RETRY_AFTER_S) {
+          await sleep(waitS * 1000, signal);
+          continue;
+        }
+      }
+      if (res.ok && method === "POST" && text === "") return null; // the write landed; it has nothing to say
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new CommsError(path, { status: res.status, error_string: res.ok ? "the answer is not JSON" : null });
+      }
+      // A list read answered with anything else would read as "no rows".
+      if (res.ok && list && !Array.isArray(parsed)) throw new CommsError(path, { status: res.status, error_string: "the answer is not a list" });
+      if (!res.ok) {
+        const { error_code, error_string } = errorFields(parsed);
+        // Replaced after parsing: JSON escapes would hide the token in the raw text.
+        throw new CommsError(path, { status: res.status, error_code, error_string: error_string?.replaceAll(token, "<token>") });
+      }
+      return parsed;
+    }
+  }
+
+  const post = (path, body, signal) => request(path, { method: "POST", body, signal });
+
+  return {
+    /** The token's own user (id, names, is_agent), without the `token` field the API can send back. */
+    async getSessionUser(signal) {
+      const path = "users/get_session_user";
+      const body = await request(path, { signal });
+      if (!body?.id) throw new CommsError(path, { status: 200, error_string: "the answer has no user" });
+      const { token: _secret, ...user } = body;
+      return user;
+    },
+
+    /** Workspace members, each with `id`, `is_agent` and `removed`. */
+    getWorkspaceUsers: (signal) => request("workspace_users/get", { query: { id: workspaceId }, signal, list: true }),
+
+    /** Unread conversations: [{conversation_id, obj_index, direct_mention}]. `obj_index` is the first unread message (481, Q4). */
+    async getUnreadConversations(signal) {
+      const path = "conversations/get_unread";
+      const body = await request(path, { query: { workspace_id: workspaceId }, signal });
+      // An empty list would read as "nothing to answer", so a changed shape fails instead.
+      if (!Array.isArray(body?.data)) throw new CommsError(path, { status: 200, error_string: "the answer has no data list" });
+      return body.data;
+    },
+
+    /** One conversation as the API gives it, `user_ids`, `private` and `title` included (isOwnerDm reads them). */
+    getConversation: (id, signal) => request("conversations/getone", { query: { id }, signal }),
+
+    /**
+     * Messages in a conversation. Without `fromObjIndex`: the newest `limit`, newest first. With it: the oldest
+     * `limit` whose obj_index is at or after it, oldest first (a page forward from a cursor).
+     */
+    async getConversationMessages(conversationId, { limit = 30, fromObjIndex = null, signal } = {}) {
+      const path = "conversation_messages/get";
+      const rows = await request(path, {
+        query: {
+          conversation_id: conversationId,
+          limit,
+          ...(fromObjIndex === null ? { order_by: "DESC" } : { order_by: "ASC", from_obj_index: fromObjIndex }),
+        },
+        signal,
+        list: true,
+      });
+      const page = sortedPage(path, rows, fromObjIndex === null);
+      // Nothing at or after the cursor is an empty page. A page that starts anywhere else has skipped messages.
+      if (fromObjIndex !== null && page.length > 0 && page[0].obj_index !== fromObjIndex) {
+        throw new CommsError(path, { status: 200, error_string: `asked from obj_index ${fromObjIndex}, the page starts at ${page[0].obj_index}` });
+      }
+      return page;
+    },
+
+    /**
+     * Post a message. `id` is the caller's (newPostId), one per post; `notify: false` posts quietly.
+     * The API answers a repeated id with the message already there, so a retry of a post that landed succeeds.
+     * A 2xx without a message still means it landed, so the post is returned as sent.
+     */
+    async addConversationMessage(conversationId, content, { id, notify = true, signal } = {}) {
+      if (!isPostId(id)) throw new TypeError("comms: addConversationMessage needs the caller's post id (newPostId)");
+      if (typeof notify !== "boolean") throw new TypeError("comms: notify must be true or false");
+      const answer = await post("conversation_messages/add", { conversation_id: conversationId, content, id, notify }, signal);
+      return answer?.id ? answer : { id, conversation_id: conversationId, content };
+    },
+
+    /** Mark a conversation read up to and including obj_index. */
+    markConversationRead: (id, objIndex, signal) => post("conversations/mark_read", { id, obj_index: objIndex }, signal),
+
+    /** Add or remove the bot's emoji reaction on a message. */
+    addReaction: ({ messageId, reaction }, signal) => post("reactions/add", { reaction, message_id: messageId }, signal),
+    removeReaction: ({ messageId, reaction }, signal) =>
+      post("reactions/remove", { reaction, message_id: messageId }, signal),
+  };
+}
