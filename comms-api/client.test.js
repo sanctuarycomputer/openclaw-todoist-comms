@@ -478,3 +478,58 @@ test("E4 a failed connection or a refused redirect is thrown as fetch threw it, 
   await assert.rejects(client.getWorkspaceUsers(), { name: "TypeError", message: "fetch failed" });
   assert.equal(calls.length, 1);
 });
+
+// ---- cases from the task reviews -----------------------------------------------------------------------------
+
+test("S1 every retry carries the same Authorization header and refuses redirects", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { calls, client } = setup(answer(503), hang, answer(429), answer(200, []));
+  const call = client.getWorkspaceUsers();
+  await waits(t, calls, call);
+  await call;
+  assert.equal(calls.length, 4);
+  for (const c of calls) {
+    assert.equal(c.headers.Authorization, `Bearer ${TOKEN}`);
+    assert.equal(c.redirect, "error");
+  }
+});
+
+test("S3 every echo of the token is hidden, not only the first", async () => {
+  const client = createCommsClient({ token: TOKEN, workspaceId: 1, fetchImpl: async () => answer(400, { error_string: `${TOKEN} then ${TOKEN}` }) });
+  const err = await client.getWorkspaceUsers().catch((e) => e);
+  assert.equal(err.error_string, "<token> then <token>");
+});
+
+test("M5 an unreadable 2xx is not quoted in its error", async () => {
+  const text = "<html>message text from the page</html>";
+  const err = await setup(answer(200, text)).client.getWorkspaceUsers().catch((e) => e);
+  assert.equal(err.name, "CommsError");
+  assert.ok(!inspect(err, { depth: null, showHidden: true }).includes("message text"));
+});
+
+test("E1 other statuses are thrown at once, never retried", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const status of [400, 401, 403, 500, 504]) {
+    const { calls, client } = setup(answer(status));
+    const call = client.getWorkspaceUsers();
+    assert.deepEqual(await waits(t, calls, call), [], String(status));
+    await assert.rejects(call, { name: "CommsError", status });
+  }
+});
+
+test("R7 an abort in the wait after a timeout ends the call", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const controller = new AbortController();
+  const { calls, client } = setup(hang);
+  const call = client.getWorkspaceUsers(controller.signal);
+  call.catch(() => {});
+  await settle();
+  t.mock.timers.tick(20_000);
+  await settle();
+  controller.abort(new Error("deadline"));
+  await settle();
+  await assert.rejects(Promise.race([call, settle().then(() => "still waiting")]), /deadline/);
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.equal(calls.length, 1, "no attempt after the abort");
+});

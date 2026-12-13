@@ -90,3 +90,31 @@ test("I8 isPostId is true only for a base58 UUIDv7", () => {
     assert.equal(isPostId(bad), false, JSON.stringify(bad));
   }
 });
+
+test("I2 every fresh id carries version 7, variant 10 and its own random bits", () => {
+  const peers = Array.from({ length: 200 }, () => toPeer(newPostId()));
+  for (const hex of peers) {
+    assert.equal(hex[12], "7", hex);
+    assert.match(hex[16], /[89ab]/, hex);
+  }
+  assert.equal(new Set(peers.map((hex) => hex.slice(18))).size, peers.length, "the last seven bytes are random");
+});
+
+test("I3 newPostId refuses a version 7 UUID whose variant is not 10", () => {
+  for (const v of "01234567cdef") {
+    const bad = `${triple.uuid.slice(0, 19)}${v}${triple.uuid.slice(20)}`;
+    assert.throws(() => newPostId(bad), { name: "TypeError", message: /not a UUIDv7/ }, bad);
+  }
+});
+
+test("I7 fromPeer refuses a value that only reads as a peer when made a string", () => {
+  for (const bad of [[triple.hex], { toString: () => triple.hex }]) {
+    assert.throws(() => fromPeer(bad), { name: "TypeError", message: /not a peer/ });
+  }
+});
+
+test("I8 isPostId refuses every variant but 10", () => {
+  for (const v of "01234567cdef") {
+    assert.equal(isPostId(fromPeer(`${triple.hex.slice(0, 16)}${v}${triple.hex.slice(17)}`)), false, v);
+  }
+});
