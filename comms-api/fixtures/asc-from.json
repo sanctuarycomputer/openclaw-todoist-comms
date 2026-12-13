@@ -1,0 +1,61 @@
+{
+  "seq": 23,
+  "request": {
+    "method": "GET",
+    "path": "conversation_messages/get",
+    "query": {
+      "conversation_id": "ChyCUp9UYyV81RghCT4za",
+      "from_obj_index": 1,
+      "order_by": "ASC",
+      "limit": 1
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "alt-svc": "<value>",
+      "connection": "<value>",
+      "content-encoding": "<value>",
+      "content-type": "application/json",
+      "date": "<value>",
+      "referrer-policy": "<value>",
+      "server": "<value>",
+      "strict-transport-security": "<value>",
+      "transfer-encoding": "<value>",
+      "vary": "<value>",
+      "via": "<value>",
+      "x-amz-cf-id": "<value>",
+      "x-amz-cf-pop": "<value>",
+      "x-cache": "<value>",
+      "x-content-type-options": "<value>",
+      "x-frame-options": "<value>",
+      "x-web-version": "<value>"
+    },
+    "body": [
+      {
+        "id": "ChyCUpNNXQ81iTtYWVGDM",
+        "workspace_id": 1000002,
+        "conversation_id": "ChyCUp9UYyV81RghCT4za",
+        "creator": 1000003,
+        "content": "<text>",
+        "posted_ts": 1600169130,
+        "attachments": [],
+        "deleted": false,
+        "obj_index": 1,
+        "actions": [],
+        "gen_ui": null,
+        "system_message": null,
+        "last_edited_ts": null,
+        "direct_mentions": [],
+        "direct_group_mentions": [],
+        "version": 0,
+        "pinned_ts": null,
+        "pinned_by": null,
+        "reactions": {},
+        "creator_name": "User B",
+        "attribution": {}
+      }
+    ]
+  }
+}

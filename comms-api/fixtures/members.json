@@ -1,0 +1,79 @@
+{
+  "seq": 4,
+  "request": {
+    "method": "GET",
+    "path": "workspace_users/get",
+    "query": {
+      "id": 1000002
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "alt-svc": "<value>",
+      "connection": "<value>",
+      "content-encoding": "<value>",
+      "content-type": "application/json",
+      "date": "<value>",
+      "referrer-policy": "<value>",
+      "server": "<value>",
+      "strict-transport-security": "<value>",
+      "transfer-encoding": "<value>",
+      "vary": "<value>",
+      "via": "<value>",
+      "x-amz-cf-id": "<value>",
+      "x-amz-cf-pop": "<value>",
+      "x-cache": "<value>",
+      "x-content-type-options": "<value>",
+      "x-frame-options": "<value>",
+      "x-web-version": "<value>"
+    },
+    "body": [
+      {
+        "id": 1000003,
+        "full_name": "User B",
+        "email": "user-b@example.com",
+        "timezone": "UTC",
+        "date_format": "MM-DD-YYYY",
+        "time_format": "12h",
+        "theme": 0,
+        "theme_appearance": "<text>",
+        "theme_comms": 8,
+        "setup_pending": false,
+        "is_agent": false,
+        "version": 4,
+        "status": null,
+        "bio": null,
+        "removed": false,
+        "role": "admin",
+        "user_type": "ADMIN",
+        "first_name": "User B",
+        "short_name": "User B",
+        "restricted": false
+      },
+      {
+        "id": 1000001,
+        "full_name": "User A",
+        "email": "user-a@example.com",
+        "timezone": "UTC",
+        "date_format": "MM-DD-YYYY",
+        "time_format": "12h",
+        "theme": 0,
+        "theme_appearance": "<text>",
+        "theme_comms": 8,
+        "setup_pending": false,
+        "is_agent": false,
+        "version": 6,
+        "status": null,
+        "bio": null,
+        "removed": false,
+        "role": "admin",
+        "user_type": "ADMIN",
+        "first_name": "User A",
+        "short_name": "User A",
+        "restricted": false
+      }
+    ]
+  }
+}
