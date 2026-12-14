@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+import { createMuteList } from "../src/mutes.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -631,6 +633,21 @@ test("muted: queued items in a muted peer drain as skipped:muted with no turn an
   assert.equal(queue.get("conv-msg:2").reason, "muted");
   assert.deepEqual(calls.turns, ["conv-msg:3"]);
   assert.equal(calls.reacts.some(([id]) => id !== "conv-msg:3"), false);
+});
+
+test("muted: an item queued for 482's muted peer is skipped as muted; one for its expired peer is answered", async () => {
+  const mutes = createMuteList({ path: fileURLToPath(new URL("./fixtures/contract/comms-muted.sample.json", import.meta.url)), log: () => {}, now: () => Date.parse("2026-12-11T13:00:00Z") });
+  const { queue, consumer, calls } = await harness({
+    classifyPeer: async () => "dm",
+    isMuted: (item) => mutes.isMuted(item.peerId),
+    items: [
+      baseItem("conv-msg:1", { peerId: "conv:0000000000007000a0000000000000fc" }),
+      baseItem("conv-msg:2", { peerId: "conv:0000000000007000a0000000000000fd" }),
+    ],
+  });
+  await drain(consumer);
+  assert.equal(queue.get("conv-msg:1").reason, "muted");
+  assert.deepEqual(calls.turns, ["conv-msg:2"]);
 });
 
 test("syncSkipReason: muted comes right after bot-sender", () => {

@@ -481,7 +481,9 @@ test("T3-5 the storage cause is read from the error: a timeout says timeout", as
 // ------------------------------------------------------------------- the loop breaker (What changes 4)
 
 const loopLine = (at, alerted) => ({ v: 1, at: iso(at), kind: "inbox", source: "twist-inbox-loop-breaker", what: "loop-breaker", class: "loop-trip", cause: "none", alerted });
-const LOOP_PEER = "conv:4242";
+// A peer is 32 lowercase hex characters (contract comms-channel 1.0 §4); P(9) is a short way to write one.
+const P = (n) => `0000000000007000a${String(n).padStart(15, "0")}`;
+const LOOP_PEER = `conv:${P(4242)}`;
 
 /**
  * A `maxTurns: 1` breaker over a real mute file in a temp dir; wakes are captured. `notify` is the Critical's
@@ -533,7 +535,7 @@ function loopHarness({ notify, neverMute, failureSink } = {}) {
 }
 
 const failingPost = async () => { throw new Error("503"); };
-const criticalVia = (fallbackResult) => createCriticalNotifier({ post: failingPost, fallback: async () => fallbackResult, log: () => {}, to: "conv:1367817" });
+const criticalVia = (fallbackResult) => createCriticalNotifier({ post: failingPost, fallback: async () => fallbackResult, log: () => {}, to: `conv:${P(1367817)}` });
 
 test("A2.7 a trip whose Critical posts writes one loop-trip line, alerted true, at the trip time", async () => {
   const h = loopHarness();
@@ -564,7 +566,7 @@ test("A2.7 through a real createCriticalNotifier: a fallback held back as a repe
 });
 
 test("A2.7 createCriticalNotifier: a post's id; null after a fallback that sent; held after one that held back", async () => {
-  const ok = createCriticalNotifier({ post: async () => ({ messageId: "7", kind: "conv" }), fallback: async () => false, log: () => {}, to: "conv:1367817" });
+  const ok = createCriticalNotifier({ post: async () => ({ messageId: "7", kind: "conv" }), fallback: async () => false, log: () => {}, to: `conv:${P(1367817)}` });
   assert.deepEqual(await ok("hi"), { messageId: "7", dm: true });
   assert.equal(await criticalVia(undefined)("hi"), null);
   assert.deepStrictEqual(await criticalVia(false)("hi"), { messageId: undefined, dm: false, held: true });
@@ -593,7 +595,7 @@ test("A2.7 a held peer (its mute cut short by hand): the first held trip alerts 
 });
 
 test("A1.3 (loop half) no peer id, conversation id or sender name reaches a loop-trip line", async () => {
-  const CONV = String(9_000_000 + 41_377);
+  const CONV = P(9_000_000 + 41_377);
   const SENDER = "Quillon Brackenridge";
   const all = [];
   const m = loopHarness();

@@ -1,4 +1,4 @@
-// Mute list: Twist conversations and threads the bot must stop answering, shared with
+// Mute list: Comms conversations and threads the bot must stop answering, shared with
 // whatever else can see a runaway. Two writers today: Stacksbot's Spend Guard (a daily cost
 // check, stacksbot scripts/lib/twist-mute.mjs, which owns the contract) and this plugin's
 // own loop breaker (loop-breaker.js). The bot-sender guard stops flagged bots; this is how
@@ -8,8 +8,9 @@
 // CONTRACT (version 1; contract comms-channel 1.0 §8). Path: $OPENCLAW_STATE_DIR/comms-muted.json; no env var = no file =
 // nothing muted.
 //   { "version": 1,
-//     "conversations": { "<convId>":   { "kind", "reason", "mutedAt": ISO, "until": ISO|null, "by" } },
-//     "threads":       { "<threadId>": { …same… } } }
+//     "conversations": { "<hex>": { "kind", "reason", "mutedAt": ISO, "until": ISO|null, "by" } },
+//     "threads":       { "<hex>": { …same… } } }
+// A key is the conversation's peer: its Comms UUID as 32 lowercase hex characters (§4), never the API's base58 id.
 // An entry mutes while `until` is null or later than now. Unknown fields are ignored.
 // Writers read, merge, write a temp file and rename it over; they never delete an entry and
 // never rewrite one another writer (`by`) made. An unmute sets `until` to that moment.
@@ -34,9 +35,9 @@ export function isLive(entry, nowMs) {
   return Date.parse(entry.until) > nowMs;
 }
 
-/** Queue peer id (`conv:<id>` / `thread:<id>`) → the file's bucket and key. null for anything else. */
+/** Queue peer id (`conv:<hex>` / `thread:<hex>`) → the file's bucket and key. null for anything else. */
 export function peerTarget(peerId) {
-  const m = /^(conv|thread):(\d+)$/.exec(String(peerId ?? ""));
+  const m = /^(conv|thread):([0-9a-f]{32})$/.exec(String(peerId ?? ""));
   if (!m) return null;
   return { bucket: m[1] === "conv" ? "conversations" : "threads", id: m[2] };
 }
@@ -64,7 +65,7 @@ function writeAtomic(path, data) {
 /**
  * @param {object} deps
  * @param {string|null} deps.path  the mute file, or null (nothing is ever muted from a file)
- * @param {string[]} [deps.neverMute] peer ids (`conv:<id>` / `thread:<id>`) a mute is never honoured for
+ * @param {string[]} [deps.neverMute] peer ids (`conv:<hex>` / `thread:<hex>`) a mute is never honoured for
  *
  * Reads are cheap by construction: at most one stat per RECHECK_MS, and a re-read only when
  * the file's identity (inode, size, mtime) changed. A missing or corrupt file mutes nothing —

@@ -238,14 +238,17 @@ test("writeBots: an atomic { at, ids } snapshot", () => {
 });
 
 test("subjectOfPeer: the queue's peer ids become the contract's Comms subjects", () => {
-  assert.equal(subjectOfPeer("conv:1349360"), "comms:conv:1349360");
-  assert.equal(subjectOfPeer("thread:9"), "comms:thread:9");
+  assert.equal(subjectOfPeer(`conv:${P(1349360)}`), `comms:conv:${P(1349360)}`);
+  assert.equal(subjectOfPeer(`thread:${P(9)}`), `comms:thread:${P(9)}`);
 });
 
 // ---- The loop breaker's anchor wake (Task 2) ----
 
 const LB_CONFIG = { enabled: true, maxTurns: 2, windowMinutes: 30, muteHours: 6 };
 const HOUR = 3600_000;
+// A peer is 32 lowercase hex characters (contract comms-channel 1.0 §4); P(9) is a short way to write one.
+const P = (n) => `0000000000007000a${String(n).padStart(15, "0")}`;
+
 
 function breakerSetup({ notify = async () => ({ messageId: "4242", dm: true }), neverMute, file, mutePath, appendWake, env } = {}) {
   const dir = tmp();
@@ -269,7 +272,7 @@ function breakerSetup({ notify = async () => ({ messageId: "4242", dm: true }), 
     ...(appendWake ? { appendWake } : {}),
   });
   /** Three turns 1s apart: the third trips (maxTurns 2). → the third admit's verdict. */
-  const trip = async (peerId = "conv:1349360", kind = "dm", senderName = "Ada Bot") => {
+  const trip = async (peerId = `conv:${P(1349360)}`, kind = "dm", senderName = "Ada Bot") => {
     let last;
     for (let i = 0; i < 3; i++) {
       last = await breaker.admit({ id: `x${i}:${clock.t}`, kind: peerId.startsWith("conv:") ? "conv" : "thread", peerId, senderId: 2601, senderName }, { kind });
@@ -290,36 +293,36 @@ test("loop breaker: a muting trip appends the anchor wake after notify", async (
   assertContractRow(w);
   const tripAt = NOW + 2000;
   assert.deepEqual(w, {
-    id: `8:comms:conv:1349360:${tripAt}`,
+    id: `8:comms:conv:${P(1349360)}:${tripAt}`,
     at: new Date(tripAt).toISOString(),
     source: "floor",
     signal: 8,
-    subject: "comms:conv:1349360",
+    subject: `comms:conv:${P(1349360)}`,
     // The Critical went out as a DM with an id, but it is a Comms post: no Twist DM to adopt.
     dm_posted: false,
     message_id: null,
     facts: {
       by: "comms-loop-breaker",
-      title: "Loop in my DM with Ada Bot (conversation 1349360)",
+      title: `Loop in my DM with Ada Bot (conversation ${P(1349360)})`,
       what: "I answered 3 messages there in 1 minutes.",
       lever: "mute-conversation",
-      lever_args: { channel: "comms", conversation: "1349360" },
+      lever_args: { channel: "comms", conversation: P(1349360) },
       turns: 3,
       minutes: 1,
       outcome: "muted",
     },
   });
   // The alert itself is exactly today's text.
-  assert.equal(s.alerts[0].text, loopAlertText({ peerId: "conv:1349360", kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "muted", untilMs: tripAt + 6 * HOUR }));
+  assert.equal(s.alerts[0].text, loopAlertText({ peerId: `conv:${P(1349360)}`, kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "muted", untilMs: tripAt + 6 * HOUR }));
 });
 
 test("loop breaker: a thread trip names the thread", async () => {
   const s = breakerSetup();
-  await s.trip("thread:9", "thread", "Zapier");
+  await s.trip(`thread:${P(9)}`, "thread", "Zapier");
   const [w] = wakesOf(s.dir);
   assertContractRow(w);
-  assert.equal(w.subject, "comms:thread:9");
-  assert.deepEqual([w.facts.title, w.facts.lever, w.facts.lever_args], ["Loop in thread 9", "mute-conversation", { channel: "comms", thread: "9" }]);
+  assert.equal(w.subject, `comms:thread:${P(9)}`);
+  assert.deepEqual([w.facts.title, w.facts.lever, w.facts.lever_args], [`Loop in thread ${P(9)}`, "mute-conversation", { channel: "comms", thread: P(9) }]);
 });
 
 test("loop breaker: no message id, or not a DM, means no DM was posted", async () => {
@@ -333,7 +336,7 @@ test("loop breaker: no message id, or not a DM, means no DM was posted", async (
 });
 
 test("loop breaker: protected and held trips wake once per alert, with nothing to undo", async () => {
-  const p = breakerSetup({ neverMute: ["conv:1349360"] });
+  const p = breakerSetup({ neverMute: [`conv:${P(1349360)}`] });
   assert.equal(await p.trip(), true);
   assert.equal(await p.trip(), true); // re-trips inside muteHours: no DM, so no wake
   assert.equal(p.alerts.length, 1);
@@ -341,12 +344,12 @@ test("loop breaker: protected and held trips wake once per alert, with nothing t
   assert.equal(pw.length, 1);
   assertContractRow(pw[0]);
   assert.deepEqual([pw[0].facts.outcome, pw[0].facts.lever, pw[0].facts.lever_args, pw[0].dm_posted], ["protected", "propose", {}, false]);
-  assert.equal(p.alerts[0].text, loopAlertText({ peerId: "conv:1349360", kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "protected" }));
+  assert.equal(p.alerts[0].text, loopAlertText({ peerId: `conv:${P(1349360)}`, kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "protected" }));
 
   // Held: the breaker's own entry, cut short by hand an hour after it was set.
   const mutedAt = new Date(NOW - 2 * HOUR).toISOString();
   const until = new Date(NOW - HOUR).toISOString();
-  const h = breakerSetup({ file: { version: 1, conversations: { 1349360: { kind: "dm", mutedAt, until, by: "comms-loop-breaker", reason: "x" } }, threads: {} } });
+  const h = breakerSetup({ file: { version: 1, conversations: { [P(1349360)]: { kind: "dm", mutedAt, until, by: "comms-loop-breaker", reason: "x" } }, threads: {} } });
   assert.equal(await h.trip(), true);
   assert.equal(await h.trip(), true);
   assert.equal(h.alerts.length, 1);
@@ -354,18 +357,18 @@ test("loop breaker: protected and held trips wake once per alert, with nothing t
   assert.equal(hw.length, 1);
   assertContractRow(hw[0]);
   assert.deepEqual([hw[0].facts.outcome, hw[0].facts.lever, hw[0].facts.lever_args], ["held", "propose", {}]);
-  assert.equal(h.alerts[0].text, loopAlertText({ peerId: "conv:1349360", kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "held", heldSince: until }));
+  assert.equal(h.alerts[0].text, loopAlertText({ peerId: `conv:${P(1349360)}`, kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "held", heldSince: until }));
 });
 
 test("loop breaker: a peer already muted by someone else gets no undoable lever", async () => {
   const entry = { kind: "dm", mutedAt: new Date(NOW - HOUR).toISOString(), until: null, by: "spend-guard", reason: "spend" };
-  const s = breakerSetup({ file: { version: 1, conversations: { 1349360: entry }, threads: {} } });
+  const s = breakerSetup({ file: { version: 1, conversations: { [P(1349360)]: entry }, threads: {} } });
   assert.equal(await s.trip(), false);
   const [w] = wakesOf(s.dir);
   assertContractRow(w);
   assert.deepEqual([w.facts.outcome, w.facts.lever, w.facts.lever_args], ["muted", "propose", {}]);
   const tripAt = NOW + 2000;
-  assert.equal(s.alerts[0].text, loopAlertText({ peerId: "conv:1349360", kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "muted", untilMs: tripAt + 6 * HOUR }));
+  assert.equal(s.alerts[0].text, loopAlertText({ peerId: `conv:${P(1349360)}`, kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "muted", untilMs: tripAt + 6 * HOUR }));
 });
 
 test("loop breaker: a memory-only mute gets no undoable lever", async () => {
@@ -377,7 +380,7 @@ test("loop breaker: a memory-only mute gets no undoable lever", async () => {
   const tripAt = NOW + 2000;
   assert.equal(
     s.alerts[0].text,
-    loopAlertText({ peerId: "conv:1349360", kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "memory-only", untilMs: tripAt + 6 * HOUR, why: "no mute file (OPENCLAW_STATE_DIR is unset)" }),
+    loopAlertText({ peerId: `conv:${P(1349360)}`, kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "memory-only", untilMs: tripAt + 6 * HOUR, why: "no mute file (OPENCLAW_STATE_DIR is unset)" }),
   );
 });
 
@@ -385,7 +388,7 @@ test("loop breaker: a fault in the wake path changes nothing else", async () => 
   const thrower = breakerSetup({ appendWake: () => { throw new Error("disk on fire"); } });
   assert.equal(await thrower.trip(), false, "the tripping turn is still blocked");
   assert.equal(thrower.alerts.length, 1);
-  assert.ok(thrower.logs.some((l) => /urgent wake not written for conv:1349360: Error: disk on fire/.test(l)));
+  assert.ok(thrower.logs.some((l) => l.includes(`urgent wake not written for conv:${P(1349360)}: Error: disk on fire`)));
   assert.ok(!thrower.logs.some((l) => /loop breaker failed/.test(l)));
 
   // 483: the wake no longer reads the notify result (dm_posted is always false), so a result
@@ -401,7 +404,7 @@ test("loop breaker: a fault in the wake path changes nothing else", async () => 
   const unwritable = breakerSetup({ env: { OPENCLAW_STATE_DIR: file } });
   assert.equal(await unwritable.trip(), false);
   assert.equal(unwritable.alerts.length, 1);
-  assert.ok(unwritable.logs.some((l) => l === "urgent wake not written for conv:1349360"));
+  assert.ok(unwritable.logs.some((l) => l === `urgent wake not written for conv:${P(1349360)}`));
 });
 
 test("loop breaker: the wake goes where its env says", async () => {
@@ -413,14 +416,14 @@ test("loop breaker: the wake goes where its env says", async () => {
   assert.equal(seen[0].opts.env, env, "the breaker's own env, not process.env");
   const tripAt = NOW + 2000;
   assert.equal(seen[0].opts.nowMs, tripAt);
-  assert.deepEqual([seen[0].row.id, seen[0].row.at], [`8:comms:conv:1349360:${tripAt}`, new Date(tripAt).toISOString()]);
+  assert.deepEqual([seen[0].row.id, seen[0].row.at], [`8:comms:conv:${P(1349360)}:${tripAt}`, new Date(tripAt).toISOString()]);
   assert.equal(s.logs.filter((l) => /urgent wake not written/.test(l)).length, 0);
 });
 
 test("createCriticalNotifier: the post's id, whether it was a DM, or null after the fallback", async () => {
   const fallbacks = [];
   const logs = [];
-  const make = (post) => createCriticalNotifier({ post, fallback: async (t) => { fallbacks.push(t); }, log: (l) => logs.push(l), to: "conv:1367817" });
+  const make = (post) => createCriticalNotifier({ post, fallback: async (t) => { fallbacks.push(t); }, log: (l) => logs.push(l), to: `conv:${P(1367817)}` });
   assert.deepEqual(await make(async () => ({ messageId: "7", kind: "conv" }))("hi"), { messageId: "7", dm: true });
   assert.deepEqual(await make(async () => ({ messageId: "8", kind: "thread" }))("hi"), { messageId: "8", dm: false });
   assert.equal(fallbacks.length, 0);
@@ -428,14 +431,14 @@ test("createCriticalNotifier: the post's id, whether it was a DM, or null after 
   assert.equal(await make(() => { throw new Error("bad target"); })("thrown"), null);
   assert.deepEqual(fallbacks, ["rejected", "thrown"]);
   assert.deepEqual(logs, [
-    "critical alert to conv:1367817 failed, sending it to the ops thread instead: Error: 503",
-    "critical alert to conv:1367817 failed, sending it to the ops thread instead: Error: bad target",
+    `critical alert to conv:${P(1367817)} failed, sending it to the ops thread instead: Error: 503`,
+    `critical alert to conv:${P(1367817)} failed, sending it to the ops thread instead: Error: bad target`,
   ]);
 });
 
 // ---- The bot filter: bots.json, and no wake for a drop (Task 3; twist-plugin-402) ----
 
-function botSetup({ users = [{ id: 2601, bot: true }, { id: 77, bot: true }, { id: 5 }] } = {}) {
+function botSetup({ users = [{ id: 2601, is_agent: true }, { id: 77, is_agent: true }, { id: 5 }] } = {}) {
   const dir = tmp();
   const clock = { t: NOW };
   const state = { users, fail: false };
@@ -457,7 +460,7 @@ test("bot filter: bots.json after a good lookup only", async () => {
   assert.ok(s.logs.some((l) => /bot-sender lookup failed/.test(l)), "the lookup did run and fail");
   assert.deepEqual(readFileSync(s.botsPath), before, "a failed lookup leaves the last good file");
   s.state.fail = false;
-  s.state.users = [{ id: 9, bot: true }];
+  s.state.users = [{ id: 9, is_agent: true }];
   s.clock.t += MISS_REFRESH_MS;
   await s.bots.prime([5]);
   assert.deepEqual(JSON.parse(readFileSync(s.botsPath, "utf8")).ids, ["9"]);
@@ -467,16 +470,16 @@ test("bot filter: bots.json after a good lookup only", async () => {
 
 test("bot filter: a drop writes no wake, for any sender, peer or time; the drop log keeps its rhythm", () => {
   const s = botSetup();
-  const drop = (senderId, senderName, peerId = "conv:1349360") => s.bots.noteDropped({ id: `m${s.clock.t}`, peerId, senderId, senderName });
+  const drop = (senderId, senderName, peerId = `conv:${P(1349360)}`) => s.bots.noteDropped({ id: `m${s.clock.t}`, peerId, senderId, senderName });
   drop(2601, "Ada");
   drop(77, "Zap");
-  drop(2601, undefined, "thread:5");
+  drop(2601, undefined, `thread:${P(5)}`);
   s.clock.t = NOW + 60_000;
-  drop(2601, "Ada", "thread:5");
+  drop(2601, "Ada", `thread:${P(5)}`);
   s.clock.t = NOW + 30 * 60_000 - 1;
   drop(2601, "Ada");
   s.clock.t = NOW + 30 * 60_000;
-  drop(2601, "Ada", "thread:9");
+  drop(2601, "Ada", `thread:${P(9)}`);
   s.clock.t = NOW + 6 * HOUR;
   drop(2601, "Ada");
   // The 0.6.0 filter wrote one signal-8 wake per sender per 30 minutes here (four of them):
@@ -504,10 +507,10 @@ test("each wake reads the clock once: its id, time and day file agree under a ti
     failureSink: () => {},
     appendWake: (row, opts) => { seen.push({ row, opts }); return true; },
   });
-  for (let i = 0; i < 3; i++) await breaker.admit({ id: `t${i}`, kind: "conv", peerId: "conv:1", senderId: 1, senderName: "A" }, { kind: "dm" });
+  for (let i = 0; i < 3; i++) await breaker.admit({ id: `t${i}`, kind: "conv", peerId: `conv:${P(1)}`, senderId: 1, senderName: "A" }, { kind: "dm" });
   assert.equal(seen.length, 1);
   const { row, opts } = seen[0];
-  assert.equal(row.id, `8:comms:conv:1:${Date.parse(row.at)}`);
+  assert.equal(row.id, `8:comms:conv:${P(1)}:${Date.parse(row.at)}`);
   assert.equal(opts.nowMs, Date.parse(row.at));
 
 });
@@ -523,10 +526,10 @@ test("twist-plugin-402: Ada notices in a muted DM with no reply write no wake an
   const { createProducer } = await import("../src/producer.js");
   const { createQueueStore } = await import("../src/queue.js");
   const { createCursorStore } = await import("../src/state.js");
-  const ADA_BOT_USER_ID = 2601; // Ada Bot: flagged `bot` by this test's user lookup
+  const ADA_BOT_USER_ID = 2601; // Ada Bot: flagged `is_agent` by this test's user lookup
   const dir = tmp();
   const env = { OPENCLAW_STATE_DIR: dir };
-  const CONV = 1349360;
+  const CONV = P(1349360); // the old producer passes an unread row's id through as the peer
   const SELF = 634870;
   const mutePath = join(dir, "comms-muted.json");
   const entry = { kind: "dm", reason: "spend", mutedAt: "2026-11-10T18:02:00Z", until: null, by: "spend-guard" };
@@ -539,7 +542,7 @@ test("twist-plugin-402: Ada notices in a muted DM with no reply write no wake an
     getUnreadThreads: async () => [],
     getConversationMessages: async (_id, opts = {}) =>
       opts.fromObjIndex == null ? msgs.slice(-(opts.limit ?? 30)) : msgs.filter((m) => m.obj_index >= opts.fromObjIndex).slice(0, opts.limit ?? 30),
-    getWorkspaceUsers: async () => [{ id: ADA_BOT_USER_ID, bot: true }, { id: SELF, bot: true }, { id: 427360 }],
+    getWorkspaceUsers: async () => [{ id: ADA_BOT_USER_ID, is_agent: true }, { id: SELF, is_agent: true }, { id: 427360 }],
   };
   const bots = createBotSenders({ client, log: (m) => logs.push(m), now: () => clock.t, env });
   const mutes = createMuteList({ path: mutePath, log: (m) => logs.push(m), now: () => clock.t });
@@ -565,5 +568,5 @@ test("twist-plugin-402: Ada notices in a muted DM with no reply write no wake an
   // Still dropped, never queued, and the cursor walks past every notice.
   assert.equal(queue.itemsInState("queued").length, 0);
   assert.equal(cursors.getCursor("conversations", CONV), 13);
-  assert.equal(logs.filter((l) => /^dropped conv-msg:900\d from bot Ada Bot \(2601\) in conv:1349360/.test(l)).length, 4);
+  assert.equal(logs.filter((l) => /^dropped conv-msg:900\d from bot Ada Bot \(2601\) in conv:0000000000007000a0+1349360:/.test(l)).length, 4);
 });

@@ -1,8 +1,8 @@
 // Bot-sender guard: never answer another bot. Two bots that each reply to everything the
-// other posts never stop — Twist's built-in "Ada Bot" auto-replies to every DM message,
-// and from 2026-10-02 it and Stacksbot traded ~748k messages in one DM before anyone
-// noticed. Self-post exclusion (isSelfAuthored) cannot catch this; only the sender's
-// Twist `bot` flag can.
+// other posts never stop: on Twist, "Ada Bot" auto-replied to every DM message, and from
+// 2026-10-02 it and Stacksbot traded ~748k messages in one DM before anyone noticed.
+// Self-post exclusion (isSelfAuthored) cannot catch this; only who the sender is can: a user
+// Comms flags `is_agent`, or one listed in `channels.todoist-comms.botUserIds`.
 //
 // For Stacksbot's Urgent tier (urgent-wakes.js) it also writes the looked-up bot ids to
 // bots-comms.json (urgent 1.2), which the watcher's signal 3 reads when Stacksbot does answer one of them.
@@ -21,15 +21,17 @@ export const DROP_LOG_MS = 60_000; // one drop line per sender per minute; the r
  * @param {object} deps
  * @param {{getWorkspaceUsers: (signal?: AbortSignal) => Promise<any>}} deps.client
  * @param {boolean} [deps.allowBots] `channels.todoist-comms.allowBots`: true answers bots again.
+ * @param {Array<string|number>} [deps.botUserIds] `channels.todoist-comms.botUserIds`: bots Comms does not flag
  * @param {object} [deps.env] where bots-comms.json goes ($OPENCLAW_STATE_DIR); process.env by default
  *
  * A failed lookup keeps the last good set and treats unknown senders as human: failing
- * closed would silence every person in the workspace whenever `workspaces/get_users` blips;
- * the loop breaker stops a loop the lookup misses.
+ * closed would silence every person in the workspace whenever `workspace_users/get` blips;
+ * the loop breaker stops a loop the lookup misses. A listed id is a bot either way.
  */
-export function createBotSenders({ client, log, now = Date.now, allowBots = false, env = process.env }) {
-  let botIds = new Set();
-  let knownIds = new Set();
+export function createBotSenders({ client, log, now = Date.now, allowBots = false, env = process.env, botUserIds = [] }) {
+  const listed = (botUserIds ?? []).map(String);
+  let botIds = new Set(listed);
+  let users = new Map(); // user id -> the workspace's row
   let fetchedAt = -Infinity; // last SUCCESSFUL lookup
   let attemptedAt = -Infinity; // last lookup of any outcome
   let inFlight = null;
@@ -39,9 +41,9 @@ export function createBotSenders({ client, log, now = Date.now, allowBots = fals
     attemptedAt = now();
     try {
       const res = await client.getWorkspaceUsers(signal);
-      const users = Array.isArray(res) ? res : res?.users ?? [];
-      botIds = new Set(users.filter((u) => u?.bot).map((u) => String(u.id)));
-      knownIds = new Set(users.map((u) => String(u?.id)));
+      const rows = Array.isArray(res) ? res : res?.users ?? [];
+      botIds = new Set([...rows.filter((u) => u?.is_agent).map((u) => String(u.id)), ...listed]);
+      users = new Map(rows.map((u) => [String(u?.id), u]));
       fetchedAt = now();
       writeBots(botIds, { env, nowMs: now() }); // a failed write leaves the watcher its last good copy
     } catch (err) {
@@ -55,7 +57,7 @@ export function createBotSenders({ client, log, now = Date.now, allowBots = fals
     /** Make sure the bot set is fresh enough to judge these senders. Never throws. */
     async prime(senderIds = [], signal) {
       if (allowBots) return;
-      const due = now() - fetchedAt >= USERS_TTL_MS || senderIds.some((id) => !knownIds.has(String(id)));
+      const due = now() - fetchedAt >= USERS_TTL_MS || senderIds.some((id) => !users.has(String(id)));
       if (!due || now() - attemptedAt < MISS_REFRESH_MS) return;
       inFlight ??= refresh(signal).finally(() => { inFlight = null; });
       await inFlight;
@@ -65,6 +67,9 @@ export function createBotSenders({ client, log, now = Date.now, allowBots = fals
       const id = String(senderId);
       return !allowBots && botIds.has(id);
     },
+
+    /** The user's name in the workspace, or undefined before a good lookup and for anyone it doesn't name. */
+    nameOf: (userId) => users.get(String(userId))?.full_name || undefined,
 
     /** One log line per sender per DROP_LOG_MS, carrying how many drops it stood for. */
     noteDropped(item) {

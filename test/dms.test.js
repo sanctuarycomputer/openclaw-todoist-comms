@@ -128,7 +128,7 @@ test("two checks of one conversation at once give one answer and one log line", 
 test("a clock set back does not keep an answer for longer", async () => {
   const s = setup();
   await s.dms.check(DM.id);
-  s.t -= 60 * MINUTE;
+  s.t -= 1;
   await s.dms.check(DM.id);
   assert.equal(s.asked.length, 2);
 });

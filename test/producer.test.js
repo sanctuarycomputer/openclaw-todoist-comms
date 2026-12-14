@@ -1,6 +1,6 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQueueStore } from "../src/queue.js";
@@ -31,6 +31,8 @@ after(() => {
   if (errors.length) throw new AggregateError(errors, `twist-plugin-399: ${errors.length} temp folder(s) not removed`);
 });
 
+// A peer is 32 lowercase hex characters (contract comms-channel 1.0 §4); P(9) is a short way to write one.
+const P = (n) => `0000000000007000a${String(n).padStart(15, "0")}`;
 const BOT = 634870;
 const NOW_MS = 1_785_900_000_000;
 const FRESH_TS = 1_785_890_000; // seconds; poller "boot minus grace"
@@ -626,10 +628,10 @@ const withBots = (state, logs) => {
   return createBotSenders({ client, log: (m) => logs?.push(m), now: () => NOW_MS, env: {} });
 };
 
-test("bot senders: a Twist bot's DM messages are dropped, the human's dispatched, cursor advances past both", async () => {
+test("bot senders: a bot's DM messages are dropped, the human's dispatched, cursor advances past both", async () => {
   const logs = [];
   const state = {
-    users: [{ id: HUMAN, bot: false }, { id: BOT_USER, bot: true }],
+    users: [{ id: HUMAN, is_agent: false }, { id: BOT_USER, is_agent: true }],
     convs: [{ conversation_id: 9 }],
     convMsgs: { 9: [
       { id: 501, obj_index: 0, creator: BOT_USER, creator_name: "Some Bot", posted_ts: FRESH_TS + 100, content: "beep" },
@@ -671,7 +673,7 @@ test("bot senders: no sender is denied by id when the user lookup fails: 2601 is
 
 test("bot senders: thread comments and a bot-authored opening post are dropped too; the read marker still moves", async () => {
   const state = {
-    users: [{ id: HUMAN, bot: false }, { id: BOT_USER, bot: true }],
+    users: [{ id: HUMAN, is_agent: false }, { id: BOT_USER, is_agent: true }],
     threads: [{ thread_id: 7, channel_id: 3, direct_mention: true }],
     threadObjs: { 7: { id: 7, title: "Billing", content: MENTION, creator: BOT_USER, posted_ts: FRESH_TS + 50 } },
     threadComments: { 7: [
@@ -690,7 +692,7 @@ test("bot senders: thread comments and a bot-authored opening post are dropped t
 
 test("bot senders: forward pages drop bots and the cursor walks the whole page; lookups are cached", async () => {
   const state = {
-    users: [{ id: HUMAN, bot: false }, { id: ADA_BOT_USER_ID, bot: true }],
+    users: [{ id: HUMAN, is_agent: false }, { id: ADA_BOT_USER_ID, is_agent: true }],
     convs: [{ conversation_id: 9 }],
     convMsgs: { 9: msgRun(1, 40).map((m) => (m.obj_index % 2 ? { ...m, creator: ADA_BOT_USER_ID } : m)) },
   };
@@ -704,8 +706,25 @@ test("bot senders: forward pages drop bots and the cursor walks the whole page; 
   assert.equal(state.userCalls.length, 1); // one users fetch, not one per page or poll
 });
 
+test("bots: an id in botUserIds is dropped before enqueue, beside an is_agent sender, even when the lookup fails", async () => {
+  const LISTED = 55502;
+  for (const usersThrow of [false, true]) {
+    const state = {
+      usersThrow,
+      users: [{ id: HUMAN, is_agent: false }, { id: LISTED, is_agent: false }, { id: BOT_USER, is_agent: true }],
+      convs: [{ conversation_id: 9 }],
+      convMsgs: { 9: [LISTED, BOT_USER, HUMAN].map((creator, i) => ({ id: 510 + i, obj_index: i, creator, posted_ts: FRESH_TS + 100 + i, content: "hi" })) },
+    };
+    const botSenders = createBotSenders({ client: fakeClient(state), log: () => {}, now: () => NOW_MS, env: {}, botUserIds: [String(LISTED)] });
+    const { queue, producer } = await build(state, { botSenders });
+    await producer.pollOnce();
+    // With the lookup down an unlisted agent reads as a person; the listed id is still a bot.
+    assert.deepEqual(queue.itemsInState("queued").map((i) => i.senderId), usersThrow ? [BOT_USER, HUMAN] : [HUMAN]);
+  }
+});
+
 test("bot senders: allowBots answers every flagged bot, 2601 included", async () => {
-  const state = { users: [{ id: BOT_USER, bot: true }, { id: ADA_BOT_USER_ID, bot: true }] };
+  const state = { users: [{ id: BOT_USER, is_agent: true }, { id: ADA_BOT_USER_ID, is_agent: true }] };
   const bots = createBotSenders({ client: fakeClient(state), log: () => {}, now: () => NOW_MS, allowBots: true, env: {} });
   await bots.prime([BOT_USER, ADA_BOT_USER_ID]);
   assert.equal(bots.isBot(BOT_USER), false);
@@ -715,7 +734,7 @@ test("bot senders: allowBots answers every flagged bot, 2601 included", async ()
 
 test("bot senders: a failed lookup is retried after MISS_REFRESH_MS, not every poll, and then recognizes bots", async () => {
   const clock = { t: NOW_MS };
-  const state = { usersThrow: true, users: [{ id: BOT_USER, bot: true }] };
+  const state = { usersThrow: true, users: [{ id: BOT_USER, is_agent: true }] };
   const bots = createBotSenders({ client: fakeClient(state), log: () => {}, now: () => clock.t, env: {} });
   await bots.prime([BOT_USER]);
   await bots.prime([BOT_USER]);
@@ -738,21 +757,21 @@ test("mute list: a muted conversation and thread are dropped, the cursor advance
   const dir = tempDir("twistm-");
   const path = join(dir, "comms-muted.json");
   const entry = { kind: "dm", reason: "spend", mutedAt: "2026-11-10T00:00:00Z", until: null, by: "spend-guard" };
-  writeFileSync(path, JSON.stringify({ version: 1, conversations: { 9: entry }, threads: { 7: { ...entry, kind: "thread" } } }));
+  writeFileSync(path, JSON.stringify({ version: 1, conversations: { [P(9)]: entry }, threads: { [P(7)]: { ...entry, kind: "thread" } } }));
   const logs = [];
   const mutes = createMuteList({ path, log: (m) => logs.push(m), now: () => NOW_MS });
   const state = {
-    convs: [{ conversation_id: 9 }, { conversation_id: 10 }],
+    convs: [{ conversation_id: P(9) }, { conversation_id: P(10) }],
     convMsgs: {
-      9: [
+      [P(9)]: [
         { id: 701, obj_index: 0, creator: 427360, creator_name: "Loopy", posted_ts: FRESH_TS + 1, content: "again" },
         { id: 702, obj_index: 1, creator: 427360, creator_name: "Loopy", posted_ts: FRESH_TS + 2, content: "again" },
       ],
-      10: [{ id: 801, obj_index: 0, creator: 427361, posted_ts: FRESH_TS + 3, content: "hi" }],
+      [P(10)]: [{ id: 801, obj_index: 0, creator: 427361, posted_ts: FRESH_TS + 3, content: "hi" }],
     },
-    threads: [{ thread_id: 7, channel_id: 3, direct_mention: true }],
-    threadObjs: { 7: { id: 7, title: "t", content: MENTION, creator: 427360, posted_ts: FRESH_TS } },
-    threadComments: { 7: [{ id: 90, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 4, content: MENTION }] },
+    threads: [{ thread_id: P(7), channel_id: 3, direct_mention: true }],
+    threadObjs: { [P(7)]: { id: P(7), title: "t", content: MENTION, creator: 427360, posted_ts: FRESH_TS } },
+    threadComments: { [P(7)]: [{ id: 90, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 4, content: MENTION }] },
   };
   const acked = [];
   const { queue, cursors, producer } = await build(state, { logs, mutes, fastAck: async (it) => acked.push(it.id) });
@@ -760,13 +779,26 @@ test("mute list: a muted conversation and thread are dropped, the cursor advance
   assert.equal(queue.has("conv-msg:701"), false);
   assert.equal(queue.has("conv-msg:702"), false);
   assert.equal(queue.has("thread-comment:90"), false);
-  assert.equal(queue.has("thread-post:7"), false);
+  assert.equal(queue.has(`thread-post:${P(7)}`), false);
   assert.equal(queue.has("conv-msg:801"), true);
   assert.deepEqual(acked, ["conv-msg:801"]);
-  assert.equal(cursors.getCursor("conversations", 9), 1);
-  assert.equal(cursors.getCursor("threads", 7), 1);
+  assert.equal(cursors.getCursor("conversations", P(9)), 1);
+  assert.equal(cursors.getCursor("threads", P(7)), 1);
   // Rate-limited: one line for the muted conversation (+1 counted), one for the thread.
   const drops = logs.filter((l) => l.startsWith("dropped "));
   assert.equal(drops.length, 2);
-  assert.match(drops[0], /conv-msg:701 in muted conv:9 \(by spend-guard/);
+  assert.match(drops[0], /conv-msg:701 in muted conv:0000000000007000a0{14}9 \(by spend-guard/);
+});
+
+test("mutes: 482's sample: the muted peer's message is not queued, the expired one's is", async () => {
+  const path = join(tempDir("twistm-"), "comms-muted.json");
+  writeFileSync(path, readFileSync(new URL("./fixtures/contract/comms-muted.sample.json", import.meta.url)));
+  const [live, expired] = ["0000000000007000a0000000000000fc", "0000000000007000a0000000000000fd"];
+  const mutes = createMuteList({ path, log: () => {}, now: () => Date.parse("2026-12-11T13:00:00Z") });
+  const msg = (id) => [{ id, obj_index: 0, creator: HUMAN, posted_ts: FRESH_TS + 1, content: "hi" }];
+  const state = { convs: [{ conversation_id: live }, { conversation_id: expired }], convMsgs: { [live]: msg(901), [expired]: msg(902) } };
+  const { queue, cursors, producer } = await build(state, { mutes });
+  await producer.pollOnce();
+  assert.deepEqual(queue.itemsInState("queued").map((i) => i.id), ["conv-msg:902"]);
+  assert.equal(cursors.getCursor("conversations", live), 0, "the cursor passes the dropped message");
 });

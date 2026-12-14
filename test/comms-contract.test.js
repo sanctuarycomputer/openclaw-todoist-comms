@@ -1,9 +1,8 @@
-// comms-plugin-483: the state, mute, bots and wake names of contract comms-channel 1.0 (§8, §9, §11), and no failure
-// line in milestone 1. The transport is still Twist's until 485, so peers here are Twist-shaped (`conv:<digits>`);
-// 485 moves them to the contract's hex peers.
+// The state, mute, bots and wake names of contract comms-channel 1.0 (§8, §9, §11), on its hex peers, and no failure
+// line in milestone 1.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MUTE_FILE_NAME, muteFilePath, createMuteList } from "../src/mutes.js";
@@ -25,6 +24,9 @@ after(() => {
 });
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
+// A peer is 32 lowercase hex characters (contract comms-channel 1.0 §4); P(9) is a short way to write one.
+const P = (n) => `0000000000007000a${String(n).padStart(15, "0")}`;
+
 const fixtureWakes = readFileSync(new URL("./fixtures/contract/wakes-comms-sample.jsonl", import.meta.url), "utf8")
   .trim().split("\n").map((l) => JSON.parse(l));
 
@@ -59,12 +61,14 @@ function breaker({ neverMute, notify = async () => ({ messageId: "4242", dm: tru
     env: { OPENCLAW_STATE_DIR: dir }, appendWake: (row) => { wakes.push(row); return true; },
   });
   const trip = async (peerId) => {
+    const verdicts = [];
     for (let i = 0; i < 3; i++) {
-      await b.admit({ id: `x${i}`, kind: "conv", peerId, senderId: 99, senderName: "Help Desk" }, { kind: "dm" });
+      verdicts.push(await b.admit({ id: `x${i}`, kind: "conv", peerId, senderId: 99, senderName: "Help Desk" }, { kind: "dm" }));
       clock.t += 1000;
     }
+    return verdicts;
   };
-  return { dir, wakes, trip };
+  return { dir, mutes, wakes, trip };
 }
 
 test("483 N1: the mute file is comms-muted.json", () => {
@@ -79,18 +83,18 @@ test("483 N2: the bots snapshot is urgent/bots-comms.json", () => {
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "urgent", "bots-comms.json"), "utf8")), { at: new Date(NOW).toISOString(), ids: ["Ab3x"] });
 });
 
-/** One muting trip of conv:1349360 whose Critical posted a DM with an id. → its wake. */
+/** One muting trip of one DM whose Critical posted a DM with an id. → its wake. */
 async function mutingWake() {
   const s = breaker();
-  await s.trip("conv:1349360");
+  await s.trip(`conv:${P(1349360)}`);
   assert.equal(s.wakes.length, 1, "one wake per trip");
   return s.wakes[0];
 }
 
 test("483 N3: a muting trip's wake is a floor, signal 8 row for comms:conv:<id>", async () => {
   const w = await mutingWake();
-  assert.equal(w.subject, "comms:conv:1349360");
-  assert.equal(w.id, `8:comms:conv:1349360:${Date.parse(w.at)}`);
+  assert.equal(w.subject, `comms:conv:${P(1349360)}`);
+  assert.equal(w.id, `8:comms:conv:${P(1349360)}:${Date.parse(w.at)}`);
   assert.equal(w.source, "floor");
   assert.equal(w.signal, 8);
 });
@@ -109,15 +113,15 @@ test("483 N3c: the wake's writer is comms-loop-breaker", async () => {
 test("483 N3d: the wake's lever is mute-conversation with channel comms, and its fields are the fixture's", async () => {
   const w = await mutingWake();
   assert.equal(w.facts.lever, "mute-conversation");
-  assert.deepEqual(w.facts.lever_args, { channel: "comms", conversation: "1349360" });
+  assert.deepEqual(w.facts.lever_args, { channel: "comms", conversation: P(1349360) });
   const [muting] = fixtureWakes;
   assert.deepEqual(Object.keys(w).sort(), Object.keys(muting).sort(), "the contract fixture's fields");
   assert.deepEqual(Object.keys(w.facts).sort(), Object.keys(muting.facts).sort());
 });
 
 test("483 N4: a protected trip's wake proposes, with nothing to undo, as the fixture's second row", async () => {
-  const s = breaker({ neverMute: ["conv:1349360"] });
-  await s.trip("conv:1349360");
+  const s = breaker({ neverMute: [`conv:${P(1349360)}`] });
+  await s.trip(`conv:${P(1349360)}`);
   const [w] = s.wakes;
   const protectedRow = fixtureWakes[1];
   assert.deepEqual([w.facts.by, w.facts.lever, w.facts.lever_args, w.facts.outcome, w.dm_posted], ["comms-loop-breaker", "propose", {}, "protected", false]);
@@ -125,16 +129,16 @@ test("483 N4: a protected trip's wake proposes, with nothing to undo, as the fix
 });
 
 test("483 N5: subjects are comms:", () => {
-  assert.equal(subjectOfPeer("conv:1349360"), "comms:conv:1349360");
+  assert.equal(subjectOfPeer(`conv:${P(1349360)}`), `comms:conv:${P(1349360)}`);
 });
 
 test("483 N6: alert text names comms-muted.json, the mute CLI's comms channel and channels.todoist-comms", () => {
-  const muted = loopAlertText({ peerId: "conv:5", kind: "dm", senderName: "A", turns: 41, minutes: 30, outcome: "muted", untilMs: NOW });
+  const muted = loopAlertText({ peerId: `conv:${P(5)}`, kind: "dm", senderName: "A", turns: 41, minutes: 30, outcome: "muted", untilMs: NOW });
   assert.match(muted, /comms-muted\.json/);
-  assert.match(muted, /node scripts\/twist-mute\.mjs unmute 5 --channel comms/);
-  assert.match(loopAlertText({ peerId: "conv:5", kind: "dm", turns: 41, minutes: 30, outcome: "protected" }), /channels\.todoist-comms\.neverMute/);
+  assert.match(muted, new RegExp(`node scripts/twist-mute\\.mjs unmute ${P(5)} --channel comms`));
+  assert.match(loopAlertText({ peerId: `conv:${P(5)}`, kind: "dm", turns: 41, minutes: 30, outcome: "protected" }), /channels\.todoist-comms\.neverMute/);
   for (const outcome of ["muted", "memory-only", "held", "protected"]) {
-    const t = loopAlertText({ peerId: "conv:5", kind: "dm", turns: 41, minutes: 30, outcome, untilMs: NOW, why: "x", heldSince: "y" });
+    const t = loopAlertText({ peerId: `conv:${P(5)}`, kind: "dm", turns: 41, minutes: 30, outcome, untilMs: NOW, why: "x", heldSince: "y" });
     assert.doesNotMatch(t, /twist-muted|channels\.twist/, outcome);
   }
 });
@@ -143,12 +147,12 @@ test("483 N6b: the mute list's warning and refusal name channels.todoist-comms.n
   const dir = tempDir();
   const path = join(dir, MUTE_FILE_NAME);
   const entry = { kind: "dm", reason: "x", mutedAt: new Date(NOW).toISOString(), until: null, by: "spend-guard" };
-  writeFileSync(path, JSON.stringify({ version: 1, conversations: { 5: entry }, threads: {} }));
+  writeFileSync(path, JSON.stringify({ version: 1, conversations: { [P(5)]: entry }, threads: {} }));
   const logs = [];
-  const mutes = createMuteList({ path, neverMute: ["conv:5"], log: (m) => logs.push(m), now: () => NOW });
-  assert.equal(mutes.isMuted("conv:5"), false);
+  const mutes = createMuteList({ path, neverMute: [`conv:${P(5)}`], log: (m) => logs.push(m), now: () => NOW });
+  assert.equal(mutes.isMuted(`conv:${P(5)}`), false);
   assert.match(logs.find((l) => l.startsWith("WARNING")) ?? "", /it is in channels\.todoist-comms\.neverMute and is always answered/);
-  assert.equal(mutes.mute("conv:5", entry).why, "protected (channels.todoist-comms.neverMute)");
+  assert.equal(mutes.mute(`conv:${P(5)}`, entry).why, "protected (channels.todoist-comms.neverMute)");
 });
 
 test("483 F1: a dead-letter writes no STACKSBOT_FAILURE line", async () => {
@@ -156,7 +160,7 @@ test("483 F1: a dead-letter writes no STACKSBOT_FAILURE line", async () => {
   const queue = createQueueStore(join(dir, "queue.json"));
   await queue.load();
   await queue.enqueueAll([{
-    id: "conv-msg:1", kind: "conv", peerId: "conv:1", conversationId: 1, messageId: 500, objIndex: 0, senderId: 7, senderName: "A",
+    id: "conv-msg:1", kind: "conv", peerId: `conv:${P(1)}`, conversationId: 1, messageId: 500, objIndex: 0, senderId: 7, senderName: "A",
     content: "hi", postedTs: NOW / 1000, firstSightBacklog: false, state: "queued", attempts: MAX_ATTEMPTS - 1, nextAttemptAt: 0, enqueuedAt: NOW,
   }], NOW);
   const alerts = [];
@@ -178,7 +182,7 @@ test("483 F1: a dead-letter writes no STACKSBOT_FAILURE line", async () => {
 
 test("483 F2: a loop-breaker trip writes no STACKSBOT_FAILURE line", async () => {
   const s = breaker();
-  const lines = await failureLinesDuring(() => s.trip("conv:1349360"));
+  const lines = await failureLinesDuring(() => s.trip(`conv:${P(1349360)}`));
   assert.equal(s.wakes.length, 1, "the trip happened");
   assert.deepEqual(lines, []);
 });
@@ -209,7 +213,93 @@ test("483 N9: no sender is denied by id: with the lookup down, and with allowBot
   const down = createBotSenders({ client: { getWorkspaceUsers: async () => { throw new Error("503"); } }, log: () => {}, now: () => NOW, env: {} });
   await down.prime([2601]);
   assert.equal(down.isBot(2601), false, "lookup down");
-  const allow = createBotSenders({ client: { getWorkspaceUsers: async () => [{ id: 2601, bot: true }] }, log: () => {}, now: () => NOW, allowBots: true, env: {} });
+  const allow = createBotSenders({ client: { getWorkspaceUsers: async () => [{ id: 2601, is_agent: true }] }, log: () => {}, now: () => NOW, allowBots: true, env: {} });
   await allow.prime([2601]);
   assert.equal(allow.isBot(2601), false, "allowBots");
+});
+
+const SAMPLE_PEER = fixtureWakes[0].facts.lever_args.conversation; // the hex peer of 482's muting wake
+
+test("loop breaker: a trip writes comms-muted.json", async () => {
+  const s = breaker();
+  await s.trip(`conv:${SAMPLE_PEER}`);
+  assert.deepEqual(readdirSync(s.dir), [MUTE_FILE_NAME]);
+});
+
+test("loop breaker: the written key is the hex peer", async () => {
+  const s = breaker();
+  await s.trip(`conv:${SAMPLE_PEER}`);
+  const path = join(s.dir, MUTE_FILE_NAME);
+  const file = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : { conversations: {} };
+  assert.deepEqual(Object.keys(file.conversations), [SAMPLE_PEER]);
+});
+
+test("loop breaker: a trip's wake has the keys and the named values of 482's muting row", async () => {
+  const s = breaker();
+  await s.trip(`conv:${SAMPLE_PEER}`);
+  const [w] = s.wakes;
+  const [row] = fixtureWakes;
+  const named = (r) => ({
+    keys: Object.keys(r).sort(), factKeys: Object.keys(r.facts).sort(), source: r.source, signal: r.signal, subject: r.subject, dm_posted: r.dm_posted,
+    message_id: r.message_id, by: r.facts.by, lever: r.facts.lever, lever_args: r.facts.lever_args, outcome: r.facts.outcome,
+  });
+  assert.deepEqual(named(w), named(row));
+  assert.equal(w.id, `8:${row.subject}:${Date.parse(w.at)}`);
+});
+
+test("neverMute: a hex peer with a live mute is still answered; a trip on it leaves the file's bytes and proposes", async () => {
+  const s = breaker({ neverMute: [`conv:${SAMPLE_PEER}`] });
+  const path = join(s.dir, MUTE_FILE_NAME);
+  const entry = { kind: "dm", reason: "x", mutedAt: new Date(NOW).toISOString(), until: null, by: "spend-guard" };
+  writeFileSync(path, JSON.stringify({ version: 1, conversations: { [SAMPLE_PEER]: entry }, threads: {} }));
+  const before = readFileSync(path);
+  assert.equal(s.mutes.isMuted(`conv:${SAMPLE_PEER}`), false);
+  assert.deepEqual(await s.trip(`conv:${SAMPLE_PEER}`), [true, true, true], "the tripping turn is answered too");
+  assert.deepEqual(readFileSync(path), before);
+  assert.deepEqual([s.wakes[0].facts.lever, s.wakes[0].facts.lever_args], ["propose", {}]);
+  // Without neverMute the same file does mute it, so the protection decided the case.
+  assert.equal(createMuteList({ path, log: () => {}, now: () => NOW }).isMuted(`conv:${SAMPLE_PEER}`), true);
+});
+
+/** A bot filter over a fake user lookup and a real urgent folder. `ids()` reads bots-comms.json (null: no file). */
+function botFilter({ users, botUserIds, allowBots }) {
+  const dir = tempDir();
+  const state = { users };
+  const client = { getWorkspaceUsers: async () => { if (!state.users) throw new Error("503"); return state.users; } };
+  const bots = createBotSenders({ client, log: () => {}, now: () => NOW, env: { OPENCLAW_STATE_DIR: dir }, botUserIds, allowBots });
+  const path = join(dir, "urgent", "bots-comms.json");
+  return { bots, ids: () => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).ids : null) };
+}
+
+test("bots: is_agent makes a sender a bot, listed in bots-comms.json", async () => {
+  const s = botFilter({ users: [{ id: 1000001, is_agent: true }, { id: 1000003, is_agent: false }] });
+  await s.bots.prime([1000001]);
+  assert.equal(s.bots.isBot(1000001), true);
+  assert.equal(s.bots.isBot(1000003), false);
+  assert.deepEqual(s.ids(), ["1000001"]);
+});
+
+test("bots: an id in botUserIds is a bot, listed beside the is_agent ones, once", async () => {
+  const s = botFilter({ users: [{ id: 1000001, is_agent: true }, { id: 1000003, is_agent: false }, { id: 5, is_agent: false }], botUserIds: ["1000003", "1000001"] });
+  await s.bots.prime([1000003]);
+  assert.equal(s.bots.isBot(1000003), true);
+  assert.equal(s.bots.isBot(5), false);
+  assert.deepEqual(s.ids().sort(), ["1000001", "1000003"]);
+});
+
+test("bots: an id in botUserIds is a bot when the user lookup fails, a number in the list or not; allowBots still answers it", async () => {
+  const down = botFilter({ users: null, botUserIds: [1000003] });
+  await down.bots.prime([1000003]);
+  assert.equal(down.bots.isBot(1000003), true);
+  assert.equal(down.bots.isBot("1000003"), true);
+  assert.equal(down.ids(), null, "no good lookup yet: the watcher's last file is left alone");
+  const allowed = botFilter({ users: [], botUserIds: ["1000003"], allowBots: true });
+  assert.equal(allowed.bots.isBot(1000003), false);
+});
+
+test("bots: nameOf gives the workspace's full_name, or undefined", async () => {
+  const s = botFilter({ users: [{ id: 1000003, full_name: "User B", is_agent: false }, { id: 7, full_name: "", is_agent: false }, { id: 8, is_agent: false }] });
+  assert.equal(s.bots.nameOf(1000003), undefined, "before the lookup");
+  await s.bots.prime([1000003]);
+  assert.deepEqual([1000003, "1000003", 7, 8, 9].map((id) => s.bots.nameOf(id)), ["User B", "User B", undefined, undefined, undefined]);
 });

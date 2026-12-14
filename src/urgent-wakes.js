@@ -83,5 +83,5 @@ export function writeBots(ids, { env = process.env, nowMs = Date.now(), fs = nod
   }
 }
 
-/** The queue's peer id (`conv:<id>` or `thread:<id>`) → the Urgent subject (`comms:conv:<id>`, urgent 1.2). */
+/** The queue's peer id (`conv:<hex>` or `thread:<hex>`) → the Urgent subject (`comms:conv:<hex>`, urgent 1.2). */
 export const subjectOfPeer = (peerId) => `comms:${String(peerId)}`;
