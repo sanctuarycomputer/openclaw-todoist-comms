@@ -7,9 +7,12 @@ import { isOwnerDm } from "../comms-api/client.js";
 
 const ANSWER_TTL_MS = 10 * 60_000;
 
+/** A user id's two forms: a number as the API gives it, or a string as config may hold it. */
+const isId = (v) => typeof v === "number" || typeof v === "string";
+
 /** The bot's own user id as the API gives it (an integer), or null. Config holds it as a string of digits. */
 export function botIdOf(botUserId) {
-  const text = String(botUserId ?? "");
+  const text = isId(botUserId) ? String(botUserId) : "";
   const id = /^[1-9]\d*$/.test(text) ? Number(text) : NaN;
   return Number.isSafeInteger(id) ? id : null;
 }
@@ -20,7 +23,7 @@ export function botIdOf(botUserId) {
  */
 export function ownersOf(section) {
   const { dmPolicy, allowFrom } = section ?? {};
-  return new Set(dmPolicy !== "disabled" && Array.isArray(allowFrom) ? allowFrom.map(String) : []);
+  return new Set(dmPolicy !== "disabled" && Array.isArray(allowFrom) ? allowFrom.filter(isId).map(String) : []);
 }
 
 /** Why a conversation is not a DM, or null when it is one. */
@@ -46,23 +49,31 @@ function refusal(conversation, other, botId) {
 export function createDms({ client, botUserId, log, now = Date.now, ttlMs = ANSWER_TTL_MS }) {
   const botId = botIdOf(botUserId);
   const answers = new Map(); // conversation id -> { at, answer }
+  /** The kept answer while it is under ttlMs old. One from the future (the clock was set back) is not kept. */
+  const keptAnswer = (id) => {
+    const { at, answer } = answers.get(id) ?? {};
+    const age = now() - at;
+    return age >= 0 && age < ttlMs ? answer : undefined;
+  };
 
   return {
     async check(conversationId, signal) {
       if (botId === null) return { dm: false, other: null, why: "the bot's user id is not an integer", lastObjIndex: null };
-      const kept = answers.get(conversationId);
-      if (kept && now() - kept.at < ttlMs) return kept.answer;
+      const kept = keptAnswer(conversationId);
+      if (kept) return kept;
 
       const conversation = await client.getConversation(conversationId, signal);
+      const meanwhile = keptAnswer(conversationId); // another check of it, running at the same time, answered first
+      if (meanwhile) return meanwhile;
       const users = Array.isArray(conversation?.user_ids) ? conversation.user_ids : [];
       const other = users.find((id) => id !== botId);
       const why = refusal(conversation, other, botId);
-      const answer = {
+      const answer = Object.freeze({
         dm: why === null,
         other: why === null ? other : null,
         why,
-        lastObjIndex: Number.isInteger(conversation?.last_obj_index) ? conversation.last_obj_index : null,
-      };
+        lastObjIndex: Number.isInteger(conversation?.last_obj_index) && conversation.last_obj_index >= 0 ? conversation.last_obj_index : null,
+      });
       answers.set(conversationId, { at: now(), answer });
       if (why) log(`conversation ${conversationId} is not a DM with the bot (${why}): not read, not answered`);
       return answer;

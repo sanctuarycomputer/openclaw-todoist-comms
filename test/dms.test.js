@@ -85,6 +85,8 @@ for (const botUserId of ["1e6", "01000001", "abc", "", " 1000001", "1000001.0", 
 test("botIdOf takes an integer, or its digits as config gives them", () => {
   assert.equal(botIdOf(BOT), BOT);
   assert.equal(botIdOf("1000001"), BOT);
+  assert.equal(botIdOf([BOT]), null, "a list is neither");
+  assert.equal(botIdOf(BigInt(BOT)), null);
 });
 
 test("an answer is kept for 10 minutes, then asked again: a DM that gained a title is refused", async () => {
@@ -108,6 +110,36 @@ test("a refusal is kept, and logged, once per 10 minutes", async () => {
   assert.deepEqual([s.asked.length, s.logs.length], [2, 2]);
 });
 
+for (const [what, user_ids] of [["a string id", [String(OWNER), BOT]], ["the bot twice", [BOT, BOT]], ["the bot alone", [BOT]], ["no user_ids", null]]) {
+  test(`a refusal for ${what} is kept, and logged once, like any other`, async () => {
+    const s = setup({ answers: [{ ...DM, user_ids }] });
+    for (let i = 0; i < 3; i++) await s.dms.check(DM.id);
+    assert.deepEqual([s.asked.length, s.logs.length], [1, 1]);
+  });
+}
+
+test("two checks of one conversation at once give one answer and one log line", async () => {
+  const s = setup({ answers: [OPEN_CHANNEL] });
+  const [a, b] = await Promise.all([s.dms.check(OPEN_CHANNEL.id), s.dms.check(OPEN_CHANNEL.id)]);
+  assert.equal(a, b);
+  assert.equal(s.logs.length, 1);
+});
+
+test("a clock set back does not keep an answer for longer", async () => {
+  const s = setup();
+  await s.dms.check(DM.id);
+  s.t -= 60 * MINUTE;
+  await s.dms.check(DM.id);
+  assert.equal(s.asked.length, 2);
+});
+
+test("a kept answer can't be changed by whoever was given it", async () => {
+  const s = setup();
+  const got = await s.dms.check(DM.id);
+  assert.throws(() => { got.other = THIRD; }, TypeError);
+  assert.equal((await s.dms.check(DM.id)).other, OWNER);
+});
+
 test("each conversation has its own answer", async () => {
   const s = setup({ answers: [OPEN_CHANNEL, DM] });
   assert.equal((await s.dms.check(OPEN_CHANNEL.id)).dm, false);
@@ -128,9 +160,11 @@ test("a failed refresh does not fall back on the old answer", async () => {
   await assert.rejects(s.dms.check(DM.id), /503/);
 });
 
-test("lastObjIndex is null when the answer has none", async () => {
-  const s = setup({ answers: [{ ...DM, last_obj_index: "2" }] });
-  assert.equal((await s.dms.check(DM.id)).lastObjIndex, null);
+test("lastObjIndex is null unless the answer has an index, an integer from 0", async () => {
+  for (const [last_obj_index, want] of [["2", null], [1.5, null], [-4, null], [null, null], [undefined, null], [0, 0]]) {
+    const s = setup({ answers: [{ ...DM, last_obj_index }] });
+    assert.equal((await s.dms.check(DM.id)).lastObjIndex, want, String(last_obj_index));
+  }
 });
 
 test("owners: allowFrom under every policy but disabled, as strings, and * is no wildcard", () => {
@@ -142,4 +176,5 @@ test("owners: allowFrom under every policy but disabled, as strings, and * is no
     assert.equal(ownersOf({ dmPolicy: "open", allowFrom }).has(String(OWNER)), false, JSON.stringify(allowFrom));
   }
   assert.equal(ownersOf(undefined).size, 0);
+  assert.deepEqual([...ownersOf({ allowFrom: [null, undefined, OWNER, [BOT]] })], ["1000003"], "an entry that is no id names nobody");
 });
