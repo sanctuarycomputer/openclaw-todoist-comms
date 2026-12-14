@@ -656,16 +656,29 @@ test("two polls at once, the first cursor write failing: the gap still gets its 
   const file = join(s.dir, "cursors.json");
   const block = join(file, "x");
   let calls = 0;
+  const second = Promise.withResolvers();
+  const firstWriting = Promise.withResolvers();
+  const firstFailed = Promise.withResolvers();
   s.deps.cursors = {
     ...s.cursors,
     setCursor: async (...args) => {
-      if (calls++ > 0) return setCursor(...args);
+      calls++;
+      if (calls === 2) {
+        second.resolve();
+        await firstWriting.promise;
+      }
+      if (calls > 2) await firstFailed.promise; // a next page is saved after the failure, never during it
+      if (calls > 1) return setCursor(...args);
+      await second.promise; // so the second poll always asks while the first one's write is in flight, however slow the machine
       rmSync(file);
       mkdirSync(block, { recursive: true }); // the first write fails, and only it
       try {
-        return await setCursor(...args);
+        const write = setCursor(...args);
+        firstWriting.resolve();
+        return await write;
       } finally {
         rmSync(file, { recursive: true });
+        firstFailed.resolve();
       }
     },
   };
