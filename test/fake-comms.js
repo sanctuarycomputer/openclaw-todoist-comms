@@ -24,7 +24,7 @@ export const dmWith = (other, rows, over = {}) => ({ rows, getone: { private: tr
  * @param {Record<string, {rows: object[], getone: object|null|undefined, last?: number, page?: (query: object) => object[]}>} conversations
  *   by base58 id, every one of them unread. `last` overrides last_obj_index; `page` overrides a messages answer.
  * @param {Record<string, true|((call: object) => boolean)>} fail paths that answer HTTP 500
- * @param {Record<string, (call: object) => any>} over paths answered by this instead: a body, or a whole Response
+ * @param {Record<string, (call: object) => any>} over paths answered by this instead: a body, a whole Response, or a promise of either
  */
 export function fakeComms({ conversations = {}, over = {}, now = Date.now, users = [{ id: OWNER, full_name: "User B", is_agent: false }, { id: BOT, full_name: "User A", is_agent: true }, { id: STRANGER, full_name: "User C", is_agent: false }], fail = {} } = {}) {
   const api = { conversations, users, fail, over, calls: [] };
@@ -68,7 +68,7 @@ export function fakeComms({ conversations = {}, over = {}, now = Date.now, users
     if (!answers[path]) throw new Error(`fake Comms: ${path} is not a path this plugin calls`);
     const f = api.fail[path];
     if (typeof f === "function" ? f(call) : f) return new Response(JSON.stringify({ error_string: "down" }), { status: 500 });
-    const answer = (api.over[path] ?? answers[path])(call);
+    const answer = await (api.over[path] ?? answers[path])(call);
     return answer instanceof Response ? answer : new Response(JSON.stringify(answer), { status: 200 });
   };
   api.fetchImpl = fetchImpl;

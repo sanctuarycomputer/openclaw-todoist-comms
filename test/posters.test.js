@@ -38,14 +38,14 @@ const item = (n, over = {}) => ({
 });
 
 /** One process over the files in `dir`: new stores, new posters, a new consumer. */
-async function boot(dir, { api, clock, logs = [], runTurn = async () => {}, breaker = {}, guards = {}, defaultTo = `conv:${PEER}`, ownPostsPath = join(dir, "own-posts.json") }) {
+async function boot(dir, { api, clock, logs = [], runTurn = async () => {}, breaker = {}, guards = {}, defaultTo = `conv:${PEER}`, signal, ownPostsPath = join(dir, "own-posts.json") }) {
   const now = () => clock.t;
   const log = (m) => logs.push(m);
   const queue = createQueueStore(join(dir, "queue.json"));
   await queue.load();
   const ownPosts = createOwnPosts({ path: ownPostsPath, now, log });
   const dms = createDms({ client: api.client, botUserId: String(BOT), log, now });
-  const posters = createPosters({ client: api.client, dms, owners: new Set([String(OWNER)]), ownPosts, guards, defaultTo, botUserId: String(BOT), log, now });
+  const posters = createPosters({ client: api.client, dms, owners: new Set([String(OWNER)]), ownPosts, guards, defaultTo, botUserId: String(BOT), log, now, signal });
   const mutes = createMuteList({ path: join(dir, "comms-muted.json"), log, now });
   const loopBreaker = createLoopBreaker({ mutes, notify: posters.critical, config: { enabled: true, maxTurns: 100, windowMinutes: 10, muteHours: 6, ...breaker }, log, now, env: { OPENCLAW_STATE_DIR: dir } });
   const consumer = createConsumer({
@@ -185,13 +185,16 @@ test("a reply: after a restart the interrupted item it answered is done, with a 
   assert.deepEqual(s.api.reactions(), [["remove", "⏳", ORPHAN.messageId], ["add", "✅", ORPHAN.messageId]]);
 });
 
-test("a reply sent before the item was claimed answers something else", async () => {
-  const s = await setup();
-  await s.posters.reply(PEER, "to the message before");
-  s.clock.t += 5000;
-  await leaveProcessing(s);
-  const next = await restart(s);
-  assert.equal(next.queue.get(ORPHAN.id).state, "queued");
+test("a reply sent before the item was claimed answers something else, in the claim's own second too", async () => {
+  for (const wait of [5000, 300]) {
+    const s = await setup();
+    s.clock.t += 100;
+    await s.posters.reply(PEER, "to the message before");
+    s.clock.t += wait;
+    await leaveProcessing(s);
+    const next = await restart(s);
+    assert.equal(next.queue.get(ORPHAN.id).state, "queued", `${wait} ms later`);
+  }
 });
 
 test("own posts that can't be read at boot: no post counts as a reply, the item is queued again, and the log says why", async () => {
@@ -269,12 +272,32 @@ test("critical: goes to criticalTo, and to defaultTo when there is none or its p
 });
 
 test("reply and apology: go to the peer they are given, the API's id in the request", async () => {
-  const s = await setup({ conversations: { [idOf(5)]: dmWith(OWNER, []) } });
+  // Neither is the ops target, where a post that ignored its peer would go.
+  const s = await setup({ conversations: { [idOf(5)]: dmWith(OWNER, []), [idOf(6)]: dmWith(OWNER, []) } });
   const { messageId } = await s.posters.reply(peerOf(5), "answer");
-  await s.posters.apology(item(1), "sorry");
-  assert.deepEqual(s.api.posts().map((p) => [p.conversation_id, p.content]), [[idOf(5), "answer"], [DM.id, "sorry"]]);
+  await s.posters.apology(item(1, { conversationId: peerOf(6) }), "sorry");
+  assert.deepEqual(s.api.posts().map((p) => [p.conversation_id, p.content]), [[idOf(5), "answer"], [idOf(6), "sorry"]]);
   assert.equal(s.ownPosts.has(messageId), false);
   assert.equal(s.ownPosts.has(s.api.posts()[1].id), true);
+});
+
+test("a stop ends the reads and reactions under way, and never a post", async () => {
+  const stop = new AbortController();
+  const cycle = new AbortController();
+  const s = await setup({ signal: stop.signal });
+  await s.posters.alert(storageAlertText([])); // reads, then posts
+  await s.posters.critical("Critical: x");
+  await s.posters.reply(PEER, "answer");
+  await s.posters.apology(item(1), "sorry");
+  await s.posters.probe(item(1));
+  await s.posters.react(item(1), "add", "⏳");
+  await s.posters.react(item(1), "remove", "⏳", cycle.signal);
+  const cut = (path) => s.api.calls.filter((c) => c.path === path).map((c) => c.signal.aborted);
+  stop.abort();
+  assert.deepEqual([cut("conversation_messages/get"), cut("reactions/add"), cut("reactions/remove")], [[true, true], [true], [false]]);
+  cycle.abort();
+  assert.deepEqual(cut("reactions/remove"), [true], "a cycle's own signal, when it is given one");
+  assert.deepEqual(cut("conversation_messages/add"), [false, false, false, false]);
 });
 
 test("probe: a conversation that is no longer the owner's DM is not read; the item is queued again", async () => {

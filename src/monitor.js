@@ -345,6 +345,8 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     });
   }
   await queueEntry.recovery;
+  // Stopped while this was starting: the listeners above were too late to hear it.
+  if (abortSignal?.aborted) shutdown();
 
   log(`polling workspace ${account.workspaceId} every ${account.pollIntervalMs}ms (bot ${botUserId})`);
   void loop();

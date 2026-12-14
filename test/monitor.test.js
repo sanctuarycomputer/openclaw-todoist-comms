@@ -3,16 +3,17 @@
 import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCursorStore } from "../src/state.js";
 import { skip, stubSdk } from "./sdk-stubs.js";
 import { BOT, DM, OWNER, PEER, STRANGER, dmWith, fakeComms, idOf, peerOf } from "./fake-comms.js";
 
-// openclaw's own gate lets everything through here, so what stops a message is the plugin.
+// openclaw's own gate lets everything through unless a case says otherwise, so what stops a message is the plugin.
+const gate = (globalThis.openclawsGate = { admission: "dispatch", authorized: true });
 const dispatch = `
-  export const createChannelIngressResolver = () => ({ message: async () => ({ ingress: { admission: "dispatch" }, commandAccess: { authorized: true } }) });
+  export const createChannelIngressResolver = () => ({ message: async () => ({ ingress: { admission: globalThis.openclawsGate.admission }, commandAccess: { authorized: globalThis.openclawsGate.authorized } }) });
   export const defineStableChannelIngressIdentity = (x) => x;`;
 const monitor = stubSdk({ "openclaw/plugin-sdk/channel-ingress-runtime": dispatch }) ? await import("../src/monitor.js") : null;
 const runtimeStore = monitor && (await import("../src/runtime.js"));
@@ -38,13 +39,13 @@ const until = async (what, done) => {
 
 /**
  * One start of the channel. `files` are written into its folder first; `at` seeds cursors by peer. `turns` lists what
- * openclaw was asked to answer, and each turn answers "hello".
+ * openclaw was asked to answer, and each turn does `answer`, by default "hello". `dir` and `api` take over another
+ * start's, as a restart of the channel does.
  */
-async function start(t, { conversations, config = {}, files = {}, at = {}, users, over, fail } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "commsm-"));
-  tempDirs.push(dir);
+async function start(t, { conversations, config = {}, files = {}, at = {}, users, over, fail, answer = (deliver) => deliver("hello"), dir, api, abortSignal } = {}) {
+  if (!dir) tempDirs.push((dir = mkdtempSync(join(tmpdir(), "commsm-"))));
   for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), JSON.stringify(body));
-  const api = fakeComms({ conversations, users, over, fail, now: () => NOW });
+  api ??= fakeComms({ conversations, users, over, fail, now: () => NOW });
   const section = { token: "fake", workspaceId: 1000002, botUserId: String(BOT), dmPolicy: "allowlist", allowFrom: [String(OWNER)], defaultTo: `conv:${PEER}`, pollIntervalMs: 10, ...config };
   const cfg = { channels: { "todoist-comms": section } };
   const logs = [];
@@ -54,19 +55,21 @@ async function start(t, { conversations, config = {}, files = {}, at = {}, users
     logging: { shouldLogVerbose: () => false },
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
-      inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { turns.push(ctxPayload); await delivery.deliver({ text: "hello" }); } },
+      inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { turns.push(ctxPayload); await answer((text) => delivery.deliver({ text }), ctxPayload); } },
       session: { recordInboundSession() {} },
     },
   });
   const cursors = createCursorStore(join(dir, "cursors.json"));
   await cursors.load();
   for (const [peer, i] of Object.entries(at)) await cursors.setCursor("conversations", peer, i);
+  // Whatever goes wrong from here on, the case's end stops the poll loop; left running, it would keep the run from ending.
+  const ended = new AbortController();
+  t.after(() => ended.abort());
   const { stop } = await monitor.monitorCommsProvider({
-    accountId: "default", config: cfg, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
+    abortSignal: abortSignal ? AbortSignal.any([abortSignal, ended.signal]) : ended.signal, accountId: "default", config: cfg, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
     runtime: { log: (m) => logs.push(m), error: (m) => logs.push(m) },
     fetchImpl: api.fetchImpl, now: () => NOW, env: { OPENCLAW_STATE_DIR: dir },
   });
-  t.after(stop);
   const json = (name) => JSON.parse(readFileSync(join(dir, name), "utf8"));
   return {
     dir, api, logs, turns, stop, cursors, json,
@@ -167,12 +170,151 @@ test("monitor: dmPolicy disabled: nobody is answered, and the ops target still g
   assert.equal(s.api.posts().filter((p) => /has given up on it/.test(p.content)).length, 1);
 });
 
+test("monitor: dmPolicy disabled: nobody waits for an answer, so a DM that stalls is logged and not reported", { skip }, async (t) => {
+  const s = await start(t, { conversations: { [DM.id]: { ...dmWith(OWNER, [row(0)]), page: () => [], last: 5 } }, at: { [PEER]: 0 }, config: { dmPolicy: "disabled" } });
+  await until("logged", () => s.logs.some((l) => l.includes("(stall)")));
+  await s.polls(2);
+  assert.deepEqual(s.api.posts(), []);
+});
+
 test("monitor: a reply that Comms doesn't take runs the turn again later", { skip }, async (t) => {
   const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 }, over: { "conversation_messages/add": () => ({}) } });
   await until("tried", () => s.state(`conv-msg:${idOf(101)}`)?.lastError);
   const item = s.state(`conv-msg:${idOf(101)}`);
   assert.deepEqual([item.state, item.nextAttemptAt > NOW], ["queued", true]);
   assert.match(item.lastError, /reply delivery to Comms failed/);
+});
+
+test("monitor: a turn that gives only openclaw's placeholder posts nothing and runs again later", { skip }, async (t) => {
+  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 }, answer: (deliver) => deliver("⚠️ Agent couldn't generate a response. Please try again.") });
+  await until("tried", () => s.state(`conv-msg:${idOf(101)}`)?.lastError);
+  const item = s.state(`conv-msg:${idOf(101)}`);
+  assert.deepEqual([item.state, item.nextAttemptAt > NOW, s.api.posts()], ["queued", true, []]);
+  assert.match(item.lastError, /incomplete-turn/);
+  assert.equal(s.api.reactions().some(([, emoji]) => emoji === "✅"), false);
+});
+
+test("monitor: the channel restarted while a turn runs: the turn is not run again, and the DM's next message waits for it", { skip }, async (t) => {
+  let finish;
+  const running = new Promise((r) => { finish = r; });
+  const one = await start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1), row(2)]) }, at: { [PEER]: 0 },
+    answer: async (deliver) => { await running; await deliver("slow answer"); },
+  });
+  await until("running", () => one.turns.length === 1);
+  one.stop();
+  const two = await start(t, { dir: one.dir, api: one.api });
+  await two.polls(3);
+  assert.deepEqual([one.turns.length, two.turns.length], [1, 0]);
+  assert.equal(two.logs.some((l) => l.includes("boot recovery")), false, "nothing was orphaned");
+  finish();
+  await until("both answered", () => [101, 102].every((n) => two.state(`conv-msg:${idOf(n)}`)?.state === "done"));
+  await two.polls(2);
+  assert.deepEqual([...one.turns, ...two.turns].map((c) => c.MessageSid), [idOf(101), idOf(102)]);
+  assert.deepEqual(one.api.posts().map((p) => p.content), ["slow answer", "hello"]);
+  assert.equal(two.state(`conv-msg:${idOf(101)}`).state, "done");
+});
+
+test("monitor: recovery is over before the first poll", { skip }, async (t) => {
+  const item = queued({ state: "processing", claimedAt: NOW - 30_000, attempts: 1 });
+  const rows = [row(0), row(1, { creator: BOT, content: "answer", posted_ts: NOW / 1000 - 10 })];
+  const api = fakeComms({
+    conversations: { [DM.id]: dmWith(OWNER, rows) }, now: () => NOW,
+    over: { "conversation_messages/get": async () => {
+      await new Promise((r) => setTimeout(r, 50)); // long enough for a poll that didn't wait
+      polledFirst ??= api.calls.some((c) => c.path === "conversations/get_unread");
+      return rows;
+    } },
+  });
+  let polledFirst;
+  const s = await start(t, {
+    api, at: { [PEER]: 1 }, files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } },
+  });
+  assert.equal(polledFirst, false);
+  assert.equal(s.state(item.id).state, "done");
+});
+
+test("monitor: openclaw's own gate is asked too: what it drops is skipped, and whose commands count is its answer", { skip }, async (t) => {
+  t.after(() => Object.assign(gate, { admission: "dispatch", authorized: true }));
+  const dm = () => ({ conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 } });
+  const id = `conv-msg:${idOf(101)}`;
+  for (const authorized of [true, false]) {
+    gate.authorized = authorized;
+    const s = await start(t, dm());
+    await until("done", () => s.state(id)?.state === "done");
+    assert.deepEqual(s.turns.map((c) => c.CommandAuthorized), [authorized]);
+  }
+  gate.admission = "drop";
+  const s = await start(t, dm());
+  await until("skipped", () => s.state(id)?.state === "skipped");
+  assert.deepEqual([s.state(id).reason, s.turns, s.api.posts()], ["admission:drop", [], []]);
+});
+
+test("monitor: a queued message whose conversation can't be looked up waits and is asked about again", { skip }, async (t) => {
+  const one = queued();
+  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0)]) }, at: { [PEER]: 0 }, fail: { "conversations/getone": true }, files: { "queue.json": { items: { [one.id]: one }, tombstones: [] } } });
+  await until("tried", () => s.state(one.id).lastError);
+  assert.deepEqual([s.state(one.id).state, s.turns], ["queued", []]);
+});
+
+test("monitor: what was queued before a mute, or before its sender was known for a bot, is skipped", { skip }, async (t) => {
+  const one = queued();
+  const bots = queued({ id: `conv-msg:${idOf(200)}`, messageId: idOf(200), senderId: LISTED_BOT, conversationId: peerOf(2), peerId: `conv:${peerOf(2)}` });
+  const s = await start(t, {
+    conversations: {}, config: { allowFrom: [String(OWNER), String(LISTED_BOT)], botUserIds: [String(LISTED_BOT)] },
+    files: { "comms-muted.json": MUTED, "queue.json": { items: { [one.id]: one, [bots.id]: bots }, tombstones: [] } },
+  });
+  await until("both skipped", () => [one, bots].every(({ id }) => s.state(id).state === "skipped"));
+  assert.deepEqual([s.state(one.id).reason, s.state(bots.id).reason, s.turns], ["muted", "bot-sender", []]);
+});
+
+test("monitor: a DM past the loop limit is muted, with one Critical and one wake, in the files of this start", { skip }, async (t) => {
+  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1), row(2), row(3)]) }, at: { [PEER]: 0 }, config: { loopBreaker: { maxTurns: 1 } } });
+  await until("settled", () => s.state(`conv-msg:${idOf(103)}`)?.state === "skipped");
+  await until("told", () => s.api.posts().length > 1);
+  assert.deepEqual([1, 2, 3].map((n) => s.state(`conv-msg:${idOf(100 + n)}`).reason ?? "answered"), ["answered", "muted", "muted"]);
+  assert.deepEqual(s.api.posts().map((p) => /\nCritical: /.test(p.content)), [false, true]);
+  assert.ok(Date.parse(s.json("comms-muted.json").conversations[PEER].until) > NOW);
+  const wakes = readdirSync(join(s.dir, "urgent")).filter((f) => f.startsWith("wakes-"));
+  assert.deepEqual(wakes, [`wakes-${new Date(NOW).toISOString().slice(0, 10)}.jsonl`], "dated by the injected clock");
+});
+
+test("monitor: old messages: a DM seen for the first time is not answered from its past, and one a day late gets no ⏳", { skip }, async (t) => {
+  const first = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0, { posted_ts: NOW / 1000 - 3 * 3600 })]) } });
+  await until("skipped", () => first.state(`conv-msg:${idOf(100)}`)?.state === "skipped");
+  assert.equal(first.state(`conv-msg:${idOf(100)}`).reason, "backlog");
+  const late = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1, { posted_ts: NOW / 1000 - 25 * 3600 })]) }, at: { [PEER]: 0 } });
+  await until("skipped", () => late.state(`conv-msg:${idOf(101)}`)?.state === "skipped");
+  assert.equal(late.state(`conv-msg:${idOf(101)}`).reason, "stale");
+  for (const s of [first, late]) assert.deepEqual([s.turns, s.api.reactions().filter(([verb]) => verb === "add")], [[], []]);
+});
+
+test("monitor: what was settled over a month ago leaves the queue file, but is still known", { skip }, async (t) => {
+  const old = queued({ state: "done", finishedAt: NOW - 31 * 24 * 3600_000 });
+  const s = await start(t, { conversations: {}, files: { "queue.json": { items: { [old.id]: old }, tombstones: [] } } });
+  await until("pruned", () => !s.state(old.id));
+  assert.deepEqual(s.json("queue.json").tombstones, [old.id]);
+});
+
+test("monitor: a stop cancels the poll under way, starts no turn after it, and polls no more", { skip }, async (t) => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 }, over: { "conversations/mark_read": () => held.then(() => ({ status: "ok" })) } });
+  const marks = () => s.api.calls.filter((c) => c.path === "conversations/mark_read");
+  await until("marking read", () => marks().length === 1);
+  assert.equal(marks()[0].signal.aborted, false);
+  s.stop();
+  assert.equal(marks()[0].signal.aborted, true);
+  const calls = s.api.calls.length;
+  release();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual([s.turns, s.state(`conv-msg:${idOf(101)}`).state, s.api.calls.length], [[], "queued", calls]);
+});
+
+test("monitor: an account stopped while the channel was still starting is never polled", { skip }, async (t) => {
+  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 }, abortSignal: AbortSignal.abort() });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(s.api.calls, []);
 });
 
 test("monitor: what the config leaves unanswered is logged once, not every poll", { skip }, async (t) => {
@@ -198,4 +340,12 @@ test("monitor: it posts nothing itself: every post is one of posters.js's, hande
   assert.match(source, /createLoopBreaker\(\{[^;]*\bnotify: critical,/);
   assert.match(source, /createDmReports\(\{ alert,/);
   assert.match(source, /handleCommsInbound\(\{[^;]*\breply,/);
+  // One clock and one folder for everything it builds: a default inside a module would be the machine's own.
+  for (const make of ["createDms", "createBotSenders", "createMuteList", "createOwnPosts", "createPosters", "createDmReports", "createLoopBreaker", "createProducer", "createConsumer"]) {
+    assert.match(source, new RegExp(`${make}\\(\\{[^;]*\\bnow\\b`), make);
+  }
+  for (const make of ["createBotSenders", "createLoopBreaker"]) assert.match(source, new RegExp(`${make}\\(\\{[^;]*\\benv\\b`), make);
+  // A cycle's deadline is two minutes, too long to wait for here (cycle.test.js tests it).
+  assert.match(source, /const \{ signal, deadline \} = composeCycleSignal\(lifecycle\.signal, \{ deadlineMs: CYCLE_DEADLINE_MS \}\);[^]*?runCycle\(\{ signal \}\)/);
+  assert.match(source, /async function runCycle\(\{ signal \}\) \{[^}]*makeProducer\(signal\)/);
 });

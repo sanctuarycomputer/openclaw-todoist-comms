@@ -134,6 +134,21 @@ test("own posts: each write replaces the file whole, and one that fails leaves n
   assert.deepEqual(readdirSync(dir), ["own-posts.json"]);
 });
 
+test("own posts: whoever opens the file without a log or a clock leaves the ones it has", async (t) => {
+  const path = join(tempDir(), "own-posts.json");
+  const logs = [];
+  const own = open(path, { logs });
+  await own.add("old");
+  assert.equal(createOwnPosts({ path }), own);
+  await own.add("new");
+  assert.equal(own.has("old"), true, "by the machine's clock it would be over 7 days old, and gone");
+  rmSync(dirname(path), { recursive: true });
+  writeFileSync(dirname(path), "a file where the folder was");
+  t.after(() => rmSync(dirname(path), { force: true }));
+  await own.add("unsaved");
+  assert.equal(logs.length, 1);
+});
+
 test("own posts: one store per file in a process, logging to whoever opened it last", async () => {
   const path = join(tempDir(), "own-posts.json");
   const [first, second] = [[], []];
@@ -165,17 +180,19 @@ test("own posts: the plugin's list sits in the state folder, beside the queue an
 
 test("replyLanded: only a bot message after the claim, not recorded, not an alert, and only with a readable list", () => {
   const BOT = 1000001;
-  const post = { id: "a", creator: BOT, posted_ts: T0 / 1000, content: "answer", system_message: null, deleted: false };
+  const post = { id: "a", creator: BOT, posted_ts: T0 / 1000 + 1, content: "answer", system_message: null, deleted: false };
   const landed = (posts, { readable = true, claimedAt = T0, recorded = [] } = {}) =>
     replyLanded(posts, { claimedAt, botUserId: String(BOT), ownPosts: { readable, has: (id) => recorded.includes(id) } });
   assert.equal(landed([post]), true);
   assert.equal(landed([{ ...post, creator: 1000003 }, post]), true, "any of them");
-  assert.equal(landed([post], { claimedAt: T0 + 999 }), true, "the API's times are whole seconds");
+  assert.equal(landed([post], { claimedAt: T0 + 999 }), true, "the next second is after the claim, whatever its milliseconds");
   assert.equal(landed([post], { claimedAt: null }), true);
   const not = {
     "no posts": [[]],
     "the owner's": [[{ ...post, creator: 1000003 }]],
     "before the claim": [[{ ...post, posted_ts: T0 / 1000 - 1 }]],
+    "the claim's own second, which may be before it": [[{ ...post, posted_ts: T0 / 1000 }], { claimedAt: T0 + 400 }],
+    "the claim's own second, on the dot": [[{ ...post, posted_ts: T0 / 1000 }]],
     "no time": [[{ ...post, posted_ts: undefined }]],
     "recorded as not a reply": [[post], { recorded: ["a"] }],
     "an alert nobody recorded": [[{ ...post, content: `${ALERT_HEADER}\nNeeds Hugh: x` }]],

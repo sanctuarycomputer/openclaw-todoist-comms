@@ -34,7 +34,7 @@ export async function sendToComms({ cfg, to, text }, { fetchImpl = fetch, ownPos
     log(`suppressed cron meta-recap to conv:${peer} (${prior ? `deliverable already tool-posted as ${prior.messageId}` : "no recent bot post found — claim unverified, run reported not-delivered"}): ${String(text).slice(0, 160)}`);
     return { messageId: prior?.messageId, suppressed: true };
   }
-  return postToComms({ client, dms, owners, ownPosts: createOwnPosts({ path: ownPostsPath, log }), peer, text, reply: false });
+  return postToComms({ client, dms, owners, ownPosts: createOwnPosts({ path: ownPostsPath }), peer, text, reply: false });
 }
 
 /** Outbound adapter shape for createChatChannelPlugin (message tool path). */

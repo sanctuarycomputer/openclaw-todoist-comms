@@ -49,24 +49,24 @@ async function save(path, posts) {
 }
 
 /**
- * The store for this file, shared by everyone in the process who opens it; the last to open it lends its log and clock.
+ * The store for this file, shared by everyone in the process who opens it. The last to bring a log or a clock lends it.
  * - `add(id)` resolves once the id is on disk, or once the failure is logged: it never rejects, and the id is kept in
  *   memory either way.
  * - `has(id)`: whether the bot posted it as something other than a reply.
  * - `readable`: false, until the process ends, when the file was there at first open and couldn't be read. What it held
  *   is then unknown, so no bot post can be called a reply.
  */
-export function createOwnPosts({ path: anyPath, now = Date.now, log }) {
+export function createOwnPosts({ path: anyPath, now, log }) {
   const path = resolve(anyPath);
   const shared = STORES.get(path);
   if (shared) {
-    Object.assign(shared.deps, { now, log });
+    Object.assign(shared.deps, now && { now }, log && { log });
     return shared.store;
   }
-  const deps = { now, log };
+  const deps = { now: now ?? Date.now, log: log ?? ((m) => console.warn(`[todoist-comms] ${m}`)) };
   const say = (line) => {
     try {
-      deps.log?.(line);
+      deps.log(line);
     } catch {
       // a broken log must not hold a post back
     }
@@ -97,12 +97,13 @@ export function createOwnPosts({ path: anyPath, now = Date.now, log }) {
 }
 
 /**
- * Is a reply of the bot's among these messages, sent since the turn was claimed? Comms times are whole seconds.
+ * Is a reply of the bot's among these messages, sent since the turn was claimed? Comms times are whole seconds, so a post
+ * in the claim's own second may be the answer to the message before, and is not counted.
  * A post in the list is not one, nor is an alert, known by its header even when its id couldn't be saved. When the list
  * couldn't be read nothing is: a possible second answer beats a lost one.
  */
 export function replyLanded(posts, { claimedAt, botUserId, ownPosts }) {
-  const since = Math.floor((claimedAt ?? 0) / 1000);
+  const since = (claimedAt ?? 0) / 1000;
   return ownPosts.readable && posts.some((p) =>
-    isSelfAuthored(p.creator, botUserId) && p.posted_ts >= since && isMessage(p) && !ownPosts.has(p.id) && !String(p.content ?? "").startsWith(ALERT_HEADER));
+    isSelfAuthored(p.creator, botUserId) && p.posted_ts > since && isMessage(p) && !ownPosts.has(p.id) && !String(p.content ?? "").startsWith(ALERT_HEADER));
 }
