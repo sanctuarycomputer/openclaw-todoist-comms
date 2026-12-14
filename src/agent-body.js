@@ -11,7 +11,7 @@
 // 2026-09-14 16:09Z, Hugh asked "If I merge that PR will it deploy?" three hours after a
 // cron job had DM'd him the PR, and the DM session answered that no PR had come up —
 // the transcript in front of it had the PR as its last line, but only inside `Body`.
-import { cleanTwistMarkup } from "./routing.js";
+import { cleanCommsMarkup } from "./routing.js";
 
 /**
  * Render the surrounding Comms context (thread title, channel, prior messages) so the
@@ -29,7 +29,7 @@ export function buildContextBlock(message) {
   const transcript = message.transcript ?? [];
   if (transcript.length) {
     lines.push("", "Conversation so far:");
-    for (const t of transcript) lines.push(`${t.name}: ${cleanTwistMarkup(t.content)}`);
+    for (const t of transcript) lines.push(`${t.name}: ${cleanCommsMarkup(t.content)}`);
   }
   return lines.length ? lines.join("\n") : "";
 }

@@ -1,12 +1,12 @@
 // Bot-sender guard: never answer another bot. Two bots that each reply to everything the
-// other posts never stop: on Twist, "Ada Bot" auto-replied to every DM message, and from
+// other posts never stop: under openclaw-twist, "Ada Bot" auto-replied to every DM message, and from
 // 2026-10-02 it and Stacksbot traded ~748k messages in one DM before anyone noticed.
 // Self-post exclusion (isSelfAuthored) cannot catch this; only who the sender is can: a user
 // Comms flags `is_agent`, or one listed in `channels.todoist-comms.botUserIds`.
 //
 // For Stacksbot's Urgent tier (urgent-wakes.js) it also writes the looked-up bot ids to
 // bots-comms.json (urgent 1.2), which the watcher's signal 3 reads when Stacksbot does answer one of them.
-// A drop itself raises no Urgent wake (twist-plugin-402): a dropped message got no reply and
+// A drop itself raises no Urgent wake (openclaw-twist ticket 402): a dropped message got no reply and
 // no model turn, so it is the filter working, not a loop. A bot that posts into a muted DM
 // (Ada's team-membership notices) would otherwise DM Hugh once per notice. What does show a
 // loop wakes elsewhere: the loop breaker on Stacksbot's own turns, signal 3 on its replies to a

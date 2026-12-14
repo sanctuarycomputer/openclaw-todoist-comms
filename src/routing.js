@@ -1,10 +1,10 @@
-// Pure routing logic for the Twist channel. No SDK or network coupling so it can
+// Pure routing logic for the Comms channel. No SDK or network coupling so it can
 // be unit-tested in isolation. These functions decide WHETHER and HOW Stacksbot
-// should respond to a given Twist unread item, and how to advance read cursors.
+// should respond to a given Comms unread item, and how to advance read cursors.
 
-/** Twist mention markup for a user id, e.g. `[Name](twist-mention://634870)`. */
+/** Comms mention markup for a user id, e.g. `[Name](comms-mention://634870)`. */
 export function mentionMarker(botUserId) {
-  return `twist-mention://${botUserId}`;
+  return `comms-mention://${botUserId}`;
 }
 
 /**
@@ -32,15 +32,15 @@ export function resolveOutboundTarget(to, defaultTo) {
   throw new Error("todoist-comms: no delivery target and no channels.todoist-comms.defaultTo configured");
 }
 
-/** Rewrite Twist mention markup `[Name](twist-mention://id)` to readable `@Name`. */
-export function cleanTwistMarkup(text) {
+/** Rewrite Comms mention markup `[Name](comms-mention://id)` to readable `@Name`. */
+export function cleanCommsMarkup(text) {
   if (!text) return "";
-  return text.replace(/\[([^\]]+)\]\(twist-(?:group-)?mention:\/\/\d+\)/g, "@$1");
+  return text.replace(/\[([^\]]+)\]\(comms-(?:group-)?mention:\/\/\d+\)/g, "@$1");
 }
 
 /**
  * Classify a conversation (DM) by participant count.
- * Twist conversations carry a `user_ids` array; 2 participants (bot + one human)
+ * Comms conversations carry a `user_ids` array; 2 participants (bot + one human)
  * is a 1:1 DM, more is a group DM.
  * @returns {"dm"|"groupdm"}
  */
@@ -49,7 +49,7 @@ export function classifyConversation(participantCount) {
 }
 
 /**
- * Backstop mention check against raw content, independent of Twist's
+ * Backstop mention check against raw content, independent of Comms'
  * `direct_mention` flag. Used to corroborate the flag and to catch mentions in
  * fetched message bodies.
  */
@@ -347,7 +347,7 @@ const META_RECAP_MAX_CHARS = 1500;
 // the cron delivery re-posted "✅ Batch Grade Creative Network done — posted the run
 // summary to G3D: Hiring thread 7080480" four seconds after the job's own summary.
 const META_RECAP_OPENER = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:(?:Delivered|Run complete|Understood|Got it|Digest delivered|Report delivered|Summary delivered|Already (?:posted|delivered)|The (?:report|digest|summary|message)(?:'s| is| was| has been)? already)\b|[^\n—–-]{0,80}?\b(?:done|complete|completed|finished)\b\s*[—–:-]\s*(?:posted|delivered|already|report (?:already )?(?:posted|delivered)|summary (?:already )?(?:posted|delivered)))/iu;
-const META_RECAP_EVIDENCE = /\b(already (been )?(posted|delivered)|delivered to (the )?(correct|designated|deliver[- ]to)|posted to (the )?(correct|designated|deliver[- ]to)|Deliver[- ]To (target|thread|field|destination)|delivered — |delivered to twist|twist:thread:\d+|thread:? ?\d{6,})/i;
+const META_RECAP_EVIDENCE = /\b(already (been )?(posted|delivered)|delivered to (the )?(correct|designated|deliver[- ]to)|posted to (the )?(correct|designated|deliver[- ]to)|Deliver[- ]To (target|thread|field|destination)|delivered — |delivered to (todoist )?comms\b|(?:conv|dm):[0-9a-f]{32}\b|thread:? ?\d{6,})/i;
 
 /**
  * True for a header-less cron final message whose first paragraph says the real
@@ -362,7 +362,7 @@ export function isCronMetaRecap(text) {
   if (!META_RECAP_EVIDENCE.test(first)) return false;
   if (META_RECAP_OPENER.test(first)) return true;
   // Live 2026-09-05 14:03Z: "✅ <job> done — grading run complete for this cycle. Delivered
-  // to Twist thread 7080480 …" — the completion clause and the delivery evidence sat in
+  // to <the service> thread 7080480 …" — the completion clause and the delivery evidence sat in
   // different sentences. A first SENTENCE that declares completion, with delivery evidence
   // anywhere in the (short) first paragraph, is the same recap.
   const firstSentence = first.split(/(?<=[.!])\s+/)[0];

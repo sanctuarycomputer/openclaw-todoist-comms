@@ -1,6 +1,6 @@
 // ops-alert.js — the ops alert: post an alert text to the ops target, holding back an incident alert the bot
 // already posted there in the last 6h. Moved out of monitor.js (which imports the SDK and can't load under
-// node --test) so the dedupe is testable; monitor.js wires it to the Twist client.
+// node --test) so the dedupe is testable; posters.js wires it to the Comms client.
 import { ALERT_HEADER, isRepeatIncident } from "./consumer.js";
 
 /**

@@ -1,4 +1,4 @@
-// Persistent job-queue store for Twist ingestion. Single-process, single JSON
+// Persistent job-queue store for Comms ingestion. Single-process, single JSON
 // file. Correctness contract: an item id, once seen (live or tombstoned), is
 // never re-enqueued; every transition persists before callers proceed.
 import { readFile, rename, mkdir, open } from "node:fs/promises";

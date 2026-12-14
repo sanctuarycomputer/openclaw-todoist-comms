@@ -3,7 +3,7 @@
 // the openclaw runtime store and cannot be loaded in this plugin's test environment).
 //
 // Both pieces exist for the same reason: a webhook hint is an ATTACKER-INFLUENCED trigger.
-// Even fully authenticated (a leaked URL token, a compromised relay, or just Twist itself
+// Even fully authenticated (a leaked URL token, a compromised relay, or just Comms itself
 // having a bad day), a flood of deliveries must not be able to starve the poll loop. The
 // funnel bounds how much work a flood can queue, and the deadline bounds how long any one
 // cycle can hold the exclusive chain.
@@ -22,7 +22,7 @@ export const CYCLE_DEADLINE_MS = 120_000;
  * Ceiling on hint sweeps running concurrently OUTSIDE the exclusive chain.
  *
  * Bypassing the chain is what makes a hint fast, but it also removes the chain's implicit
- * "one Twist read at a time" bound, so a flood naming N distinct containers would otherwise
+ * "one Comms read at a time" bound, so a flood naming N distinct containers would otherwise
  * spawn N concurrent authenticated sweeps. The poll path sweeps containers strictly
  * serially, so 4 in flight is already 4x the historical API pressure; past that, hints fall
  * back to the chain-bound path (still targeted, still coalesced and capped by the funnel),
@@ -106,13 +106,13 @@ export function createHintFunnel({ maxPending = MAX_PENDING_HINTS, maxPerCycle =
 /**
  * Compose the account's abort signal with a per-cycle deadline.
  *
- * Twist's REST client sets no socket timeout, so a hung connection would otherwise pin the
+ * The client gives up on a request after 20 s and then retries it, so a Comms that keeps hanging would pin the
  * exclusive cycle chain forever and stop the bot answering anyone. The composed signal is
  * handed to the producer, so a stalling sweep is actively cancelled rather than merely
  * abandoned.
  *
  * `deadline` is returned separately so the caller can tell "we were shut down" (no loud
- * log — that is normal) from "Twist stalled past the deadline" (loud log).
+ * log — that is normal) from "Comms stalled past the deadline" (loud log).
  *
  * `any` / `timeout` are injected for testing and so a host missing `AbortSignal.any`
  * (Node < 20.3) degrades to the account signal alone rather than throwing at startup.
@@ -157,9 +157,9 @@ export function composeCycleSignal(
  *      sweep can never drag a cursor backwards. `persist` snapshots synchronously at call
  *      time and chains on `writeChain` in call order, so the last write always carries the
  *      newest state.
- *   3. MARK-READ IS A SET, NOT AN INCREMENT. Concurrent `markThreadRead` calls are
- *      last-write-wins on Twist's own read marker; the worst case is a thread lingering one
- *      extra poll in the unread list. Our cursor, not Twist's marker, is the refetch bound.
+ *   3. MARK-READ IS A SET, NOT AN INCREMENT. Concurrent mark-read calls are
+ *      last-write-wins on Comms' own read marker; the worst case is a DM lingering one
+ *      extra poll in the unread list. Our cursor, not Comms' marker, is the refetch bound.
  *
  * (1) requires both paths to share ONE QUEUE STORE instance, since its atomicity is
  * atomicity over a shared `data.items` object. That holds: the queue store is memoized per

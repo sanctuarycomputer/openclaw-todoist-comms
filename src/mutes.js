@@ -1,6 +1,6 @@
 // Mute list: Comms conversations and threads the bot must stop answering, shared with
 // whatever else can see a runaway. Two writers today: Stacksbot's Spend Guard (a daily cost
-// check, stacksbot scripts/lib/twist-mute.mjs, which owns the contract) and this plugin's
+// check, through Stacksbot's mute library, which owns the contract) and this plugin's
 // own loop breaker (loop-breaker.js). The bot-sender guard stops flagged bots; this is how
 // everything else gets stopped — a counterpart posting as a normal user, or a conversation
 // that is simply costing too much.

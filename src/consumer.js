@@ -10,7 +10,7 @@ export const HIGH_WATER = 50;
 export const HUNG_TURN_ALERT_MS = 30 * 60_000;
 // Ops alerts about the inbox itself open with the report header (the Observe sensor skips its own output by it)
 // and say in plain words what is affected and who is waiting (Stacksbot reader contract, 2026-09-29: the
-// full-disk night posted 11 "twist queue: … persist failed for conv-msg:… — stranded until restart" lines
+// full-disk night posted 11 "queue: … persist failed for conv-msg:… — stranded until restart" lines
 // about old backlog nobody was waiting on).
 export const ALERT_HEADER = "# Twist Inbox via [Stacksbot](https://app.notion.com/p/329131fea2c780718aa8f222b25c76e8)";
 const ago = (ms) => {
@@ -288,10 +288,10 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
         }
         return;
       }
-      // THE TURN SUCCEEDED — the reply is already on Twist. Everything from here is
+      // THE TURN SUCCEEDED — the reply is already in Comms. Everything from here is
       // record-keeping, and it is deliberately NOT covered by the retry path above: if
       // marking the item done fails (disk full, etc.), requeueing it would re-run the turn
-      // and post a SECOND reply. Leave it "processing" instead; boot recovery probes Twist,
+      // and post a SECOND reply. Leave it "processing" instead; boot recovery probes Comms,
       // finds our reply, and settles it as done without re-dispatching.
       try {
         await safeReact(item, "remove", "⏳");
@@ -299,7 +299,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
         await queue.transition(item.id, { state: "done" }, now());
       } catch (err) {
         log(`turn for ${item.id} (${item.peerId}) succeeded but recording it failed — leaving in "processing" for boot recovery (NOT retrying: the reply already went out): ${String(err)}`);
-        await safeAlert(`twist queue: item ${item.id} (${item.peerId}) answered but could not be recorded done: ${String(err).slice(0, 300)}`);
+        await safeAlert(`Comms queue: item ${item.id} (${item.peerId}) answered but could not be recorded done: ${String(err).slice(0, 300)}`);
       }
     } finally {
       inFlight.delete(item.peerId);

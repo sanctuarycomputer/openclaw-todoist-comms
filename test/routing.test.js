@@ -5,7 +5,7 @@ import {
   isCronMetaRecap,
   parseTarget,
   resolveOutboundTarget,
-  cleanTwistMarkup,
+  cleanCommsMarkup,
   buildTranscript,
   stripPreHeaderNarration,
   isBareCronFailureAlert,
@@ -147,7 +147,7 @@ test("fastAckDecision acknowledges only what the bot will actually answer", () =
   const NOW = 1_785_900_000_000;
   const SEC = NOW / 1000;
   const decide = (over) => fastAckDecision(
-    { kind: "thread", content: `[Bot](twist-mention://${BOT}) hi`, postedTs: SEC - 60, firstSightBacklog: false, ...over },
+    { kind: "thread", content: `[Bot](comms-mention://${BOT}) hi`, postedTs: SEC - 60, firstSightBacklog: false, ...over },
     { botUserId: BOT, nowMs: NOW, replayHorizonMs: HORIZON },
   );
   assert.equal(decide({}), "ack");                                     // fresh thread mention
@@ -274,18 +274,18 @@ test("buildTranscript keeps the NEWEST items in chronological order given a desc
   );
 });
 
-test("cleanTwistMarkup rewrites mention markup to @Name", () => {
+test("cleanCommsMarkup rewrites mention markup to @Name", () => {
   assert.equal(
-    cleanTwistMarkup("hey [Stacksbot](twist-mention://634870) vet [Acme](twist-group-mention://9)"),
+    cleanCommsMarkup("hey [Stacksbot](comms-mention://634870) vet [Acme](comms-group-mention://9)"),
     "hey @Stacksbot vet @Acme",
   );
-  assert.equal(cleanTwistMarkup("plain text"), "plain text");
-  assert.equal(cleanTwistMarkup(""), "");
+  assert.equal(cleanCommsMarkup("plain text"), "plain text");
+  assert.equal(cleanCommsMarkup(""), "");
 });
 
-test("content mention backstop matches twist-mention markup", () => {
-  assert.equal(contentMentionsBot("hey [Stacksbot](twist-mention://634870) help", BOT), true);
-  assert.equal(contentMentionsBot("hey [Hugh](twist-mention://427360)", BOT), false);
+test("content mention backstop matches comms-mention markup", () => {
+  assert.equal(contentMentionsBot("hey [Stacksbot](comms-mention://634870) help", BOT), true);
+  assert.equal(contentMentionsBot("hey [Hugh](comms-mention://427360)", BOT), false);
   assert.equal(contentMentionsBot("", BOT), false);
 });
 
@@ -325,7 +325,7 @@ test("firstSightCursor: pre-boot backlog is baselined, post-boot mention stays f
   const items = [
     { obj_index: 5, creator: 427360, posted_ts: 900, content: "old chatter" },
     { obj_index: 6, creator: 427360, posted_ts: 950, content: "more old chatter" },
-    { obj_index: 7, creator: 427360, posted_ts: 1100, content: "[Stacksbot](twist-mention://634870) u there?" },
+    { obj_index: 7, creator: 427360, posted_ts: 1100, content: "[Stacksbot](comms-mention://634870) u there?" },
   ];
   // boot/cutoff at 1000 → baseline to the last pre-boot item (6); the live mention (7) stays fresh
   const cursor = firstSightCursor(items, 0, 1000);
@@ -363,7 +363,7 @@ test("firstSightCursor: brand-new conversation — fresh first message at obj_in
   // which equals the conversation's read-marker. Folding that marker into the baseline
   // swallowed the very mention that created the conversation.
   const items = [
-    { obj_index: 0, creator: 427360, posted_ts: 1100, content: "[Stacksbot](twist-mention://634870) financial state?" },
+    { obj_index: 0, creator: 427360, posted_ts: 1100, content: "[Stacksbot](comms-mention://634870) financial state?" },
   ];
   const cursor = firstSightCursor(items, 0, 1000);
   assert.equal(cursor, -1);
@@ -373,7 +373,7 @@ test("firstSightCursor: brand-new conversation — fresh first message at obj_in
 test("firstSightCursor: read-marker above backlog does not swallow fresh items when items are present", () => {
   const items = [
     { obj_index: 5, creator: 427360, posted_ts: 900 }, // backlog
-    { obj_index: 6, creator: 427360, posted_ts: 1100, content: "[Stacksbot](twist-mention://634870) hi" }, // fresh
+    { obj_index: 6, creator: 427360, posted_ts: 1100, content: "[Stacksbot](comms-mention://634870) hi" }, // fresh
   ];
   // read-marker points at the latest item (6); baseline must still stop at the backlog (5)
   const cursor = firstSightCursor(items, 6, 1000);
@@ -430,6 +430,9 @@ test("isCronMetaRecap: header-less 'already delivered' recaps are recognised, re
     // first sentence carried no completion word — only the delivery claim itself.
     "Observations Digest delivered to thread 7882650.",
     "Weekly report posted to twist:thread:7882650 as required.",
+    "Digest delivered to Comms.\n\nSummary: 3 fresh findings filed.",
+    "Digest delivered to Todoist Comms — all done.",
+    `Run complete. Weekly report sent to conv:${PEER}.`,
   ];
   for (const r of recaps) assert.equal(isCronMetaRecap(r), true, r.slice(0, 40));
 

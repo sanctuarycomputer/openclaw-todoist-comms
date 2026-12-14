@@ -191,6 +191,7 @@ test("483 F2: a loop-breaker trip writes no STACKSBOT_FAILURE line", async () =>
 test("483 N7: the guard and alert modules name no Twist file, config key, subject or writer", () => {
   // The alert header and the inbox alert bodies keep their Twist words until milestone 2: home's failure-log selectors
   // (test/fixtures/failure-log/twist-selectors.json) pin them, and milestone 2 moves them with the Comms sources.
+  // identity.test.js holds every file in src/ to those pinned strings.
   const files = ["consumer.js", "ops-alert.js", "loop-breaker.js", "mutes.js", "bot-senders.js", "urgent-wakes.js", "monitor.js"];
   const banned = /twist-muted|channels\.twist\b|["'`]bots\.json|`twist:|["'`]twist:|twist-loop-breaker|TWIST_[A-Z_]+/;
   const offending = [];

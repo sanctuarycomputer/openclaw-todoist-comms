@@ -17,7 +17,7 @@ import { createCriticalNotifier, createLoopBreaker } from "../src/loop-breaker.j
 const BOT = 634870;
 const T0 = Date.parse("2031-03-04T05:06:07.000Z");
 const SEC = T0 / 1000;
-const MENTION = `[Bot](twist-mention://${BOT}) hello`;
+const MENTION = `[Bot](comms-mention://${BOT}) hello`;
 const iso = (ms) => new Date(ms).toISOString();
 const FID_RE = /^f-[0-9a-z]{8,9}-[0-9a-z]{4}$/;
 

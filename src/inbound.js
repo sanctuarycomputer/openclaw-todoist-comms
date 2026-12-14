@@ -9,7 +9,7 @@ import {
 import { resolveInboundRouteEnvelopeBuilderWithRuntime } from "openclaw/plugin-sdk/inbound-envelope";
 import { getCommsRuntime } from "./runtime.js";
 import { resolveRequireMention } from "./config.js";
-import { contentMentionsBot, cleanTwistMarkup, stripIncompleteTurnFallback } from "./routing.js";
+import { contentMentionsBot, cleanCommsMarkup, stripIncompleteTurnFallback } from "./routing.js";
 import { buildInboundBodies } from "./agent-body.js";
 
 const CHANNEL_ID = "todoist-comms";
@@ -40,7 +40,7 @@ const commsIngressIdentity = defineStableChannelIngressIdentity({
  */
 export async function admissionVerdict({ message, account, cfg }) {
   const core = getCommsRuntime();
-  const rawBody = cleanTwistMarkup((message.text ?? "").trim());
+  const rawBody = cleanCommsMarkup((message.text ?? "").trim());
 
   const dmPolicy = account.config.dmPolicy ?? "open";
   const groupPolicy = account.config.groupPolicy ?? "open";
@@ -101,7 +101,7 @@ export async function admissionVerdict({ message, account, cfg }) {
  */
 export async function handleCommsInbound({ message, account, cfg, runtime, reply, statusSink, verdict, onDelivery }) {
   const core = getCommsRuntime();
-  const rawBody = cleanTwistMarkup((message.text ?? "").trim());
+  const rawBody = cleanCommsMarkup((message.text ?? "").trim());
   if (!rawBody) return;
   statusSink?.({ lastInboundAt: message.timestamp });
 

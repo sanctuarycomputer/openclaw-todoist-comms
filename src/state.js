@@ -1,9 +1,9 @@
-// Cursor persistence for the Twist channel. The cursor (highest obj_index swept per
+// Cursor persistence for the Comms channel. The cursor (highest obj_index swept per
 // thread / conversation) is a REFETCH BOUND only — dedup and the delivery guarantee
 // live in the queue store (queue.js), which records every item id ever enqueued. The
 // cursor advances only after a sweep's items are durably enqueued (see producer.js).
-// For threads the producer ALSO advances the bot's own Twist read marker after
-// sweeping (a scale bound so the unread-threads list can't grow unbounded).
+// The producer ALSO marks the conversation read in Comms after sweeping it (a scale
+// bound, so the unread list can't grow unbounded).
 import { readFile, rename, mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
 
