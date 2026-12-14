@@ -226,9 +226,9 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
    * an in-place apology to the sender, and an ops alert. Shared by the retries-exhausted
    * branch of settle() and the poison-orphan branch of recoverOrphans().
    */
-  async function deadLetter(item, errText, attempts) {
+  async function deadLetter(item, errText, attempts, signal) {
     const at = now();
-    await safeReact(item, "add", "❌");
+    await safeReact(item, "add", "❌", signal);
     await queue.transition(item.id, { state: "failed", lastError: errText }, now());
     await replyInPlace(item, "I hit an error answering this and have exhausted retries — it's been flagged for review.").catch(() => {});
     const alerted = await alert(deadLetterAlertText(item, attempts, errText)).then((r) => r !== false, () => true);
@@ -383,7 +383,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
         // crash loop that also blocks its peer. Dead-letter it like any other exhausted item.
         if ((item.attempts ?? 0) >= MAX_ATTEMPTS) {
           log(`boot recovery: ${item.id} -> dead-lettered (poison: ${item.attempts} attempts, process died mid-turn)`);
-          await deadLetter(item, `orphaned mid-turn after ${item.attempts} attempts (process died during the turn)`, item.attempts);
+          await deadLetter(item, `orphaned mid-turn after ${item.attempts} attempts (process died during the turn)`, item.attempts, null);
           continue;
         }
         await queue.transition(item.id, { state: "queued", nextAttemptAt: 0 }, now());

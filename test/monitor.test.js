@@ -347,6 +347,22 @@ test("monitor: an account stopped during recovery is not polled, and recovery st
   assert.deepEqual(stopped.api.calls.filter((c) => c.path.startsWith("reactions/")).map((c) => c.signal?.aborted ?? false), [false, false]);
 });
 
+test("monitor: an account stopped during recovery still marks a poison orphan ❌", { skip }, async (t) => {
+  const item = queued({ state: "processing", claimedAt: NOW - 30_000, attempts: 6 });
+  const account = new AbortController();
+  const s = await start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0)]) }, at: { [PEER]: 0 }, abortSignal: account.signal, files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } },
+    over: { "conversations/getone": async ({ query }) => {
+      account.abort();
+      await new Promise(setImmediate);
+      return { id: query.id, last_obj_index: 0, ...dmWith(OWNER, []).getone };
+    } },
+  });
+  assert.equal(s.state(item.id).state, "failed");
+  assert.deepEqual(s.api.reactions(), [["remove", "⏳", item.messageId], ["add", "❌", item.messageId]]);
+  assert.deepEqual(s.api.calls.filter((c) => c.path.startsWith("reactions/")).map((c) => c.signal?.aborted ?? false), [false, false]);
+});
+
 test("monitor: the account's stop ends the polling, as stop() does", { skip }, async (t) => {
   const account = new AbortController();
   const s = await start(t, { conversations: {}, abortSignal: account.signal });

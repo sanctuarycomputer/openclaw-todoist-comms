@@ -78,7 +78,7 @@ test("end to end: one DM is read, queued, acked, marked read, answered and ticke
   const items = () => Object.values(json("queue.json").items ?? {});
   const finished = () => api.reactions().some(([verb, emoji]) => verb === "add" && emoji === "✅") && items().some((i) => i.state === "done");
   for (const from = Date.now(); !finished(); await new Promise((r) => setTimeout(r, 20))) {
-    if (Date.now() - from > 20_000) assert.fail(`not answered in 20 s: ${JSON.stringify({ calls: api.calls.map((c) => c.path), items: items(), logs })}`);
+    if (Date.now() - from > 10_000) assert.fail(`not answered in 10 s: ${JSON.stringify({ calls: api.calls.map((c) => c.path), items: items(), logs })}`);
   }
   stop();
 
@@ -118,7 +118,7 @@ test("end to end: one DM is read, queued, acked, marked read, answered and ticke
   assert.equal(ctx.SenderId, String(OWNER));
 
   // The files.
-  assert.deepEqual(items().map((i) => [i.state, i.messageId, i.conversationId]), [["done", asking.id, PEER]]);
+  assert.deepEqual(items().map((i) => [i.state, i.messageId, i.conversationId, i.peerId]), [["done", asking.id, PEER, `conv:${PEER}`]]);
   assert.deepEqual(json("cursors.json").conversations, { [PEER]: 2 });
   assert.equal(existsSync(join(dir, "own-posts.json")), false, "an answer is not listed as another kind of post");
 });

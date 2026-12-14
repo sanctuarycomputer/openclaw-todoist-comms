@@ -77,13 +77,21 @@ test("483 I5: the runtime entry, the channel object and the config section carry
 });
 
 test("483 I8: config.js reads exactly the five Comms env vars", () => {
-  // config.js imports the openclaw SDK, so its env reads are checked as text: every `process.env.X` and
-  // `envName: "X"` it holds, as a set, must be the manifest's five (I3b holds the manifest's list).
-  const config = text("src/config.js");
-  const read = new Set([...config.matchAll(/process\.env\.([A-Z0-9_]+)/g), ...config.matchAll(/envName: "([A-Z0-9_]+)"/g)].map((m) => m[1]));
-  assert.deepEqual([...read].sort(), [...ENV].sort());
-  // The token's env var is read through resolveSecret's one dynamic read.
-  assert.match(config, /return firstNonEmpty\(process\.env\[envName\]\);/);
+  // Read as text, so that a sixth read fails however it is written: every `process` and `env` in the code is listed, and
+  // every `envName` handed to resolveSecret's one dynamic read.
+  const config = text("src/config.js").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+  const reads = [...config.matchAll(/\bprocess\b[^\s,);]*|(?<!process\.)\benv\b/g)].map((m) => m[0]);
+  assert.deepEqual(reads.sort(), ["process.env.COMMS_BOT_USER_ID", "process.env.COMMS_DEFAULT_TO", "process.env.COMMS_POLL_INTERVAL_MS", "process.env.COMMS_WORKSPACE_ID", "process.env[envName]"]);
+  assert.deepEqual([...config.matchAll(/envName: [^,}]+/g)].map((m) => m[0].trim()), ['envName: "TODOIST_API_TOKEN"']);
+});
+
+test("483 I8b: clearing the channel's config clears every key its schema has, but enabled and tokenFile", () => {
+  // enabled is openclaw's own switch; tokenFile, a path and not a secret, stays, as in openclaw-twist.
+  const [, list] = /clearBaseFields: \[([^\]]*)\]/.exec(text("src/config.js"));
+  const cleared = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(cleared.includes("botUserIds"));
+  const keys = Object.keys(json("openclaw.plugin.json").channelConfigs["todoist-comms"].schema.properties);
+  assert.deepEqual(cleared.sort(), keys.filter((k) => !["enabled", "tokenFile"].includes(k)).sort());
 });
 
 test("483 I9: channel.js's meta, logger channel and not-configured error are todoist-comms", () => {
@@ -148,6 +156,15 @@ test("483 W2: monitor.js and channel.js name no webhook and register no HTTP rou
   for (const f of ["src/monitor.js", "src/channel.js", "src/config.js"]) {
     assert.doesNotMatch(text(f), /webhook|registerHttpRoute|registerPluginHttpRoute|WithPluginRoute|tracePath|TRACE_FILE/i, f);
   }
+});
+
+test("483 W2c: of openclaw's runtime, monitor.js uses its config and its logging, and nothing else", () => {
+  // A list of what is allowed, so a new use is a choice someone makes here: a webhook, a tool or a session reached through
+  // the runtime fails whatever it is called.
+  const source = text("src/monitor.js").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+  const uses = [...source.matchAll(/\bcore\b(?!")(\??\.\w+|[^\n]*)/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(uses)].sort(), [" = getCommsRuntime();", ".config", ".logging"]);
+  assert.equal(source.match(/getCommsRuntime\b/g).length, 2, "imported once and called once");
 });
 
 test("483 W2b: monitor.js passes no failure sink", () => {

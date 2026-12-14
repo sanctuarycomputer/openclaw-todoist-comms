@@ -65,6 +65,7 @@ export const commsPlugin = createChatChannelPlugin({
     reload: { configPrefixes: ["channels.todoist-comms"] },
     config: {
       ...commsConfigAdapter,
+      isEnabled: (account) => account.enabled !== false,
       isConfigured: (account) => account.configured,
       hasConfiguredState: ({ cfg }) => resolveCommsAccount(cfg).configured,
       describeAccount: (account) => ({
