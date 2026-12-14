@@ -21,7 +21,8 @@ test("483 I1: package.json is openclaw-todoist-comms 0.1.0, and its package hold
   // Every relative import from a packed file lands on a packed file.
   const packed = pkg.files.flatMap((f) => (f === "src" ? readdirSync(new URL("src/", root)).map((x) => `src/${x}`) : [f])).filter((f) => f.endsWith(".js"));
   for (const f of packed) {
-    for (const [, to] of text(f).matchAll(/^(?:import|export|\}) (?:[^"]* )?from "(\.[^"]+)";/gm)) {
+    // from "…", a bare import "…" and import("…"), in either quote.
+    for (const [, , to] of text(f).matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(["'])(\.[^"']+)\1/g)) {
       const path = new URL(to, new URL(f, root)).href.slice(root.href.length);
       assert.ok(packed.includes(path), `${f} imports ${path}`);
     }

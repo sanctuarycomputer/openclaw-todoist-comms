@@ -106,8 +106,8 @@ export function createHintFunnel({ maxPending = MAX_PENDING_HINTS, maxPerCycle =
 /**
  * Compose the account's abort signal with a per-cycle deadline.
  *
- * The client gives up on a request after 20 s and then retries it, so a Comms that keeps hanging would pin the
- * exclusive cycle chain forever and stop the bot answering anyone. The composed signal is
+ * The client gives up on a request after four attempts of 20 s, with waits between them, so a Comms that keeps
+ * hanging holds the exclusive cycle chain for about 90 s a call, and a cycle makes many calls. The composed signal is
  * handed to the producer, so a stalling sweep is actively cancelled rather than merely
  * abandoned.
  *

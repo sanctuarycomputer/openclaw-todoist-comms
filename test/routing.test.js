@@ -433,10 +433,13 @@ test("isCronMetaRecap: header-less 'already delivered' recaps are recognised, re
     "Digest delivered to Comms.\n\nSummary: 3 fresh findings filed.",
     "Digest delivered to Todoist Comms — all done.",
     `Run complete. Weekly report sent to conv:${PEER}.`,
+    `Run complete. Weekly report sent to dm:${PEER}.`,
   ];
   for (const r of recaps) assert.equal(isCronMetaRecap(r), true, r.slice(0, 40));
 
   const keep = [
+    // A peer must be a whole one: a short hex id is no evidence.
+    "Run complete. Weekly report sent to conv:0123abcd.",
     // A real report: opens with the signature header.
     "# Observations Digest via [Stacksbot](https://app.notion.com/p/x)\n\nDelivered — already posted elsewhere? No: this IS the report.",
     // A one-line "nothing today" deliverable.

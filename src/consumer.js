@@ -10,7 +10,7 @@ export const HIGH_WATER = 50;
 export const HUNG_TURN_ALERT_MS = 30 * 60_000;
 // Ops alerts about the inbox itself open with the report header (the Observe sensor skips its own output by it)
 // and say in plain words what is affected and who is waiting (Stacksbot reader contract, 2026-09-29: the
-// full-disk night posted 11 "queue: … persist failed for conv-msg:… — stranded until restart" lines
+// full-disk night posted 11 alerts of the old queue's, each a "… persist failed for conv-msg:… — stranded until restart" line,
 // about old backlog nobody was waiting on).
 export const ALERT_HEADER = "# Twist Inbox via [Stacksbot](https://app.notion.com/p/329131fea2c780718aa8f222b25c76e8)";
 const ago = (ms) => {
