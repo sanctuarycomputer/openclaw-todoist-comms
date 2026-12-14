@@ -280,11 +280,12 @@ test("bots: is_agent makes a sender a bot, listed in bots-comms.json", async () 
 });
 
 test("bots: an id in botUserIds is a bot, listed beside the is_agent ones, once", async () => {
-  const s = botFilter({ users: [{ id: 1000001, is_agent: true }, { id: 1000003, is_agent: false }, { id: 5, is_agent: false }], botUserIds: ["1000003", "1000001"] });
+  const s = botFilter({ users: [{ id: 1000001, is_agent: true }, { id: 1000003, is_agent: false }, { id: 5, is_agent: false }, { id: 7, is_agent: true }], botUserIds: ["1000003", "1000001"] });
   await s.bots.prime([1000003]);
   assert.equal(s.bots.isBot(1000003), true);
+  assert.equal(s.bots.isBot(7), true, "flagged and not listed");
   assert.equal(s.bots.isBot(5), false);
-  assert.deepEqual(s.ids().sort(), ["1000001", "1000003"]);
+  assert.deepEqual(s.ids().sort(), ["1000001", "1000003", "7"]);
 });
 
 test("bots: an id in botUserIds is a bot when the user lookup fails, a number in the list or not; allowBots still answers it", async () => {
