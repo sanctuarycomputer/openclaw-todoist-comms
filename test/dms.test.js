@@ -1,0 +1,145 @@
+// Which conversations the bot may read and answer (src/dms.js), on 481's recorded answers.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { botIdOf, createDms, ownersOf } from "../src/dms.js";
+
+const body = (name) => JSON.parse(readFileSync(new URL(`../comms-api/fixtures/${name}.json`, import.meta.url), "utf8")).response.body;
+const DM = body("getone");
+const OPEN_CHANNEL = body("open-channel")[0];
+const OWNER = 1000003;
+const BOT = 1000001;
+const THIRD = 1000009;
+const MINUTE = 60_000;
+
+/** A gate on a fake client: `answers` are given in order, the last one repeated; a function is called. */
+function setup({ botUserId = String(BOT), answers = [DM] } = {}) {
+  const s = { asked: [], logs: [], t: 1_700_000_000_000 };
+  const client = {
+    getConversation: async (id, signal) => {
+      s.asked.push([id, signal]);
+      const a = answers[Math.min(s.asked.length, answers.length) - 1];
+      return typeof a === "function" ? a() : a;
+    },
+  };
+  s.dms = createDms({ client, botUserId, log: (m) => s.logs.push(m), now: () => s.t });
+  return s;
+}
+
+test("481's recorded DM is a DM, with the other person and the last index", async () => {
+  const s = setup();
+  const signal = new AbortController().signal;
+  assert.deepEqual(await s.dms.check(DM.id, signal), { dm: true, other: OWNER, why: null, lastObjIndex: 2 });
+  assert.deepEqual(s.asked, [[DM.id, signal]]);
+  assert.deepEqual(s.logs, []);
+});
+
+test("a DM with someone else is a DM, and says who", async () => {
+  const s = setup({ answers: [{ ...DM, user_ids: [BOT, THIRD], title: "" }] });
+  const { dm, other } = await s.dms.check(DM.id);
+  assert.deepEqual([dm, other], [true, THIRD]);
+});
+
+const { private: _private, ...noPrivate } = DM;
+const { user_ids: _users, ...noUsers } = DM;
+const { title: _title, ...noTitle } = DM;
+for (const [what, conversation, why] of [
+  ["481's second conversation (titled, open, the same two people)", OPEN_CHANNEL, /not private/],
+  ["the same, but private", { ...OPEN_CHANNEL, private: true }, /title/],
+  ["the same, but untitled", { ...OPEN_CHANNEL, title: null }, /not private/],
+  ["a third member", { ...DM, user_ids: [OWNER, BOT, THIRD] }, /two people/],
+  ["the bot alone", { ...DM, user_ids: [BOT] }, /two people/],
+  ["the bot twice", { ...DM, user_ids: [BOT, BOT] }, /two people/],
+  ["two people without the bot", { ...DM, user_ids: [OWNER, THIRD] }, /two people/],
+  ["user_ids null", { ...DM, user_ids: null }, /two people/],
+  ["user_ids missing", noUsers, /two people/],
+  ["user_ids a string", { ...DM, user_ids: `${OWNER},${BOT}` }, /two people/],
+  ["the other id a string", { ...DM, user_ids: [String(OWNER), BOT] }, /two people/],
+  ["the bot's id a string", { ...DM, user_ids: [OWNER, String(BOT)] }, /two people/],
+  ["private missing", noPrivate, /not private/],
+  ['private "true"', { ...DM, private: "true" }, /not private/],
+  ['title "x"', { ...DM, title: "x" }, /title/],
+  ["title missing", noTitle, /title/],
+  ["title a number", { ...DM, title: 0 }, /title/],
+  ["an answer that is null", null, /not private/],
+]) {
+  test(`not a DM: ${what}`, async () => {
+    const s = setup({ answers: [conversation] });
+    const got = await s.dms.check("ChyCUp9UYyV81RghCT4za");
+    assert.equal(got.dm, false);
+    assert.equal(got.other, null);
+    assert.match(got.why, why);
+  });
+}
+
+for (const botUserId of ["1e6", "01000001", "abc", "", " 1000001", "1000001.0", "-5", "0", "99999999999999999999", undefined, 1.5]) {
+  test(`no conversation is a DM when the bot's id is ${JSON.stringify(botUserId)}`, async () => {
+    const s = setup({ botUserId: botUserId === undefined ? null : botUserId });
+    const got = await s.dms.check(DM.id);
+    assert.equal(got.dm, false);
+    assert.match(got.why, /bot's user id/);
+    assert.deepEqual(s.asked, [], "nothing to ask for");
+  });
+}
+
+test("botIdOf takes an integer, or its digits as config gives them", () => {
+  assert.equal(botIdOf(BOT), BOT);
+  assert.equal(botIdOf("1000001"), BOT);
+});
+
+test("an answer is kept for 10 minutes, then asked again: a DM that gained a title is refused", async () => {
+  const s = setup({ answers: [DM, { ...DM, title: "x" }] });
+  assert.equal((await s.dms.check(DM.id)).dm, true);
+  s.t += 10 * MINUTE - 1;
+  assert.equal((await s.dms.check(DM.id)).dm, true);
+  assert.equal(s.asked.length, 1);
+  s.t += 1;
+  assert.equal((await s.dms.check(DM.id)).dm, false);
+  assert.equal(s.asked.length, 2);
+});
+
+test("a refusal is kept, and logged, once per 10 minutes", async () => {
+  const s = setup({ answers: [OPEN_CHANNEL] });
+  for (let i = 0; i < 3; i++) await s.dms.check(OPEN_CHANNEL.id);
+  assert.deepEqual([s.asked.length, s.logs.length], [1, 1]);
+  assert.match(s.logs[0], /ChyCUpovAnjzoi4zyt1ep.*not a DM.*not private/);
+  s.t += 10 * MINUTE;
+  await s.dms.check(OPEN_CHANNEL.id);
+  assert.deepEqual([s.asked.length, s.logs.length], [2, 2]);
+});
+
+test("each conversation has its own answer", async () => {
+  const s = setup({ answers: [OPEN_CHANNEL, DM] });
+  assert.equal((await s.dms.check(OPEN_CHANNEL.id)).dm, false);
+  assert.equal((await s.dms.check(DM.id)).dm, true);
+});
+
+test("a failed lookup throws and is not kept", async () => {
+  const s = setup({ answers: [() => { throw new Error("503"); }, DM] });
+  await assert.rejects(s.dms.check(DM.id), /503/);
+  assert.equal((await s.dms.check(DM.id)).dm, true);
+  assert.equal(s.asked.length, 2);
+});
+
+test("a failed refresh does not fall back on the old answer", async () => {
+  const s = setup({ answers: [DM, () => { throw new Error("503"); }] });
+  await s.dms.check(DM.id);
+  s.t += 10 * MINUTE;
+  await assert.rejects(s.dms.check(DM.id), /503/);
+});
+
+test("lastObjIndex is null when the answer has none", async () => {
+  const s = setup({ answers: [{ ...DM, last_obj_index: "2" }] });
+  assert.equal((await s.dms.check(DM.id)).lastObjIndex, null);
+});
+
+test("owners: allowFrom under every policy but disabled, as strings, and * is no wildcard", () => {
+  for (const dmPolicy of ["allowlist", "open", "pairing", undefined]) {
+    assert.deepEqual([...ownersOf({ dmPolicy, allowFrom: [OWNER, "1000009"] })], ["1000003", "1000009"], String(dmPolicy));
+  }
+  assert.equal(ownersOf({ dmPolicy: "disabled", allowFrom: [OWNER] }).size, 0);
+  for (const allowFrom of [undefined, null, [], ["*"], "*"]) {
+    assert.equal(ownersOf({ dmPolicy: "open", allowFrom }).has(String(OWNER)), false, JSON.stringify(allowFrom));
+  }
+  assert.equal(ownersOf(undefined).size, 0);
+});
