@@ -24,9 +24,10 @@ export const dmWith = (other, rows, over = {}) => ({ rows, getone: { private: tr
  * @param {Record<string, {rows: object[], getone: object|null|undefined, last?: number, page?: (query: object) => object[]}>} conversations
  *   by base58 id, every one of them unread. `last` overrides last_obj_index; `page` overrides a messages answer.
  * @param {Record<string, true|((call: object) => boolean)>} fail paths that answer HTTP 500
+ * @param {Record<string, (call: object) => any>} over paths answered by this instead: a body, or a whole Response
  */
-export function fakeComms({ conversations = {}, users = [{ id: OWNER, full_name: "User B", is_agent: false }, { id: BOT, full_name: "User A", is_agent: true }, { id: STRANGER, full_name: "User C", is_agent: false }], fail = {} } = {}) {
-  const api = { conversations, users, fail, calls: [] };
+export function fakeComms({ conversations = {}, over = {}, now = Date.now, users = [{ id: OWNER, full_name: "User B", is_agent: false }, { id: BOT, full_name: "User A", is_agent: true }, { id: STRANGER, full_name: "User C", is_agent: false }], fail = {} } = {}) {
+  const api = { conversations, users, fail, over, calls: [] };
   const answers = {
     "conversations/get_unread": () => ({ data: Object.keys(api.conversations).map((id) => ({ conversation_id: id, obj_index: 0, direct_mention: false })), version: 1 }),
     "conversations/getone": ({ query }) => {
@@ -43,6 +44,17 @@ export function fakeComms({ conversations = {}, users = [{ id: OWNER, full_name:
       if (query.order_by === "DESC") return rows.slice(-limit);
       return rows.filter((r) => r.obj_index >= Number(query.from_obj_index)).slice(0, limit).reverse();
     },
+    // A repeated id is answered with the message already there (481, Q7).
+    "conversation_messages/add": ({ body: { id, conversation_id, content } }) => {
+      const { rows } = api.conversations[conversation_id];
+      let posted = rows.find((r) => r.id === id);
+      if (!posted) {
+        const obj_index = 1 + Math.max(-1, ...rows.map((r) => r.obj_index));
+        posted = { id, conversation_id, obj_index, creator: BOT, creator_name: "User A", content, posted_ts: Math.floor(now() / 1000), system_message: null, deleted: false };
+        rows.push(posted);
+      }
+      return posted;
+    },
     "conversations/mark_read": () => ({ status: "ok" }),
     "workspace_users/get": () => api.users,
   };
@@ -54,13 +66,16 @@ export function fakeComms({ conversations = {}, users = [{ id: OWNER, full_name:
     if (!answers[path]) throw new Error(`fake Comms: ${path} is not a path this plugin calls`);
     const f = api.fail[path];
     if (typeof f === "function" ? f(call) : f) return new Response(JSON.stringify({ error_string: "down" }), { status: 500 });
-    const answer = answers[path](call);
+    const answer = (api.over[path] ?? answers[path])(call);
     return answer instanceof Response ? answer : new Response(JSON.stringify(answer), { status: 200 });
   };
+  api.fetchImpl = fetchImpl;
   api.client = createCommsClient({ token: "fake", workspaceId: 1000002, fetchImpl });
   api.paths = () => [...new Set(api.calls.map((c) => c.path))];
   /** The messages reads: the index each asked from, null for the newest page. */
   api.reads = () => api.calls.filter((c) => c.path === "conversation_messages/get").map((c) => (c.query.order_by === "DESC" ? null : Number(c.query.from_obj_index)));
   api.marked = () => api.calls.filter((c) => c.path === "conversations/mark_read").map((c) => [c.body.id, c.body.obj_index]);
+  /** The bodies of the posts sent, retries included. */
+  api.posts = () => api.calls.filter((c) => c.path === "conversation_messages/add").map((c) => c.body);
   return api;
 }

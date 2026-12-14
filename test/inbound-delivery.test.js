@@ -1,53 +1,12 @@
 // The delivery object handleTwistInbound hands to openclaw's dispatchReply. openclaw emits
 // message_sent on this path only when delivery.observeMessageSent is set; that event is how
-// deliveries get counted. openclaw isn't installed here, so the four plugin-sdk modules
-// inbound.js reaches are stubbed with an in-thread loader hook (node:module registerHooks,
-// Node >=22.15); on older Node the file skips.
+// deliveries get counted. The openclaw modules inbound.js reaches are stubs (sdk-stubs.js).
 import test from "node:test";
 import assert from "node:assert/strict";
-import module from "node:module";
-
-const canHook = typeof module.registerHooks === "function";
-const skip = canHook ? false : "needs node:module registerHooks (Node >=22.15)";
-
-const STUBS = {
-  "openclaw/plugin-sdk/channel-ingress-runtime": `
-    export function createChannelIngressResolver() { throw new Error("stub: admission is passed in"); }
-    export const defineStableChannelIngressIdentity = (x) => x;`,
-  "openclaw/plugin-sdk/inbound-envelope": `
-    export function resolveInboundRouteEnvelopeBuilderWithRuntime() {
-      return {
-        route: { agentId: "main", sessionKey: "agent:main:todoist-comms:direct:u1", accountId: "default" },
-        buildEnvelope: ({ body }) => ({ storePath: "/nonexistent", body }),
-      };
-    }`,
-  "openclaw/plugin-sdk/runtime-store": `
-    export function createPluginRuntimeStore({ errorMessage }) {
-      let rt = null;
-      return {
-        setRuntime: (r) => { rt = r; },
-        getRuntime: () => { if (!rt) throw new Error(errorMessage); return rt; },
-        clearRuntime: () => { rt = null; },
-      };
-    }`,
-  "openclaw/plugin-sdk/channel-config-helpers": `
-    export const createTopLevelChannelConfigAdapter = (o) => o;`,
-};
+import { skip, stubSdk } from "./sdk-stubs.js";
 
 let inbound, runtimeStore;
-if (canHook) {
-  module.registerHooks({
-    resolve(spec, ctx, next) {
-      if (spec in STUBS) return { url: `stub:${spec}`, shortCircuit: true };
-      // A new SDK import fails here, loudly, instead of resolving to nothing.
-      if (spec.startsWith("openclaw/")) throw new Error(`unstubbed openclaw specifier: ${spec}`);
-      return next(spec, ctx);
-    },
-    load(url, ctx, next) {
-      if (url.startsWith("stub:")) return { format: "module", source: STUBS[url.slice(5)], shortCircuit: true };
-      return next(url, ctx);
-    },
-  });
+if (stubSdk()) {
   inbound = await import("../src/inbound.js");
   runtimeStore = await import("../src/runtime.js");
 }

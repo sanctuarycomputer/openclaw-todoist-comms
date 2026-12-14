@@ -626,6 +626,31 @@ test("a cursor that can't be saved: the gap is reported once it is, on a later p
   assert.deepEqual([s.cursor(), s.reported.map((r) => [r.kind, r.from, r.to]), s.queued()], [2, [["gap", 1, 1]], ["m2"]]);
 });
 
+test("two polls at once, the first cursor write failing: the gap still gets its report, on the next poll", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0), ...run(2, 35)]) }, { at: { [PEER]: 0 } });
+  const { setCursor } = s.cursors;
+  const file = join(s.dir, "cursors.json");
+  const block = join(file, "x");
+  let calls = 0;
+  s.deps.cursors = {
+    ...s.cursors,
+    setCursor: async (...args) => {
+      if (calls++ > 0) return setCursor(...args);
+      rmSync(file);
+      mkdirSync(block, { recursive: true }); // the first write fails, and only it
+      try {
+        return await setCursor(...args);
+      } finally {
+        rmSync(file, { recursive: true });
+      }
+    },
+  };
+  await Promise.all([s.poll(), s.poll()]);
+  await s.poll();
+  await s.poll();
+  assert.deepEqual([s.cursor(), s.queued().length, s.reported.map((r) => [r.from, r.to])], [35, 34, [[1, 1]]]);
+});
+
 test("two polls at once over one gap report it once", async () => {
   const s = await setup({ [DM.id]: dmWith(OWNER, [row(0), row(2)]) }, { at: { [PEER]: 0 } });
   await Promise.all([s.poll(), s.poll()]);

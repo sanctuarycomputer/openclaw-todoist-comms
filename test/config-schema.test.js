@@ -138,5 +138,7 @@ test("483 D2b: criticalTarget sends a Critical to defaultTo when criticalTo is u
   const { resolveLoopGuardConfig, criticalTarget } = await lb();
   assert.equal(typeof criticalTarget, "function", "loop-breaker.js exports criticalTarget");
   assert.deepEqual(criticalTarget({ criticalTo: undefined }, `conv:${PEER}`), { kind: "conv", id: PEER });
-  assert.deepEqual(criticalTarget(resolveLoopGuardConfig({ criticalTo: "conv:abc" }), `conv:${PEER}`), { kind: "conv", id: "abc" });
+  const second = "0123456789abcdef".repeat(2);
+  assert.deepEqual(criticalTarget(resolveLoopGuardConfig({ criticalTo: `conv:${second}` }), `conv:${PEER}`), { kind: "conv", id: second });
+  assert.throws(() => criticalTarget(resolveLoopGuardConfig({ criticalTo: "conv:abc" }), `conv:${PEER}`), /invalid target/);
 });

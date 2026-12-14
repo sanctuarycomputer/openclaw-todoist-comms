@@ -18,6 +18,7 @@ export function createCursorStore(filePath, { log } = {}) {
   let data = { threads: {}, conversations: {} };
   let loaded = false;
   let writeChain = Promise.resolve();
+  const moving = new Map(); // a cursor being saved -> its write
 
   /**
    * @param {number} [now] epoch ms, used only to name a quarantined corrupt file.
@@ -101,22 +102,27 @@ export function createCursorStore(filePath, { log } = {}) {
     /**
      * Move the cursor up, never down, and not over a bad one: that is a person's to fix.
      * @returns {Promise<boolean>} whether this call moved it. A write that fails rejects and puts the cursor back, so
-     *   the next poll reads the same page again and nothing that waits for the save is skipped.
+     *   the next poll reads the same page again and nothing that waits for the save is skipped. Two polls can run at
+     *   once, so a call waits for an earlier one on the same cursor, and fails with it.
      */
     async setCursor(kind, id, objIndex) {
       ensureLoaded();
       const key = String(id);
+      const slot = `${kind} ${key}`;
+      while (moving.has(slot)) await moving.get(slot);
       const cur = data[kind][key];
       if (!Number.isFinite(objIndex) || !(cur === undefined || (isCursor(cur) && objIndex > cur))) return false;
       data[kind][key] = objIndex;
+      const write = persist();
+      moving.set(slot, write);
       try {
-        await persist();
+        await write;
       } catch (err) {
-        if (data[kind][key] === objIndex) {
-          if (cur === undefined) delete data[kind][key];
-          else data[kind][key] = cur;
-        }
+        if (cur === undefined) delete data[kind][key];
+        else data[kind][key] = cur;
         throw err;
+      } finally {
+        moving.delete(slot);
       }
       return true;
     },

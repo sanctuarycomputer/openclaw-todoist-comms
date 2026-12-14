@@ -8,29 +8,21 @@ export function mentionMarker(botUserId) {
 }
 
 /**
- * Parse an outbound target string into {kind,id}. Accepts (optionally prefixed
- * with "todoist-comms:", contract comms-channel 1.0 §6):
- *   - "thread:<id>"                          → a channel thread
- *   - "conv:<id>" / "conversation:<id>" / "dm:<id>" → a conversation (DM/group DM)
- *   - bare "<id>" (digits)                   → defaults to a conversation
+ * Parse an outbound target into {kind,id}: "conv:<peer>" or "dm:<peer>", with or without "todoist-comms:" in front
+ * (contract comms-channel 1.0 §6). The peer is the conversation's id as 32 lowercase hex characters (§4).
  */
 export function parseTarget(to) {
   const raw = String(to).trim().replace(/^todoist-comms:/, "");
-  if (/^\d+$/.test(raw)) return { kind: "conv", id: raw }; // bare id → conversation
-  const sep = raw.indexOf(":");
-  const kindRaw = sep >= 0 ? raw.slice(0, sep) : "";
-  const id = sep >= 0 ? raw.slice(sep + 1) : "";
-  if (id) {
-    if (kindRaw === "thread") return { kind: "thread", id };
-    if (kindRaw === "conv" || kindRaw === "conversation" || kindRaw === "dm") return { kind: "conv", id };
-  }
-  throw new Error(`todoist-comms: invalid target "${to}" (expected thread:<id>, conv:<id>, conversation:<id>, dm:<id>, or a bare conversation id)`);
+  if (raw.startsWith("thread:")) throw new Error(`todoist-comms: can't send to "${to}": threads are milestone 2`);
+  const id = /^(?:conv|dm):([0-9a-f]{32})$/.exec(raw)?.[1];
+  if (!id) throw new Error(`todoist-comms: invalid target "${to}" (expected conv:<peer>, the conversation's id as 32 lowercase hex characters)`);
+  return { kind: "conv", id };
 }
 
 /**
  * Resolve the outbound target: an explicit `to` wins; otherwise fall back to the
  * channel's configured `defaultTo`. Throws if neither is present.
- * @returns {{kind:"thread"|"conv", id:string}}
+ * @returns {{kind:"conv", id:string}}
  */
 export function resolveOutboundTarget(to, defaultTo) {
   const raw = to == null ? "" : String(to).trim();
@@ -399,6 +391,9 @@ export function isSelfAuthored(creatorId, botUserId) {
   return String(creatorId) === String(botUserId);
 }
 
+/** Whether a row is a message somebody wrote and Comms still shows: not a system row, not deleted. */
+export const isMessage = (row) => (row.system_message ?? null) === null && row.deleted !== true;
+
 /**
  * Given fetched conversation_messages and the last-processed cursor, return the new
  * ones a person wrote, in chronological order: not the bot's own, not a system message,
@@ -411,7 +406,7 @@ export function newInboundItems(items, cursorObjIndex, botUserId) {
   return items
     .filter((it) => typeof it.obj_index === "number" && it.obj_index > cursorObjIndex)
     .filter((it) => !isSelfAuthored(it.creator, botUserId))
-    .filter((it) => (it.system_message ?? null) === null && it.deleted !== true)
+    .filter(isMessage)
     .sort((a, b) => a.obj_index - b.obj_index);
 }
 

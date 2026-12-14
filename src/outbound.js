@@ -1,12 +1,13 @@
-// Outbound delivery for the Todoist Comms channel (still over the Twist transport until 485). Used both by the inbound dispatch reply path and
-// by the channel's outbound adapter (the `message` tool). A target is encoded as
-// "thread:<id>" or "conv:<id>" (optionally prefixed "todoist-comms:").
-import { createTwistClient } from "./twist-client.js";
+// Outbound delivery for the Todoist Comms channel: the channel's outbound adapter (the `message` tool and cron
+// deliveries). A target is "conv:<peer>" (parseTarget, routing.js).
+import { createCommsClient } from "../comms-api/client.js";
 import { resolveCommsAccount } from "./config.js";
-import { parseTarget, resolveOutboundTarget, channelDefaultRecipients, threadFallbackAudience, stripPreHeaderNarration, isBareCronFailureAlert, isCronMetaRecap } from "./routing.js";
+import { createDms, ownersOf } from "./dms.js";
+import { createOwnPosts } from "./own-posts.js";
+import { OWN_POSTS_FILE } from "./paths.js";
+import { assertOwnersDm, postToComms } from "./post.js";
 import { findRecentSelfPost } from "./recap-receipt.js";
-
-export { parseTarget };
+import { channelDefaultRecipients, isBareCronFailureAlert, isCronMetaRecap, resolveOutboundTarget, stripPreHeaderNarration, threadFallbackAudience } from "./routing.js";
 
 // Cache: channelId → { recipients: Array|null, expiresAt: number }
 const CHANNEL_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -79,11 +80,32 @@ export async function postToTwist({ client, kind, id, text, audience, botUserId 
   return { messageId: res?.id != null ? String(res.id) : undefined };
 }
 
-/** Build a TwistClient from the current config. */
-export function clientFromConfig(cfg) {
+/**
+ * Send the agent's `message` tool call or a cron delivery to `to`, or to defaultTo without one. Both arrive here; a
+ * turn's own reply doesn't (inbound.js posts it).
+ *
+ * A cron job's final message may only say its report was "already posted", minutes after the agent posted it with the
+ * tool. That message is not sent. openclaw records the run as delivered only if it gets a message id, so it gets the id
+ * of the bot's own recent post there, the one the message is about; with no such post the claim is unproven, there is
+ * no id, and the run stays "not-delivered".
+ */
+export async function sendToComms({ cfg, to, text }, { fetchImpl = fetch, ownPostsPath = OWN_POSTS_FILE } = {}) {
   const account = resolveCommsAccount(cfg);
   if (!account.configured) throw new Error("todoist-comms: not configured (token/workspaceId/botUserId)");
-  return { client: createTwistClient({ token: account.token, workspaceId: account.workspaceId }), account };
+  const { id: peer } = resolveOutboundTarget(to, account.defaultTo);
+  const { token, workspaceId, botUserId } = account;
+  const log = (m) => console.warn(`[todoist-comms] ${m}`);
+  const client = createCommsClient({ token, workspaceId, fetchImpl });
+  const dms = createDms({ client, botUserId, log });
+  const owners = ownersOf(account.config);
+
+  if (isCronMetaRecap(text)) {
+    await assertOwnersDm({ dms, owners, peer });
+    const prior = await findRecentSelfPost(client, { peer, botUserId });
+    log(`suppressed cron meta-recap to conv:${peer} (${prior ? `deliverable already tool-posted as ${prior.messageId}` : "no recent bot post found — claim unverified, run reported not-delivered"}): ${String(text).slice(0, 160)}`);
+    return { messageId: prior?.messageId, suppressed: true };
+  }
+  return postToComms({ client, dms, owners, ownPosts: createOwnPosts({ path: ownPostsPath, log }), peer, text, reply: false });
 }
 
 /** Outbound adapter shape for createChatChannelPlugin (message tool path). */
@@ -94,31 +116,11 @@ export const commsOutbound = {
     // NOTE: inert in openclaw 2026.7.1-2 — no `chunker` fn is set and core doesn't
     // default one, so sendText receives the FULL text in one unit. Kept as intent
     // for when a chunker is wired; multi-part delivery today only happens via the
-    // inbound block dispatcher (one postToTwist per block).
+    // inbound block dispatcher (one post per block).
     textChunkLimit: 9000,
   },
   attachedResults: {
     channel: "todoist-comms",
-    sendText: async ({ cfg, to, text }) => {
-      const { client, account } = clientFromConfig(cfg);
-      const { kind, id } = resolveOutboundTarget(to, account.defaultTo);
-      // Cron announce deliveries arrive here (the inbound reply path calls postToTwist
-      // directly, so an interactive answer is never subject to this check). A final
-      // message that only recaps "already posted" duplicates a report the agent
-      // tool-posted moments earlier — drop it, loudly. openclaw records the run as
-      // delivered only if we return a message id, so hand back the id of the bot's own
-      // recent post in the target: that IS the deliverable the recap refers to. When no
-      // such post exists the claim is unverified and the run stays "not-delivered".
-      if (isCronMetaRecap(text)) {
-        const prior = await findRecentSelfPost(client, { kind, id, botUserId: account.botUserId });
-        if (prior) {
-          console.warn(`[todoist-comms] suppressed cron meta-recap to ${kind}:${id} (deliverable already tool-posted as ${prior.messageId}): ${String(text).slice(0, 160)}`);
-          return { messageId: prior.messageId, suppressed: true };
-        }
-        console.warn(`[todoist-comms] suppressed cron meta-recap to ${kind}:${id} (no recent bot post found — claim unverified, run reported not-delivered): ${String(text).slice(0, 160)}`);
-        return { messageId: undefined, suppressed: true };
-      }
-      return await postToTwist({ client, kind, id, text, botUserId: account.botUserId });
-    },
+    sendText: ({ cfg, to, text }) => sendToComms({ cfg, to, text }),
   },
 };

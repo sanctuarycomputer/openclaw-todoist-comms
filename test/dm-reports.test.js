@@ -152,6 +152,19 @@ test("a gap whose post fails is posted again 10 minutes later, once", async () =
   assert.deepEqual([s.attempts, s.texts()], [3, [TEXT.one]]);
 });
 
+test("a gap whose post failed is posted again by a poll that finds nothing unread", async () => {
+  const s = await setup();
+  await s.poll();
+  s.conversation.rows.push(row(2));
+  s.postFails = true;
+  await s.poll();
+  s.postFails = false;
+  s.clock.t += 10 * MINUTE;
+  s.api.over["conversations/get_unread"] = () => ({ data: [], version: 1 });
+  await s.poll();
+  assert.deepEqual(s.texts(), [TEXT.one]);
+});
+
 test("a gap of two says so", async () => {
   const s = await setup();
   await s.poll();

@@ -51,19 +51,28 @@ test("self-loop guard: Stacksbot's own posts are ignored", () => {
   assert.equal(isSelfAuthored(427360, BOT), false);
 });
 
-test("parseTarget parses thread/conv targets and aliases, rejects bad ones", () => {
-  assert.deepEqual(parseTarget("thread:123"), { kind: "thread", id: "123" });
-  assert.deepEqual(parseTarget("conv:456"), { kind: "conv", id: "456" });
-  assert.deepEqual(parseTarget("todoist-comms:thread:789"), { kind: "thread", id: "789" });
-  // aliases for conversations
-  assert.deepEqual(parseTarget("conversation:1367817"), { kind: "conv", id: "1367817" });
-  assert.deepEqual(parseTarget("todoist-comms:conversation:1367817"), { kind: "conv", id: "1367817" });
-  assert.deepEqual(parseTarget("dm:42"), { kind: "conv", id: "42" });
-  // bare id defaults to conversation
-  assert.deepEqual(parseTarget("1367817"), { kind: "conv", id: "1367817" });
-  assert.deepEqual(parseTarget("todoist-comms:1367817"), { kind: "conv", id: "1367817" });
-  assert.throws(() => parseTarget("user:1"));
-  assert.throws(() => parseTarget("thread:"));
+const PEER = "01a26df1bf15742eb486521d76ee92f7";
+
+test("targets: conv: or dm: and a peer, with or without todoist-comms:, is a conversation", () => {
+  for (const to of [`conv:${PEER}`, `dm:${PEER}`, `todoist-comms:conv:${PEER}`, `todoist-comms:dm:${PEER}`, ` conv:${PEER}\n`]) {
+    assert.deepEqual(parseTarget(to), { kind: "conv", id: PEER }, to);
+  }
+});
+
+test("targets: a thread target is refused, and the error says why", () => {
+  for (const to of [`thread:${PEER}`, `todoist-comms:thread:${PEER}`, "thread:7882650", "thread:"]) {
+    assert.throws(() => parseTarget(to), /threads are milestone 2/, to);
+  }
+});
+
+test("targets: only a 32-character lowercase hex peer is one", () => {
+  const bad = [
+    "conv:ChyCUp9UYyV81RghCT4za", // the API's own id: openclaw would lowercase it
+    `conv:${PEER.toUpperCase()}`, "1349360", "conv:1349360", `conv:${PEER}0`, `conv:${PEER.slice(1)}`, `conversation:${PEER}`,
+    PEER, "", "conv:", "user:1", `twist:conv:${PEER}`, `todoist-comms:todoist-comms:conv:${PEER}`, `Conv:${PEER}`, `conv: ${PEER}`, `xconv:${PEER}`, `conv:${PEER}\nconv:1`,
+    undefined, null,
+  ];
+  for (const to of bad) assert.throws(() => parseTarget(to), /invalid target/, String(to));
 });
 
 test("buildTranscript excludes the trigger and keeps the other items in order", () => {
@@ -369,11 +378,13 @@ test("firstSightCursor: read-marker above backlog does not swallow fresh items w
 });
 
 test("resolveOutboundTarget: explicit target wins, else falls back to defaultTo, else throws", () => {
-  assert.deepEqual(resolveOutboundTarget("thread:5", "conv:9"), { kind: "thread", id: "5" });
-  assert.deepEqual(resolveOutboundTarget("", "thread:7882650"), { kind: "thread", id: "7882650" });
-  assert.deepEqual(resolveOutboundTarget(undefined, "conv:9"), { kind: "conv", id: "9" });
-  assert.throws(() => resolveOutboundTarget("", ""));
-  assert.throws(() => resolveOutboundTarget(undefined, undefined));
+  const other = "0000000000007000a000000000000001";
+  assert.deepEqual(resolveOutboundTarget(`conv:${PEER}`, `conv:${other}`), { kind: "conv", id: PEER });
+  assert.deepEqual(resolveOutboundTarget("", `conv:${other}`), { kind: "conv", id: other });
+  assert.deepEqual(resolveOutboundTarget(undefined, ` conv:${other} `), { kind: "conv", id: other });
+  assert.throws(() => resolveOutboundTarget("thread:5", `conv:${other}`), /milestone 2/, "a bad target never falls back");
+  assert.throws(() => resolveOutboundTarget("", ""), /no delivery target/);
+  assert.throws(() => resolveOutboundTarget(undefined, undefined), /no delivery target/);
 });
 
 test("channelDefaultRecipients: honors use_default_recipients + non-empty list", () => {

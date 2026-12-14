@@ -203,9 +203,10 @@ test("483 N7: the guard and alert modules name no Twist file, config key, subjec
 });
 
 test("483 N8: targets take the todoist-comms: prefix (contract §6), not twist:, and the no-target error names channels.todoist-comms", () => {
-  assert.deepEqual(parseTarget("todoist-comms:conv:1349360"), { kind: "conv", id: "1349360" });
-  assert.deepEqual(parseTarget("conv:1349360"), { kind: "conv", id: "1349360" });
-  assert.throws(() => parseTarget("twist:conv:1349360"), /invalid target/);
+  const id = P(1349360);
+  assert.deepEqual(parseTarget(`todoist-comms:conv:${id}`), { kind: "conv", id });
+  assert.deepEqual(parseTarget(`conv:${id}`), { kind: "conv", id });
+  assert.throws(() => parseTarget(`twist:conv:${id}`), /invalid target/);
   assert.throws(() => resolveOutboundTarget(undefined, undefined), /channels\.todoist-comms\.defaultTo/);
 });
 
