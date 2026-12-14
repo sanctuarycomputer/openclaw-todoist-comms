@@ -12,7 +12,7 @@
       // tokenFile: "/run/secrets/todoist_api_token",
       workspaceId: 100001,               // or set COMMS_WORKSPACE_ID
       botUserId: 100002,                 // the bot account's user id (or COMMS_BOT_USER_ID)
-      botUserIds: [],                    // other bot accounts (read from 0.1.0)
+      botUserIds: [],                    // other bot accounts, never answered
       pollIntervalMs: 5000,              // or COMMS_POLL_INTERVAL_MS
 
       // DM access: only the listed users may DM the bot.

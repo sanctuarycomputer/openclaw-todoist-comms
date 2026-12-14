@@ -1,3 +1,6 @@
+import "./no-network.js";
+import { fileURLToPath } from "node:url";
+import { createMuteList } from "../src/mutes.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -28,8 +31,8 @@ after(() => {
 
 const BOT = 634870;
 const T0 = 1_785_900_000_000;
-const SEC = T0 / 1000; // "now" in Twist's seconds — items are dated relative to this
-const MENTION = `[Bot](twist-mention://${BOT}) hello`;
+const SEC = T0 / 1000; // "now" in Comms' seconds — items are dated relative to this
+const MENTION = `[Bot](comms-mention://${BOT}) hello`;
 
 function baseItem(id, over = {}) {
   return {
@@ -210,10 +213,10 @@ test("boot recovery: orphan with reply-after-claim is done; silent orphan requeu
   assert.equal(queue.get("conv-msg:2").attempts, 2); // attempts preserved
 });
 
-// The reply is already on Twist by the time we mark the item done. If THAT write fails and
+// The reply is already in Comms by the time we mark the item done. If THAT write fails and
 // the generic failure path requeues the item, the turn re-runs and the human gets a second
 // answer. Recording success is therefore not retryable — the item is left "processing" for
-// boot recovery, which probes Twist, sees our reply, and settles it without re-dispatching.
+// boot recovery, which probes Comms, sees our reply, and settles it without re-dispatching.
 test("recorded-success failure does not re-dispatch the turn (no duplicate reply)", async () => {
   const { queue, consumer, calls } = await harness({ items: [baseItem("conv-msg:500")] });
   const realTransition = queue.transition.bind(queue);
@@ -226,7 +229,7 @@ test("recorded-success failure does not re-dispatch the turn (no duplicate reply
   assert.deepEqual(calls.turns, ["conv-msg:500"]);   // ran exactly once
   assert.equal(queue.get("conv-msg:500").state, "processing"); // NOT requeued
   assert.equal(calls.alerts.length, 1);
-  assert.match(calls.alerts[0], /could not be recorded done/);
+  assert.match(calls.alerts[0], /^Comms queue: item conv-msg:500 \([^)]+\) answered but could not be recorded done: /);
 
   await drain(consumer); // a later tick must not pick it up either
   assert.deepEqual(calls.turns, ["conv-msg:500"]);
@@ -581,7 +584,7 @@ test("isRepeatIncident: the same incident within 6h is not posted again, even wi
   assert.equal(isRepeatIncident(posted, b2, { botUserId: BOT, nowMs }), true, "counts and names don't make it a new incident");
   assert.equal(isRepeatIncident(posted, a, { botUserId: BOT, nowMs: nowMs + 7 * 3600_000 }), false, "after 6h it may speak again");
   assert.equal(isRepeatIncident([{ ...posted[0], creator: 427360 }], a, { botUserId: BOT, nowMs }), false, "a person quoting it doesn't count");
-  assert.equal(isRepeatIncident(posted, "twist queue: turn for x running > 30min", { botUserId: BOT, nowMs }), false, "non-incident alerts never dedupe");
+  assert.equal(isRepeatIncident(posted, "Comms queue: turn for x running > 30min", { botUserId: BOT, nowMs }), false, "non-incident alerts never dedupe");
   assert.equal(incidentKey(b), incidentKey(b2));
 });
 
@@ -631,6 +634,21 @@ test("muted: queued items in a muted peer drain as skipped:muted with no turn an
   assert.equal(queue.get("conv-msg:2").reason, "muted");
   assert.deepEqual(calls.turns, ["conv-msg:3"]);
   assert.equal(calls.reacts.some(([id]) => id !== "conv-msg:3"), false);
+});
+
+test("muted: an item queued for 482's muted peer is skipped as muted; one for its expired peer is answered", async () => {
+  const mutes = createMuteList({ path: fileURLToPath(new URL("./fixtures/contract/comms-muted.sample.json", import.meta.url)), log: () => {}, now: () => Date.parse("2026-12-11T13:00:00Z") });
+  const { queue, consumer, calls } = await harness({
+    classifyPeer: async () => "dm",
+    isMuted: (item) => mutes.isMuted(item.peerId),
+    items: [
+      baseItem("conv-msg:1", { peerId: "conv:0000000000007000a0000000000000fc" }),
+      baseItem("conv-msg:2", { peerId: "conv:0000000000007000a0000000000000fd" }),
+    ],
+  });
+  await drain(consumer);
+  assert.equal(queue.get("conv-msg:1").reason, "muted");
+  assert.deepEqual(calls.turns, ["conv-msg:2"]);
 });
 
 test("syncSkipReason: muted comes right after bot-sender", () => {

@@ -1,10 +1,11 @@
+import "./no-network.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   isCronMetaRecap,
   parseTarget,
   resolveOutboundTarget,
-  cleanTwistMarkup,
+  cleanCommsMarkup,
   buildTranscript,
   stripPreHeaderNarration,
   isBareCronFailureAlert,
@@ -21,9 +22,6 @@ import {
   advanceCursor,
   firstSightCursor,
   routingPeer,
-  channelDefaultRecipients,
-  replyAudience,
-  threadFallbackAudience,
 } from "../src/routing.js";
 
 const BOT = 634870; // Stacksbot
@@ -51,19 +49,28 @@ test("self-loop guard: Stacksbot's own posts are ignored", () => {
   assert.equal(isSelfAuthored(427360, BOT), false);
 });
 
-test("parseTarget parses thread/conv targets and aliases, rejects bad ones", () => {
-  assert.deepEqual(parseTarget("thread:123"), { kind: "thread", id: "123" });
-  assert.deepEqual(parseTarget("conv:456"), { kind: "conv", id: "456" });
-  assert.deepEqual(parseTarget("todoist-comms:thread:789"), { kind: "thread", id: "789" });
-  // aliases for conversations
-  assert.deepEqual(parseTarget("conversation:1367817"), { kind: "conv", id: "1367817" });
-  assert.deepEqual(parseTarget("todoist-comms:conversation:1367817"), { kind: "conv", id: "1367817" });
-  assert.deepEqual(parseTarget("dm:42"), { kind: "conv", id: "42" });
-  // bare id defaults to conversation
-  assert.deepEqual(parseTarget("1367817"), { kind: "conv", id: "1367817" });
-  assert.deepEqual(parseTarget("todoist-comms:1367817"), { kind: "conv", id: "1367817" });
-  assert.throws(() => parseTarget("user:1"));
-  assert.throws(() => parseTarget("thread:"));
+const PEER = "01a26df1bf15742eb486521d76ee92f7";
+
+test("targets: conv: or dm: and a peer, with or without todoist-comms:, is a conversation", () => {
+  for (const to of [`conv:${PEER}`, `dm:${PEER}`, `todoist-comms:conv:${PEER}`, `todoist-comms:dm:${PEER}`, ` conv:${PEER}\n`]) {
+    assert.deepEqual(parseTarget(to), { kind: "conv", id: PEER }, to);
+  }
+});
+
+test("targets: a thread target is refused, and the error says why", () => {
+  for (const to of [`thread:${PEER}`, `todoist-comms:thread:${PEER}`, "thread:7882650", "thread:"]) {
+    assert.throws(() => parseTarget(to), /threads are milestone 2/, to);
+  }
+});
+
+test("targets: only a 32-character lowercase hex peer is one", () => {
+  const bad = [
+    "conv:ChyCUp9UYyV81RghCT4za", // the API's own id: openclaw would lowercase it
+    `conv:${PEER.toUpperCase()}`, "1349360", "conv:1349360", `conv:${PEER}0`, `conv:${PEER.slice(1)}`, `conversation:${PEER}`,
+    PEER, "", "conv:", "user:1", `twist:conv:${PEER}`, `todoist-comms:todoist-comms:conv:${PEER}`, `conv:todoist-comms:${PEER}`, `Conv:${PEER}`, `conv: ${PEER}`, `xconv:${PEER}`, `conv:${PEER}\nconv:1`,
+    undefined, null,
+  ];
+  for (const to of bad) assert.throws(() => parseTarget(to), /invalid target/, String(to));
 });
 
 test("buildTranscript excludes the trigger and keeps the other items in order", () => {
@@ -79,6 +86,12 @@ test("buildTranscript excludes the trigger and keeps the other items in order", 
   const many = Array.from({ length: 20 }, (_, i) => ({ id: i, creator_name: "U", content: String(i) }));
   assert.equal(buildTranscript(many, 19, 5).length, 5);
   assert.deepEqual(buildTranscript(undefined, 1), []);
+});
+
+test("buildTranscript leaves out system rows and deleted ones, and counts its limit without them", () => {
+  const row = (id, over = {}) => ({ id, obj_index: id, creator_name: "U", content: String(id), system_message: null, deleted: false, ...over });
+  const rows = [row(4, { deleted: true }), row(3, { system_message: { type: "x" } }), row(2), row(1), row(0)];
+  assert.deepEqual(buildTranscript(rows, 9, 2).map((t) => t.content), ["1", "2"]);
 });
 
 test("stripPreHeaderNarration drops leaked run narration before a report header", () => {
@@ -134,7 +147,7 @@ test("fastAckDecision acknowledges only what the bot will actually answer", () =
   const NOW = 1_785_900_000_000;
   const SEC = NOW / 1000;
   const decide = (over) => fastAckDecision(
-    { kind: "thread", content: `[Bot](twist-mention://${BOT}) hi`, postedTs: SEC - 60, firstSightBacklog: false, ...over },
+    { kind: "thread", content: `[Bot](comms-mention://${BOT}) hi`, postedTs: SEC - 60, firstSightBacklog: false, ...over },
     { botUserId: BOT, nowMs: NOW, replayHorizonMs: HORIZON },
   );
   assert.equal(decide({}), "ack");                                     // fresh thread mention
@@ -261,18 +274,18 @@ test("buildTranscript keeps the NEWEST items in chronological order given a desc
   );
 });
 
-test("cleanTwistMarkup rewrites mention markup to @Name", () => {
+test("cleanCommsMarkup rewrites mention markup to @Name", () => {
   assert.equal(
-    cleanTwistMarkup("hey [Stacksbot](twist-mention://634870) vet [Acme](twist-group-mention://9)"),
+    cleanCommsMarkup("hey [Stacksbot](comms-mention://634870) vet [Acme](comms-group-mention://9)"),
     "hey @Stacksbot vet @Acme",
   );
-  assert.equal(cleanTwistMarkup("plain text"), "plain text");
-  assert.equal(cleanTwistMarkup(""), "");
+  assert.equal(cleanCommsMarkup("plain text"), "plain text");
+  assert.equal(cleanCommsMarkup(""), "");
 });
 
-test("content mention backstop matches twist-mention markup", () => {
-  assert.equal(contentMentionsBot("hey [Stacksbot](twist-mention://634870) help", BOT), true);
-  assert.equal(contentMentionsBot("hey [Hugh](twist-mention://427360)", BOT), false);
+test("content mention backstop matches comms-mention markup", () => {
+  assert.equal(contentMentionsBot("hey [Stacksbot](comms-mention://634870) help", BOT), true);
+  assert.equal(contentMentionsBot("hey [Hugh](comms-mention://427360)", BOT), false);
   assert.equal(contentMentionsBot("", BOT), false);
 });
 
@@ -285,6 +298,17 @@ test("newInboundItems returns only newer, non-self items in order", () => {
   ];
   const fresh = newInboundItems(items, 6, BOT);
   assert.deepEqual(fresh.map((i) => i.obj_index), [7, 9]);
+});
+
+test("newInboundItems drops system messages and deleted rows, not rows without those fields", () => {
+  const items = [
+    { obj_index: 1, creator: 427360, system_message: { type: "USER_ADDED" } },
+    { obj_index: 2, creator: 427360, system_message: "" },
+    { obj_index: 3, creator: 427360, deleted: true },
+    { obj_index: 4, creator: 427360, system_message: null, deleted: false },
+    { obj_index: 5, creator: 427360 },
+  ];
+  assert.deepEqual(newInboundItems(items, 0, BOT).map((i) => i.obj_index), [4, 5]);
 });
 
 test("advanceCursor takes the highest obj_index seen (including self posts)", () => {
@@ -301,7 +325,7 @@ test("firstSightCursor: pre-boot backlog is baselined, post-boot mention stays f
   const items = [
     { obj_index: 5, creator: 427360, posted_ts: 900, content: "old chatter" },
     { obj_index: 6, creator: 427360, posted_ts: 950, content: "more old chatter" },
-    { obj_index: 7, creator: 427360, posted_ts: 1100, content: "[Stacksbot](twist-mention://634870) u there?" },
+    { obj_index: 7, creator: 427360, posted_ts: 1100, content: "[Stacksbot](comms-mention://634870) u there?" },
   ];
   // boot/cutoff at 1000 → baseline to the last pre-boot item (6); the live mention (7) stays fresh
   const cursor = firstSightCursor(items, 0, 1000);
@@ -339,7 +363,7 @@ test("firstSightCursor: brand-new conversation — fresh first message at obj_in
   // which equals the conversation's read-marker. Folding that marker into the baseline
   // swallowed the very mention that created the conversation.
   const items = [
-    { obj_index: 0, creator: 427360, posted_ts: 1100, content: "[Stacksbot](twist-mention://634870) financial state?" },
+    { obj_index: 0, creator: 427360, posted_ts: 1100, content: "[Stacksbot](comms-mention://634870) financial state?" },
   ];
   const cursor = firstSightCursor(items, 0, 1000);
   assert.equal(cursor, -1);
@@ -349,7 +373,7 @@ test("firstSightCursor: brand-new conversation — fresh first message at obj_in
 test("firstSightCursor: read-marker above backlog does not swallow fresh items when items are present", () => {
   const items = [
     { obj_index: 5, creator: 427360, posted_ts: 900 }, // backlog
-    { obj_index: 6, creator: 427360, posted_ts: 1100, content: "[Stacksbot](twist-mention://634870) hi" }, // fresh
+    { obj_index: 6, creator: 427360, posted_ts: 1100, content: "[Stacksbot](comms-mention://634870) hi" }, // fresh
   ];
   // read-marker points at the latest item (6); baseline must still stop at the backlog (5)
   const cursor = firstSightCursor(items, 6, 1000);
@@ -358,96 +382,13 @@ test("firstSightCursor: read-marker above backlog does not swallow fresh items w
 });
 
 test("resolveOutboundTarget: explicit target wins, else falls back to defaultTo, else throws", () => {
-  assert.deepEqual(resolveOutboundTarget("thread:5", "conv:9"), { kind: "thread", id: "5" });
-  assert.deepEqual(resolveOutboundTarget("", "thread:7882650"), { kind: "thread", id: "7882650" });
-  assert.deepEqual(resolveOutboundTarget(undefined, "conv:9"), { kind: "conv", id: "9" });
-  assert.throws(() => resolveOutboundTarget("", ""));
-  assert.throws(() => resolveOutboundTarget(undefined, undefined));
-});
-
-test("channelDefaultRecipients: honors use_default_recipients + non-empty list", () => {
-  assert.deepEqual(channelDefaultRecipients({ use_default_recipients: true, default_recipients: [427360] }), [427360]);
-  assert.equal(channelDefaultRecipients({ use_default_recipients: false, default_recipients: [427360] }), null);
-  assert.equal(channelDefaultRecipients({ use_default_recipients: true, default_recipients: [] }), null);
-  assert.equal(channelDefaultRecipients({}), null);
-  assert.equal(channelDefaultRecipients(null), null);
-});
-
-// LIVE-OBSERVED BUG (thread 7951354): Hugh addressed a comment to Stacksbot ALONE
-// (`recipients: [634870]`) and the reply notified all 31 people in the thread. Twist's
-// comments/add documents `recipients` as defaulting to EVERYONE_IN_THREAD when omitted,
-// so a reply that says nothing blasts the thread. These pin the mirror-the-trigger rule.
-test("replyAudience: mirrors a trigger addressed to the bot alone back to its author only", () => {
-  assert.deepEqual(replyAudience({ recipients: [634870], senderId: 427360 }, 634870), { recipients: [427360], groups: [] });
-});
-
-test("replyAudience: keeps the trigger's other humans and drops the bot", () => {
-  assert.deepEqual(replyAudience({ recipients: [634870, 552266], senderId: 427360 }, 634870), { recipients: [552266, 427360], groups: [] });
-});
-
-test("replyAudience: does not list the author twice when the trigger already names them", () => {
-  assert.deepEqual(replyAudience({ recipients: [427360, 829885], senderId: 427360 }, 634870), { recipients: [427360, 829885], groups: [] });
-});
-
-// LIVE-OBSERVED BUG #2 (thread 8037224, 2026-09-08): Hugh again addressed the bot alone,
-// but this time Twist recorded the comment as `recipients:[634870] groups:[2]` — and the
-// reply went to all 21 people in the channel. Group 2 is the notify picker's "everyone who
-// replied or reacted": measured live, a 7-person channel's thread with 59 group-2 comments
-// still has only 5 participants, so it is a NARROW, thread-scoped audience. Group 1 is the
-// opposite — the EVERYONE_IN_THREAD default that grows every thread to channel size (thread
-// 7951354: 2 initial recipients, 31 participants after four group-1 replies). Refusing to
-// mirror group 2 therefore fell through to the widest audience there is. Twist accepts
-// `groups=[2]` on comments/add (verified live), so the reply carries the group verbatim.
-test("replyAudience: mirrors the replied-or-reacted pseudo-group instead of falling back to the channel", () => {
-  assert.deepEqual(replyAudience({ recipients: [634870], groups: [2], senderId: 427360 }, 634870), { recipients: [427360], groups: [2] });
-});
-
-// The most common human shape after `recipients:[n] groups:[]` — a mention left on the
-// picker's default chip. The author is the only user to add; the group does the rest.
-test("replyAudience: a group-only trigger mirrors the group plus its author", () => {
-  assert.deepEqual(replyAudience({ recipients: [], groups: [2], senderId: 427360 }, 634870), { recipients: [427360], groups: [2] });
-});
-
-// Real workspace groups (26331 is a New Biz group here) are documented `groups` values on
-// comments/add, so they mirror the same way. Dropping them would silently un-notify the
-// group; falling back would notify the whole channel instead.
-test("replyAudience: mirrors real workspace groups alongside the named users", () => {
-  assert.deepEqual(replyAudience({ recipients: [634870, 552266], groups: [26331], senderId: 427360 }, 634870), { recipients: [552266, 427360], groups: [26331] });
-  assert.deepEqual(replyAudience({ recipients: [], groups: [26331, 30355], senderId: 427360 }, 634870), { recipients: [427360], groups: [26331, 30355] });
-});
-
-// Group 1 IS the channel-wide fan-out; there is nothing narrower to mirror, and sending it
-// explicitly is unverified against the API. Null keeps the caller's fallback (which lands
-// on the same EVERYONE_IN_THREAD audience) in charge. An empty list on both halves is the
-// "notify nobody" shape (verified live: `recipients=[]` on comments/add records exactly
-// that) — a mention-only trigger gives no audience to mirror, so it also stays null.
-test("replyAudience: returns null for the channel-wide pseudo-group and for an empty audience", () => {
-  assert.equal(replyAudience({ recipients: [], groups: [1], senderId: 427360 }, 634870), null);
-  assert.equal(replyAudience({ recipients: [634870], groups: [1], senderId: 427360 }, 634870), null);
-  assert.equal(replyAudience({ recipients: [], groups: [], senderId: 427360 }, 634870), null);
-});
-
-// Twist may report `recipients` as the string EVERYONE, and queue items written before this
-// field existed carry none at all. Neither is a list to mirror: return null so the caller
-// keeps its existing channel-default fallback rather than inventing a narrower audience.
-test("replyAudience: returns null when there is no recipient list to mirror", () => {
-  assert.equal(replyAudience({ recipients: "EVERYONE", senderId: 427360 }, 634870), null);
-  assert.equal(replyAudience({ senderId: 427360 }, 634870), null);
-  assert.equal(replyAudience({}, 634870), null);
-  assert.equal(replyAudience(null, 634870), null);
-});
-
-test("replyAudience: normalizes ids to numbers, so a string id still matches the bot", () => {
-  assert.deepEqual(replyAudience({ recipients: ["634870", "552266"], groups: ["2"], senderId: "427360" }, 634870), { recipients: [552266, 427360], groups: [2] });
-});
-
-// A list we cannot read is a list we must not forward: Twist's comments/add rejects
-// anything that is not a user id in `recipients` (or a group id in `groups`), and the
-// mirror must fail SAFE — fall back to the old audience, never break delivery.
-test("replyAudience: refuses to mirror a list carrying anything that is not an id", () => {
-  assert.equal(replyAudience({ recipients: ["EVERYONE"], senderId: 427360 }, 634870), null);
-  assert.equal(replyAudience({ recipients: [634870, null], senderId: 427360 }, 634870), null);
-  assert.equal(replyAudience({ recipients: [634870], groups: ["EVERYONE"], senderId: 427360 }, 634870), null);
+  const other = "0000000000007000a000000000000001";
+  assert.deepEqual(resolveOutboundTarget(`conv:${PEER}`, `conv:${other}`), { kind: "conv", id: PEER });
+  assert.deepEqual(resolveOutboundTarget("", `conv:${other}`), { kind: "conv", id: other });
+  assert.deepEqual(resolveOutboundTarget(undefined, ` conv:${other} `), { kind: "conv", id: other });
+  assert.throws(() => resolveOutboundTarget("thread:5", `conv:${other}`), /milestone 2/, "a bad target never falls back");
+  assert.throws(() => resolveOutboundTarget("", ""), /no delivery target/);
+  assert.throws(() => resolveOutboundTarget(undefined, undefined), /no delivery target/);
 });
 
 test("routingPeer produces the documented session-key peer shapes", () => {
@@ -489,10 +430,16 @@ test("isCronMetaRecap: header-less 'already delivered' recaps are recognised, re
     // first sentence carried no completion word — only the delivery claim itself.
     "Observations Digest delivered to thread 7882650.",
     "Weekly report posted to twist:thread:7882650 as required.",
+    "Digest delivered to Comms.\n\nSummary: 3 fresh findings filed.",
+    "Digest delivered to Todoist Comms — all done.",
+    `Run complete. Weekly report sent to conv:${PEER}.`,
+    `Run complete. Weekly report sent to dm:${PEER}.`,
   ];
   for (const r of recaps) assert.equal(isCronMetaRecap(r), true, r.slice(0, 40));
 
   const keep = [
+    // A peer must be a whole one: a short hex id is no evidence.
+    "Run complete. Weekly report sent to conv:0123abcd.",
     // A real report: opens with the signature header.
     "# Observations Digest via [Stacksbot](https://app.notion.com/p/x)\n\nDelivered — already posted elsewhere? No: this IS the report.",
     // A one-line "nothing today" deliverable.
@@ -508,17 +455,4 @@ test("isCronMetaRecap: header-less 'already delivered' recaps are recognised, re
     null,
   ];
   for (const k of keep) assert.equal(isCronMetaRecap(k), false, String(k).slice(0, 40));
-});
-
-test("threadFallbackAudience: the thread's own addressees + creator, minus the bot, groups minus EVERYONE_IN_THREAD (live 2026-09-14 shape)", () => {
-  // thread 8047386 in _.Operations: recipients [Hugh, X], creator Y, no groups; the three announce posts went out as groups=[1] → 32 people
-  assert.deepEqual(threadFallbackAudience({ recipients: [427360, 952288], groups: [], creator: 854561 }, BOT), { recipients: [427360, 952288, 854561], groups: [] });
-  assert.deepEqual(threadFallbackAudience({ recipients: [427360, BOT, "427360"], groups: [1, 7], creator: BOT }, BOT), { recipients: [427360], groups: [7] });
-});
-
-test("threadFallbackAudience: nothing to address → pseudo-group 2 (replied or reacted), never group 1, never null", () => {
-  assert.deepEqual(threadFallbackAudience({ recipients: [], groups: [1], creator: BOT }, BOT), { recipients: [], groups: [2] });
-  assert.deepEqual(threadFallbackAudience({}, BOT), { recipients: [], groups: [2] });
-  assert.deepEqual(threadFallbackAudience(undefined, BOT), { recipients: [], groups: [2] });
-  assert.deepEqual(threadFallbackAudience({ recipients: "EVERYONE", groups: "x", creator: "nope" }, BOT), { recipients: [], groups: [2] });
 });

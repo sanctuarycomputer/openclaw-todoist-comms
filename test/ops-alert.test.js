@@ -1,3 +1,4 @@
+import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createOpsAlert } from "../src/ops-alert.js";
@@ -115,4 +116,35 @@ test("a conv target reads and posts to that conversation", async () => {
   assert.equal(await alert(TEXT), true);
   assert.deepEqual(calls.readRecent, [{ kind: "conv", id: 9 }]);
   assert.deepEqual(calls.post, [{ kind: "conv", id: 9, text: TEXT }]);
+});
+
+// ---- the per-call options (the DM reports, src/dm-reports.js)
+
+test("repeats: true posts a text the recent read would hold back, without reading", async () => {
+  const { alert, calls } = harness({ comments: [comment()] });
+  assert.equal(await alert(TEXT, { repeats: true }), true);
+  assert.equal(calls.post.length, 1);
+  assert.deepEqual(calls.readRecent, []);
+  assert.equal(await alert(TEXT), false, "for that call only");
+});
+
+for (const [want, returned, over] of [
+  ["posted", true, {}],
+  ["held", false, { comments: [comment()] }],
+  ["failed", true, { post: () => Promise.reject(new Error("503")) }],
+  ["failed", false, { target: () => { throw new Error("no defaultTo"); } }],
+]) {
+  test(`onResult gets "${want}" once, and the alert still resolves ${returned}`, async () => {
+    const { alert } = harness(over);
+    const got = [];
+    assert.equal(await alert(TEXT, { onResult: (r) => got.push(r) }), returned);
+    assert.deepEqual(got, [want]);
+  });
+}
+
+test("an onResult that throws is logged, and the alert still resolves", async () => {
+  const { alert, calls } = harness();
+  assert.equal(await alert(TEXT, { onResult: () => { throw new Error("boom"); } }), true);
+  assert.equal(calls.post.length, 1);
+  assert.match(calls.log.join(), /boom/);
 });

@@ -1,60 +1,22 @@
-// The delivery object handleTwistInbound hands to openclaw's dispatchReply. openclaw emits
+// The delivery object handleCommsInbound hands to openclaw's dispatchReply. openclaw emits
 // message_sent on this path only when delivery.observeMessageSent is set; that event is how
-// deliveries get counted. openclaw isn't installed here, so the four plugin-sdk modules
-// inbound.js reaches are stubbed with an in-thread loader hook (node:module registerHooks,
-// Node >=22.15); on older Node the file skips.
+// deliveries get counted. The openclaw modules inbound.js reaches are stubs (sdk-stubs.js).
+import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import module from "node:module";
+import { skip, stubSdk } from "./sdk-stubs.js";
 
-const canHook = typeof module.registerHooks === "function";
-const skip = canHook ? false : "needs node:module registerHooks (Node >=22.15)";
-
-const STUBS = {
-  "openclaw/plugin-sdk/channel-ingress-runtime": `
-    export function createChannelIngressResolver() { throw new Error("stub: admission is passed in"); }
-    export const defineStableChannelIngressIdentity = (x) => x;`,
-  "openclaw/plugin-sdk/inbound-envelope": `
-    export function resolveInboundRouteEnvelopeBuilderWithRuntime() {
-      return {
-        route: { agentId: "main", sessionKey: "agent:main:todoist-comms:direct:u1", accountId: "default" },
-        buildEnvelope: ({ body }) => ({ storePath: "/nonexistent", body }),
-      };
-    }`,
-  "openclaw/plugin-sdk/runtime-store": `
-    export function createPluginRuntimeStore({ errorMessage }) {
-      let rt = null;
-      return {
-        setRuntime: (r) => { rt = r; },
-        getRuntime: () => { if (!rt) throw new Error(errorMessage); return rt; },
-        clearRuntime: () => { rt = null; },
-      };
-    }`,
-  "openclaw/plugin-sdk/channel-config-helpers": `
-    export const createTopLevelChannelConfigAdapter = (o) => o;`,
-};
+const PEER = "01a26df1bf15742eb486521d76ee92f7";
 
 let inbound, runtimeStore;
-if (canHook) {
-  module.registerHooks({
-    resolve(spec, ctx, next) {
-      if (spec in STUBS) return { url: `stub:${spec}`, shortCircuit: true };
-      // A new SDK import fails here, loudly, instead of resolving to nothing.
-      if (spec.startsWith("openclaw/")) throw new Error(`unstubbed openclaw specifier: ${spec}`);
-      return next(spec, ctx);
-    },
-    load(url, ctx, next) {
-      if (url.startsWith("stub:")) return { format: "module", source: STUBS[url.slice(5)], shortCircuit: true };
-      return next(url, ctx);
-    },
-  });
+if (stubSdk()) {
   inbound = await import("../src/inbound.js");
   runtimeStore = await import("../src/runtime.js");
 }
 
-// One admitted DM through handleTwistInbound; returns what dispatchReply received, what was
-// posted to Twist, and what onDelivery heard.
-async function runDm() {
+// One admitted DM through handleCommsInbound; returns what dispatchReply received, what was
+// replied, and what onDelivery heard.
+async function runDm({ reply = async () => ({ messageId: "m" }) } = {}) {
   let captured;
   const posts = [];
   const deliveries = [];
@@ -65,12 +27,12 @@ async function runDm() {
       session: { recordInboundSession: () => {} },
     },
   });
-  await inbound.handleTwistInbound({
-    message: { kind: "conv", conversationId: 77, peerId: "u1", peerKind: "direct", isGroup: false, text: "hello" },
+  await inbound.handleCommsInbound({
+    message: { kind: "dm", conversationId: PEER, peerId: `dm:${PEER}`, peerKind: "direct", isGroup: false, messageId: "ChyCUp9yBneaJuL6eZhxV", senderId: 1000003, text: "hello" },
     account: { accountId: "default", botUserId: 1 },
     cfg: { session: {} },
     runtime: { log() {}, error() {} },
-    client: { addConversationMessage: async (id, body) => { posts.push([id, body]); return { id: 1 }; } },
+    reply: (peer, text) => { posts.push([peer, text]); return reply(); },
     verdict: { admit: true, commandAuthorized: false },
     onDelivery: (o) => deliveries.push(o),
   });
@@ -91,6 +53,26 @@ test("the delivery object gains only observeMessageSent", { skip }, async () => 
 test("a DM reply is still posted once, as written", { skip }, async () => {
   const { captured, posts, deliveries } = await runDm();
   await captured.delivery.deliver({ text: "hi there" });
-  assert.deepEqual(posts, [[77, "hi there"]]);
+  assert.deepEqual(posts, [[PEER, "hi there"]]);
   assert.deepEqual(deliveries, [{ delivered: true }]);
+});
+
+test("a reply that throws is heard as failed, so the turn runs again", { skip }, async () => {
+  const { captured, deliveries } = await runDm({ reply: async () => { throw new Error("503"); } });
+  await captured.delivery.deliver({ text: "hi there" });
+  assert.deepEqual(deliveries, [{ failed: true }]);
+});
+
+test("a reply that was held back is heard as suppressed, an empty payload not at all", { skip }, async () => {
+  const { captured, posts, deliveries } = await runDm({ reply: async () => ({ messageId: undefined, suppressed: true }) });
+  await captured.delivery.deliver({ text: "  " });
+  assert.deepEqual([posts, deliveries], [[], []]);
+  await captured.delivery.deliver("x");
+  assert.deepEqual(deliveries, [{ suppressed: "cron-alert" }]);
+});
+
+test("what openclaw gets about a DM: its hex peer in every field, and the API's message id", { skip }, async () => {
+  const { captured } = await runDm();
+  const { From, To, OriginatingTo, MessageSid } = captured.ctxPayload;
+  assert.deepEqual({ From, To, OriginatingTo, MessageSid }, { From: `todoist-comms:dm:${PEER}`, To: `todoist-comms:dm:${PEER}`, OriginatingTo: `dm:${PEER}`, MessageSid: "ChyCUp9yBneaJuL6eZhxV" });
 });

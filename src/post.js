@@ -1,0 +1,42 @@
+// The one way the plugin posts a message to Comms. No openclaw SDK import.
+import { fromPeer, newPostId } from "../comms-api/ids.js";
+import { isBareCronFailureAlert, stripPreHeaderNarration } from "./routing.js";
+
+/** The API's id of a peer's conversation, or a throw unless it is the bot's DM with someone in allowFrom. */
+export async function assertOwnersDm({ dms, owners, peer, signal }) {
+  const conversationId = fromPeer(peer);
+  const { dm, other, why } = await dms.check(conversationId, signal);
+  if (!dm || !owners.has(String(other))) {
+    throw new Error(`todoist-comms: conv:${peer} is not the owner's DM: nothing was sent (${why ?? "the other person is not in allowFrom"})`);
+  }
+  return conversationId;
+}
+
+/**
+ * Post `text` to a peer → `{ messageId }`, or `{ messageId: undefined, suppressed: true }` for the bare cron failure
+ * alert, which repeats a report (isBareCronFailureAlert). Throws when the target is refused, the request fails, or the
+ * answer doesn't show that the message landed, so a reply's turn runs again.
+ *
+ * `reply: true` is for a turn's reply only. Any other post has its id saved first (own-posts.js).
+ * The id is made here, once per post: the client's own retries carry it, and Comms then keeps one message.
+ * What is suppressed or cut is logged, so a message eaten by mistake can be found.
+ */
+export async function postToComms({ client, dms, owners, ownPosts, peer, text, reply, signal }) {
+  if (isBareCronFailureAlert(text)) {
+    console.warn(`[todoist-comms] suppressed bare cron failure alert to conv:${peer} (redundant with Job Failure Alert): ${String(text).slice(0, 160)}`);
+    return { messageId: undefined, suppressed: true };
+  }
+  const conversationId = await assertOwnersDm({ dms, owners, peer, signal });
+  const body = stripPreHeaderNarration(text);
+  if (body !== text) {
+    console.warn(`[todoist-comms] stripped ${text.length - body.length} chars of pre-header narration from post to conv:${peer}`);
+  }
+  const id = newPostId();
+  if (reply !== true) await ownPosts.add(id);
+  const answer = await client.addConversationMessage(conversationId, body, { id, signal });
+  // The client answers a 2xx that has no message with the post as sent, which has no obj_index.
+  if (answer.id !== id || !Number.isInteger(answer.obj_index)) {
+    throw new Error(`todoist-comms: Comms didn't confirm the post to conv:${peer}`);
+  }
+  return { messageId: id };
+}

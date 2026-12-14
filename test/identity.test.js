@@ -2,6 +2,7 @@
 // is gone, and the repo ships a README, the MIT LICENSE and a read-only CI workflow. index.js, setup-entry.js,
 // src/config.js, src/channel.js, src/runtime.js, src/inbound.js, src/outbound.js and src/monitor.js import the openclaw
 // SDK, which the suite cannot load, so they are read as text.
+import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -12,10 +13,20 @@ const json = (p) => JSON.parse(text(p));
 const ENV = ["TODOIST_API_TOKEN", "COMMS_WORKSPACE_ID", "COMMS_BOT_USER_ID", "COMMS_POLL_INTERVAL_MS", "COMMS_DEFAULT_TO"];
 const configuredState = async () => (await import("../configured-state.js")).hasCommsConfiguredState;
 
-test("483 I1: package.json is openclaw-todoist-comms 0.1.0-dev", () => {
+test("483 I1: package.json is openclaw-todoist-comms 0.1.0, and its package holds every file the plugin loads", () => {
   const pkg = json("package.json");
   assert.equal(pkg.name, "openclaw-todoist-comms");
-  assert.equal(pkg.version, "0.1.0-dev");
+  assert.equal(pkg.version, "0.1.0");
+  assert.deepEqual(pkg.files, ["index.js", "setup-entry.js", "configured-state.js", "src", "comms-api/client.js", "comms-api/ids.js", "openclaw.plugin.json", "README.md", "LICENSE"]);
+  // Every relative import from a packed file lands on a packed file.
+  const packed = pkg.files.flatMap((f) => (f === "src" ? readdirSync(new URL("src/", root)).map((x) => `src/${x}`) : [f])).filter((f) => f.endsWith(".js"));
+  for (const f of packed) {
+    // from "…", a bare import "…" and import("…"), in either quote.
+    for (const [, , to] of text(f).matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(["'])(\.[^"']+)\1/g)) {
+      const path = new URL(to, new URL(f, root)).href.slice(root.href.length);
+      assert.ok(packed.includes(path), `${f} imports ${path}`);
+    }
+  }
 });
 
 test("483 I2: the package's openclaw.channel is todoist-comms, labelled Todoist Comms", () => {
@@ -75,14 +86,36 @@ test("483 I5: the runtime entry, the channel object and the config section carry
   assert.match(text("src/config.js"), /export const SECTION_KEY = "todoist-comms";/);
 });
 
+// Comments that start a line. One after code stays in, so a "//" inside a string can't hide the rest of its line; such
+// a comment that names a banned thing fails a check, which is the safe side.
+const COMMENTS = /^\s*\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm;
+/** The text checks' files keep every template literal on one line, so a line that starts with // inside one can't be taken for a comment. */
+const oneLineTemplates = (f) => text(f).split("\n").flatMap((l, i) => ((l.match(/`/g) ?? []).length % 2 ? [`${f}:${i + 1}`] : []));
+
 test("483 I8: config.js reads exactly the five Comms env vars", () => {
-  // config.js imports the openclaw SDK, so its env reads are checked as text: every `process.env.X` and
-  // `envName: "X"` it holds, as a set, must be the manifest's five (I3b holds the manifest's list).
-  const config = text("src/config.js");
-  const read = new Set([...config.matchAll(/process\.env\.([A-Z0-9_]+)/g), ...config.matchAll(/envName: "([A-Z0-9_]+)"/g)].map((m) => m[1]));
-  assert.deepEqual([...read].sort(), [...ENV].sort());
-  // The token's env var is read through resolveSecret's one dynamic read.
-  assert.match(config, /return firstNonEmpty\(process\.env\[envName\]\);/);
+  // Read as text, so that a sixth read fails however it is written: every `process` and `env` in the code is listed, and
+  // every `envName` handed to resolveSecret's one dynamic read.
+  assert.deepEqual(oneLineTemplates("src/config.js"), []);
+  const config = text("src/config.js").replace(COMMENTS, "");
+  // resolveSecret is defined once and called once: a second call could bring a name in an object no line here spells.
+  assert.equal(config.match(/\bresolveSecret\b/g).length, 2);
+  const reads = [...config.matchAll(/\bprocess\b[^\s,);]*|(?<!process\.)\benv\b/g)].map((m) => m[0]);
+  assert.deepEqual(reads.sort(), ["process.env.COMMS_BOT_USER_ID", "process.env.COMMS_DEFAULT_TO", "process.env.COMMS_POLL_INTERVAL_MS", "process.env.COMMS_WORKSPACE_ID", "process.env[envName]"]);
+  // Every line that names envName, however it is written: a shorthand, a default or a quoted key would add a line.
+  assert.deepEqual(config.split("\n").filter((l) => /envName/.test(l)).map((l) => l.trim()), [
+    "function resolveSecret({ value, file, envName }) {",
+    "return firstNonEmpty(process.env[envName]);",
+    'const token = resolveSecret({ value: section.token, file: section.tokenFile, envName: "TODOIST_API_TOKEN" });',
+  ]);
+});
+
+test("483 I8b: clearing the channel's config clears every key its schema has, but enabled and tokenFile", () => {
+  // enabled is openclaw's own switch; tokenFile, a path and not a secret, stays, as in openclaw-twist.
+  const [, list] = /clearBaseFields: \[([^\]]*)\]/.exec(text("src/config.js"));
+  const cleared = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(cleared.includes("botUserIds"));
+  const keys = Object.keys(json("openclaw.plugin.json").channelConfigs["todoist-comms"].schema.properties);
+  assert.deepEqual(cleared.sort(), keys.filter((k) => !["enabled", "tokenFile"].includes(k)).sort());
 });
 
 test("483 I9: channel.js's meta, logger channel and not-configured error are todoist-comms", () => {
@@ -98,9 +131,10 @@ test("483 I9: channel.js's meta, logger channel and not-configured error are tod
   }
 });
 
-test("483 I10: monitor.js posts the Critical to criticalTarget(guards, account.defaultTo)", () => {
-  // D2b tests criticalTarget itself; this holds monitor.js, which the suite cannot load, to calling it.
-  assert.match(text("src/monitor.js"), /post: async \(text\) => \{\n\s*const \{ kind, id \} = criticalTarget\(guards, account\.defaultTo\);/);
+test("483 I10: posters.js posts the Critical to criticalTarget(guards, defaultTo), with the account's guards and defaultTo", () => {
+  // D2b tests criticalTarget itself, and posters.test.js where a Critical goes; this holds monitor.js to passing both.
+  assert.match(text("src/posters.js"), /post: async \(text\) => \{\n\s*const \{ kind, id \} = criticalTarget\(guards, defaultTo\);/);
+  assert.match(text("src/monitor.js"), /createPosters\(\{[^}]*\bguards,[^}]*\bdefaultTo: account\.defaultTo,/);
 });
 
 test("483 I7: inbound, outbound and the runtime store carry the todoist-comms channel id", () => {
@@ -134,6 +168,56 @@ test("483 I6: no Twist name in the identity files but comments citing openclaw-t
   assert.deepEqual(offending, []);
 });
 
+// What may still say Twist, each in the files named and nowhere else: what Stacksbot's failure-log selectors pin until
+// milestone 2, and the real name of its mute command.
+const PINNED = {
+  "src/consumer.js": ["# Twist Inbox via [Stacksbot]", "can't save its Twist inbox", "keeping up with Twist", "twist-inbox-"],
+  "src/failure-line.js": ["twist-inbox-"],
+  "src/loop-breaker.js": ["twist-inbox-", "scripts/twist-mute.mjs"],
+};
+
+test("485: no Twist name in src/ or index.js but the pinned strings, each in its own file, and comments citing openclaw-twist", () => {
+  const left = (f, body) => body.split("\n").flatMap((line, i) => {
+    let rest = line;
+    for (const s of PINNED[f] ?? []) rest = rest.replaceAll(s, "");
+    // Only a line that is all comment: one that opens with a block comment and goes on as code is code.
+    if (/^\s*(\/\/|\*(?!\/)|\/\*(?!.*\*\/\s*\S))/.test(line)) rest = rest.replaceAll("openclaw-twist", "");
+    return /twist/i.test(rest) ? [`${f}:${i + 1}: ${line.trim()}`] : [];
+  });
+  const files = ["index.js", ...readdirSync(new URL("src/", root), { recursive: true }).map((f) => `src/${f}`)];
+  assert.deepEqual(files.flatMap((f) => left(f, text(f))), []);
+  // A pin nobody uses any more goes from the list.
+  for (const [f, strings] of Object.entries(PINNED)) for (const s of strings) assert.ok(text(f).includes(s), `${f}: ${s}`);
+  // The check itself, on lines it must refuse.
+  for (const [f, line] of [["src/mutes.js", "// see scripts/twist-mute.mjs"], ["src/dms.js", 'const s = "twist-inbox-retry";'], ["src/dms.js", 'const s = "openclaw-twist";'], ["src/consumer.js", "log(`twist queue`);"], ["src/pages.js", '/* origin */ export const ORIGIN = "openclaw-twist";'], ["src/pages.js", ' */ const o = "openclaw-twist";']]) assert.equal(left(f, line).length, 1, line);
+  for (const line of ["// from openclaw-twist", " * from openclaw-twist", "/** from openclaw-twist */"]) assert.equal(left("src/pages.js", line).length, 0, line);
+});
+
+test("485: every call goes through the client: fetch is only ever handed to createCommsClient", () => {
+  const uses = (f) => text(f).replace(COMMENTS, "").split("\n").filter((l) => /\bfetch(Impl)?\b/.test(l)).map((l) => l.trim());
+  const files = ["index.js", "setup-entry.js", "configured-state.js", ...readdirSync(new URL("src/", root)).map((f) => `src/${f}`)];
+  const lines = files.flatMap((f) => uses(f).map((l) => [f, l]));
+  // A default for the injected fetch, and the one place each module hands it on.
+  const allowed = (l) => /^export async function \w+\(.*\bfetchImpl = fetch\b(?!\s*\().*\) \{$/.test(l) || /^const client = createCommsClient\(\{ [^}]*\bfetchImpl \}\);$/.test(l);
+  assert.deepEqual(lines.filter(([, l]) => !allowed(l)), []);
+  assert.deepEqual(lines.filter(([, l]) => l.startsWith("const client")).map(([f]) => f), ["src/monitor.js", "src/outbound.js"]);
+  // The check itself, on lines it must refuse.
+  for (const l of ["await fetchImpl(url);", "const r = await fetch(`${BASE}/x`);", "const f = fetchImpl;", "export async function x({ fetchImpl = fetch }) { fetch(1); }"]) assert.equal(allowed(l), false, l);
+});
+
+test("485: the Twist client is gone", async () => {
+  await assert.rejects(import("../src/twist-client.js"), { code: "ERR_MODULE_NOT_FOUND" });
+  const read = [...readdirSync(new URL("src/", root)).map((f) => `src/${f}`), "index.js", "setup-entry.js", "configured-state.js"].map(text).join("\n");
+  assert.doesNotMatch(read, /api\.twist\.com|markThreadRead|threads\/get|comments\/get/);
+});
+
+test("485: the README says what 0.1.0 does", () => {
+  const readme = text("README.md");
+  assert.match(readme, /\*\*Status: 0\.1\.0\.\*\*/);
+  assert.doesNotMatch(readme, /0\.1\.0-dev|until 0\.1\.0|read from 0\.1\.0|talks to the Twist API/);
+  for (const f of ["openclaw.plugin.json", "openclaw.comms.example.json5"]) assert.doesNotMatch(text(f), /from 0\.1\.0/, f);
+});
+
 test("483 W1: the webhook modules and their tests are gone", () => {
   const left = [
     ...readdirSync(new URL("src/", root)).filter((f) => /^webhook/.test(f)).map((f) => `src/${f}`),
@@ -146,6 +230,16 @@ test("483 W2: monitor.js and channel.js name no webhook and register no HTTP rou
   for (const f of ["src/monitor.js", "src/channel.js", "src/config.js"]) {
     assert.doesNotMatch(text(f), /webhook|registerHttpRoute|registerPluginHttpRoute|WithPluginRoute|tracePath|TRACE_FILE/i, f);
   }
+});
+
+test("483 W2c: of openclaw's runtime, monitor.js uses its config and its logging, and nothing else", () => {
+  // A list of what is allowed, so a new use is a choice someone makes here: a webhook, a tool or a session reached through
+  // the runtime fails whatever it is called.
+  assert.deepEqual(oneLineTemplates("src/monitor.js"), []);
+  const source = text("src/monitor.js").replace(COMMENTS, "");
+  const uses = [...source.matchAll(/\bcore\b(?!")(\??\.\w+|[^\n]*)/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(uses)].sort(), [" = getCommsRuntime();", ".config", ".logging"]);
+  assert.equal(source.match(/getCommsRuntime\b/g).length, 2, "imported once and called once");
 });
 
 test("483 W2b: monitor.js passes no failure sink", () => {

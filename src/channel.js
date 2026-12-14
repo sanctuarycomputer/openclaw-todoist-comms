@@ -1,7 +1,5 @@
 // The Todoist Comms ChannelPlugin object (forked from openclaw-twist), shared by the runtime entry (index.js) and the
 // lightweight setup entry (setup-entry.js).
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
 import { createChatChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import {
   runStoppablePassiveMonitor,
@@ -13,13 +11,7 @@ import { commsConfigAdapter, resolveCommsAccount, resolveRequireMention } from "
 import { commsOutbound } from "./outbound.js";
 import { monitorCommsProvider } from "./monitor.js";
 import { createCursorStore } from "./state.js";
-
-const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const STATE_DIR = join(PLUGIN_ROOT, ".state");
-const STATE_FILE = join(STATE_DIR, "cursors.json");
-// Durable ingestion queue — lives alongside the cursors file so both survive (or are
-// lost) together; the cursor is only a refetch bound, the queue is the delivery record.
-const QUEUE_FILE = join(STATE_DIR, "queue.json");
+import { CURSORS_FILE, OWN_POSTS_FILE, QUEUE_FILE } from "./paths.js";
 
 export const meta = {
   id: "todoist-comms",
@@ -46,7 +38,7 @@ async function startCommsAccount(ctx) {
   const statusSink = ctx.setStatus
     ? createAccountStatusSink({ accountId: ctx.accountId, setStatus: ctx.setStatus })
     : undefined;
-  const cursors = createCursorStore(STATE_FILE, { log: (m) => ctx.log?.info?.(`[${ctx.accountId}] todoist-comms: ${m}`) });
+  const cursors = createCursorStore(CURSORS_FILE, { log: (m) => ctx.log?.info?.(`[${ctx.accountId}] todoist-comms: ${m}`) });
   await cursors.load(Date.now());
   ctx.log?.info?.(`[${ctx.accountId}] starting Todoist Comms poller (workspace ${account.workspaceId})`);
   await runStoppablePassiveMonitor({
@@ -60,6 +52,7 @@ async function startCommsAccount(ctx) {
         statusSink,
         cursors,
         queuePath: QUEUE_FILE,
+        ownPostsPath: OWN_POSTS_FILE,
       }),
   });
 }
@@ -72,6 +65,7 @@ export const commsPlugin = createChatChannelPlugin({
     reload: { configPrefixes: ["channels.todoist-comms"] },
     config: {
       ...commsConfigAdapter,
+      isEnabled: (account) => account.enabled !== false,
       isConfigured: (account) => account.configured,
       hasConfiguredState: ({ cfg }) => resolveCommsAccount(cfg).configured,
       describeAccount: (account) => ({

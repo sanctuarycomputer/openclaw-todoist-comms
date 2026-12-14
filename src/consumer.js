@@ -10,7 +10,7 @@ export const HIGH_WATER = 50;
 export const HUNG_TURN_ALERT_MS = 30 * 60_000;
 // Ops alerts about the inbox itself open with the report header (the Observe sensor skips its own output by it)
 // and say in plain words what is affected and who is waiting (Stacksbot reader contract, 2026-09-29: the
-// full-disk night posted 11 "twist queue: … persist failed for conv-msg:… — stranded until restart" lines
+// full-disk night posted 11 alerts of the old queue's, each a "… persist failed for conv-msg:… — stranded until restart" line,
 // about old backlog nobody was waiting on).
 export const ALERT_HEADER = "# Twist Inbox via [Stacksbot](https://app.notion.com/p/329131fea2c780718aa8f222b25c76e8)";
 const ago = (ms) => {
@@ -158,9 +158,9 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
 
   // Best-effort reaction: never let a reaction failure (network blip, sync throw from a
   // misbehaving injected `react`, etc.) block the transition/reply/alert that must follow it.
-  async function safeReact(item, verb, emoji) {
+  async function safeReact(item, verb, emoji, signal) {
     try {
-      await react(item, verb, emoji);
+      await react(item, verb, emoji, ...(signal === undefined ? [] : [signal]));
     } catch (err) {
       log(`reaction ${verb}:${emoji} failed for ${item.id}: ${String(err)}`);
     }
@@ -226,9 +226,9 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
    * an in-place apology to the sender, and an ops alert. Shared by the retries-exhausted
    * branch of settle() and the poison-orphan branch of recoverOrphans().
    */
-  async function deadLetter(item, errText, attempts) {
+  async function deadLetter(item, errText, attempts, signal) {
     const at = now();
-    await safeReact(item, "add", "❌");
+    await safeReact(item, "add", "❌", signal);
     await queue.transition(item.id, { state: "failed", lastError: errText }, now());
     await replyInPlace(item, "I hit an error answering this and have exhausted retries — it's been flagged for review.").catch(() => {});
     const alerted = await alert(deadLetterAlertText(item, attempts, errText)).then((r) => r !== false, () => true);
@@ -288,10 +288,10 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
         }
         return;
       }
-      // THE TURN SUCCEEDED — the reply is already on Twist. Everything from here is
+      // THE TURN SUCCEEDED — the reply is already in Comms. Everything from here is
       // record-keeping, and it is deliberately NOT covered by the retry path above: if
       // marking the item done fails (disk full, etc.), requeueing it would re-run the turn
-      // and post a SECOND reply. Leave it "processing" instead; boot recovery probes Twist,
+      // and post a SECOND reply. Leave it "processing" instead; boot recovery probes Comms,
       // finds our reply, and settles it as done without re-dispatching.
       try {
         await safeReact(item, "remove", "⏳");
@@ -299,7 +299,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
         await queue.transition(item.id, { state: "done" }, now());
       } catch (err) {
         log(`turn for ${item.id} (${item.peerId}) succeeded but recording it failed — leaving in "processing" for boot recovery (NOT retrying: the reply already went out): ${String(err)}`);
-        await safeAlert(`twist queue: item ${item.id} (${item.peerId}) answered but could not be recorded done: ${String(err).slice(0, 300)}`);
+        await safeAlert(`Comms queue: item ${item.id} (${item.peerId}) answered but could not be recorded done: ${String(err).slice(0, 300)}`);
       }
     } finally {
       inFlight.delete(item.peerId);
@@ -369,10 +369,11 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
         const answered = await probe(item).catch((err) => { log(`probe failed for ${item.id}: ${String(err)}`); return false; });
         // The original claim added ⏳; that reaction cycle never completed normally, so
         // clear it here regardless of outcome (otherwise it leaks forever on the done
-        // branch, or gets double-added when the requeued item is retried).
-        await safeReact(item, "remove", "⏳");
+        // branch, or gets double-added when the requeued item is retried). With no signal (null): recovery runs once per
+        // process, so a stop must not leave the ⏳ on a message it found answered.
+        await safeReact(item, "remove", "⏳", null);
         if (answered) {
-          await safeReact(item, "add", "✅");
+          await safeReact(item, "add", "✅", null);
           await queue.transition(item.id, { state: "done" }, now());
           log(`boot recovery: ${item.id} -> done (reply found)`);
           continue;
@@ -382,7 +383,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
         // crash loop that also blocks its peer. Dead-letter it like any other exhausted item.
         if ((item.attempts ?? 0) >= MAX_ATTEMPTS) {
           log(`boot recovery: ${item.id} -> dead-lettered (poison: ${item.attempts} attempts, process died mid-turn)`);
-          await deadLetter(item, `orphaned mid-turn after ${item.attempts} attempts (process died during the turn)`, item.attempts);
+          await deadLetter(item, `orphaned mid-turn after ${item.attempts} attempts (process died during the turn)`, item.attempts, null);
           continue;
         }
         await queue.transition(item.id, { state: "queued", nextAttemptAt: 0 }, now());

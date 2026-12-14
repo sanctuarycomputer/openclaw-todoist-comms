@@ -1,8 +1,8 @@
 // Wakes for Stacksbot's Urgent runner. The plugin's hard limits (the loop breaker, the bot
 // filter) keep acting and alerting on their own; these files only tell the runner what they
 // did. The loop breaker's wake says no DM was posted (its Critical goes to Comms, and the runner's
-// anchor is a Twist DM). The bot filter writes bots-comms.json for the watcher's signal 3 and no wake: a dropped
-// bot message is not a loop (twist-plugin-402).
+// anchor is not a Comms DM). The bot filter writes bots-comms.json for the watcher's signal 3 and no wake: a dropped
+// bot message is not a loop (openclaw-twist ticket 402).
 //
 // CONTRACT: stacksbot docs/contracts/urgent.md, version 1.2, with comms-channel 1.0 §8-§9. Directory
 // $OPENCLAW_STATE_DIR/urgent (no env var: nothing is written).
@@ -83,5 +83,5 @@ export function writeBots(ids, { env = process.env, nowMs = Date.now(), fs = nod
   }
 }
 
-/** The queue's peer id (`conv:<id>` or `thread:<id>`) → the Urgent subject (`comms:conv:<id>`, urgent 1.2). */
+/** The queue's peer id (`conv:<hex>` or `thread:<hex>`) → the Urgent subject (`comms:conv:<hex>`, urgent 1.2). */
 export const subjectOfPeer = (peerId) => `comms:${String(peerId)}`;

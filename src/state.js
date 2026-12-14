@@ -1,9 +1,9 @@
-// Cursor persistence for the Twist channel. The cursor (highest obj_index swept per
+// Cursor persistence for the Comms channel. The cursor (highest obj_index swept per
 // thread / conversation) is a REFETCH BOUND only — dedup and the delivery guarantee
 // live in the queue store (queue.js), which records every item id ever enqueued. The
 // cursor advances only after a sweep's items are durably enqueued (see producer.js).
-// For threads the producer ALSO advances the bot's own Twist read marker after
-// sweeping (a scale bound so the unread-threads list can't grow unbounded).
+// The producer ALSO marks the conversation read in Comms after sweeping it (a scale
+// bound, so the unread list can't grow unbounded).
 import { readFile, rename, mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -18,6 +18,7 @@ export function createCursorStore(filePath, { log } = {}) {
   let data = { threads: {}, conversations: {} };
   let loaded = false;
   let writeChain = Promise.resolve();
+  const moving = new Map(); // a cursor being saved -> its write
 
   /**
    * @param {number} [now] epoch ms, used only to name a quarantined corrupt file.
@@ -82,6 +83,8 @@ export function createCursorStore(filePath, { log } = {}) {
     if (!loaded) throw new Error("comms cursor store used before load()");
   }
 
+  const isCursor = (v) => Number.isInteger(v) && v >= -1;
+
   return {
     load,
     /** @returns {boolean} true if this thread/conv has never been seen. */
@@ -89,19 +92,39 @@ export function createCursorStore(filePath, { log } = {}) {
       ensureLoaded();
       return data[kind][String(id)] === undefined;
     },
+    /** @returns {number|"bad"} -Infinity at first sight; "bad" when the file holds anything but an integer from -1 up. */
     getCursor(kind, id) {
       ensureLoaded();
       const v = data[kind][String(id)];
-      return v === undefined ? -Infinity : v;
+      if (v === undefined) return -Infinity;
+      return isCursor(v) ? v : "bad";
     },
+    /**
+     * Move the cursor up, never down, and not over a bad one: that is a person's to fix.
+     * @returns {Promise<boolean>} whether this call moved it. A write that fails rejects and puts the cursor back, so
+     *   the next poll reads the same page again and nothing that waits for the save is skipped. Two polls can run at
+     *   once, so a call waits for an earlier one on the same cursor, and fails with it.
+     */
     async setCursor(kind, id, objIndex) {
       ensureLoaded();
-      if (!Number.isFinite(objIndex)) return;
-      const cur = data[kind][String(id)];
-      if (cur === undefined || objIndex > cur) {
-        data[kind][String(id)] = objIndex;
-        await persist();
+      const key = String(id);
+      const slot = `${kind} ${key}`;
+      while (moving.has(slot)) await moving.get(slot);
+      const cur = data[kind][key];
+      if (!Number.isFinite(objIndex) || !(cur === undefined || (isCursor(cur) && objIndex > cur))) return false;
+      data[kind][key] = objIndex;
+      const write = persist();
+      moving.set(slot, write);
+      try {
+        await write;
+      } catch (err) {
+        if (cur === undefined) delete data[kind][key];
+        else data[kind][key] = cur;
+        throw err;
+      } finally {
+        moving.delete(slot);
       }
+      return true;
     },
   };
 }

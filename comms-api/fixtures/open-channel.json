@@ -1,0 +1,68 @@
+{
+  "seq": 6,
+  "request": {
+    "method": "GET",
+    "path": "conversations/get",
+    "query": {
+      "workspace_id": 1000002,
+      "limit": 100
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "alt-svc": "<value>",
+      "connection": "<value>",
+      "content-encoding": "<value>",
+      "content-type": "application/json",
+      "date": "<value>",
+      "referrer-policy": "<value>",
+      "server": "<value>",
+      "strict-transport-security": "<value>",
+      "transfer-encoding": "<value>",
+      "vary": "<value>",
+      "via": "<value>",
+      "x-amz-cf-id": "<value>",
+      "x-amz-cf-pop": "<value>",
+      "x-cache": "<value>",
+      "x-content-type-options": "<value>",
+      "x-frame-options": "<value>",
+      "x-web-version": "<value>"
+    },
+    "body": [
+      {
+        "id": "ChyCUpovAnjzoi4zyt1ep",
+        "workspace_id": 1000002,
+        "creator": 1000003,
+        "created_ts": 1600000001,
+        "last_active_ts": 1600000001,
+        "title": "<text>",
+        "private": false,
+        "message_count": 0,
+        "version": 1,
+        "hashed_id": "<text>",
+        "member_permissions": {},
+        "user_ids": [
+          1000003,
+          1000001
+        ],
+        "admin_user_ids": [
+          1000003
+        ],
+        "current_user_capabilities": {
+          "can_edit_settings": true,
+          "can_send_messages": true,
+          "can_add_members": true,
+          "can_manage": false
+        },
+        "archived": false,
+        "muted_until_ts": null,
+        "snippet": "<text>",
+        "snippet_creators": [],
+        "last_message": null,
+        "last_obj_index": -1
+      }
+    ]
+  }
+}

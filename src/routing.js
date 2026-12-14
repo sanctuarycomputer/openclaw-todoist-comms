@@ -1,36 +1,28 @@
-// Pure routing logic for the Twist channel. No SDK or network coupling so it can
+// Pure routing logic for the Comms channel. No SDK or network coupling so it can
 // be unit-tested in isolation. These functions decide WHETHER and HOW Stacksbot
-// should respond to a given Twist unread item, and how to advance read cursors.
+// should respond to a given Comms unread item, and how to advance read cursors.
 
-/** Twist mention markup for a user id, e.g. `[Name](twist-mention://634870)`. */
+/** Comms mention markup for a user id, e.g. `[Name](comms-mention://634870)`. */
 export function mentionMarker(botUserId) {
-  return `twist-mention://${botUserId}`;
+  return `comms-mention://${botUserId}`;
 }
 
 /**
- * Parse an outbound target string into {kind,id}. Accepts (optionally prefixed
- * with "todoist-comms:", contract comms-channel 1.0 §6):
- *   - "thread:<id>"                          → a channel thread
- *   - "conv:<id>" / "conversation:<id>" / "dm:<id>" → a conversation (DM/group DM)
- *   - bare "<id>" (digits)                   → defaults to a conversation
+ * Parse an outbound target into {kind,id}: "conv:<peer>" or "dm:<peer>", with or without "todoist-comms:" in front
+ * (contract comms-channel 1.0 §6). The peer is the conversation's id as 32 lowercase hex characters (§4).
  */
 export function parseTarget(to) {
   const raw = String(to).trim().replace(/^todoist-comms:/, "");
-  if (/^\d+$/.test(raw)) return { kind: "conv", id: raw }; // bare id → conversation
-  const sep = raw.indexOf(":");
-  const kindRaw = sep >= 0 ? raw.slice(0, sep) : "";
-  const id = sep >= 0 ? raw.slice(sep + 1) : "";
-  if (id) {
-    if (kindRaw === "thread") return { kind: "thread", id };
-    if (kindRaw === "conv" || kindRaw === "conversation" || kindRaw === "dm") return { kind: "conv", id };
-  }
-  throw new Error(`todoist-comms: invalid target "${to}" (expected thread:<id>, conv:<id>, conversation:<id>, dm:<id>, or a bare conversation id)`);
+  if (raw.startsWith("thread:")) throw new Error(`todoist-comms: can't send to "${to}": threads are milestone 2`);
+  const id = /^(?:conv|dm):([0-9a-f]{32})$/.exec(raw)?.[1];
+  if (!id) throw new Error(`todoist-comms: invalid target "${to}" (expected conv:<peer>, the conversation's id as 32 lowercase hex characters)`);
+  return { kind: "conv", id };
 }
 
 /**
  * Resolve the outbound target: an explicit `to` wins; otherwise fall back to the
  * channel's configured `defaultTo`. Throws if neither is present.
- * @returns {{kind:"thread"|"conv", id:string}}
+ * @returns {{kind:"conv", id:string}}
  */
 export function resolveOutboundTarget(to, defaultTo) {
   const raw = to == null ? "" : String(to).trim();
@@ -40,15 +32,15 @@ export function resolveOutboundTarget(to, defaultTo) {
   throw new Error("todoist-comms: no delivery target and no channels.todoist-comms.defaultTo configured");
 }
 
-/** Rewrite Twist mention markup `[Name](twist-mention://id)` to readable `@Name`. */
-export function cleanTwistMarkup(text) {
+/** Rewrite Comms mention markup `[Name](comms-mention://id)` to readable `@Name`. */
+export function cleanCommsMarkup(text) {
   if (!text) return "";
-  return text.replace(/\[([^\]]+)\]\(twist-(?:group-)?mention:\/\/\d+\)/g, "@$1");
+  return text.replace(/\[([^\]]+)\]\(comms-(?:group-)?mention:\/\/\d+\)/g, "@$1");
 }
 
 /**
  * Classify a conversation (DM) by participant count.
- * Twist conversations carry a `user_ids` array; 2 participants (bot + one human)
+ * Comms conversations carry a `user_ids` array; 2 participants (bot + one human)
  * is a 1:1 DM, more is a group DM.
  * @returns {"dm"|"groupdm"}
  */
@@ -57,7 +49,7 @@ export function classifyConversation(participantCount) {
 }
 
 /**
- * Backstop mention check against raw content, independent of Twist's
+ * Backstop mention check against raw content, independent of Comms'
  * `direct_mention` flag. Used to corroborate the flag and to catch mentions in
  * fetched message bodies.
  */
@@ -87,21 +79,16 @@ export function shouldRespondToThread({ directMention }) {
 }
 
 /**
- * Build a transcript (chronological, excluding the trigger item) of recent items
- * so the agent gets surrounding context, not just the single trigger message.
- * Input order is NOT trusted: the bare comments/get / conversation_messages/get
- * calls return DESCENDING (newest first), so the items are sorted by obj_index
- * before windowing — otherwise `.slice(-limit)` keeps the OLDEST slice of the
- * fetch and the agent loses exactly the most recent context. Items lacking
- * obj_index all tie at 0, so for them the stable sort preserves input order —
- * chronology is only guaranteed when obj_index is present (Twist always sets it).
+ * Build a transcript (chronological, excluding the trigger item) of recent messages, so the agent gets the
+ * surrounding context, not just the one it answers. System rows and deleted ones are left out.
+ * The rows come newest first (pages.js), so they are sorted by obj_index before the newest `limit` are taken.
  * @param {Array<{id:any,obj_index?:number,creator_name?:string,content?:string}>} items
  * @param {string|number} triggerId  id of the item being dispatched (excluded)
  */
 export function buildTranscript(items, triggerId, limit = 15) {
   return [...(items ?? [])]
     .sort((a, b) => (a.obj_index ?? 0) - (b.obj_index ?? 0))
-    .filter((it) => String(it.id) !== String(triggerId))
+    .filter((it) => isMessage(it) && String(it.id) !== String(triggerId))
     .slice(-limit)
     .map((it) => ({ name: it.creator_name, content: it.content }));
 }
@@ -269,140 +256,18 @@ export function turnDeliveryVerdict(outcomes) {
   return { delivered: false, retry: null }; // no payloads at all — not this failure mode
 }
 
-/** Twist's pseudo-group for the EVERYONE_IN_THREAD audience on comments (see replyAudience). */
-const EVERYONE_IN_THREAD_GROUP = 1;
-
-/** Channel default recipients to notify, or null to use Twist's default. */
-export function channelDefaultRecipients(channel) {
-  if (channel && channel.use_default_recipients && Array.isArray(channel.default_recipients) && channel.default_recipients.length) {
-    return channel.default_recipients;
-  }
-  return null;
-}
-
-/** Twist's pseudo-group for "everyone who replied or reacted" — narrow, thread-scoped. */
-const REPLIED_OR_REACTED_GROUP = 2;
-
-/**
- * Who a post that has NO trigger to mirror should notify — an agent-initiated post in a
- * thread: a cron delivery, or an agent-to-agent announce step (a coding session or
- * sub-agent finishing). Until 0.5.11 these omitted `recipients`, and Twist's comments/add
- * default is EVERYONE_IN_THREAD (pseudo-group 1, channel-wide): live 2026-09-14 three
- * announce posts in a 32-member channel's thread each notified all 32 (`groups=[1]`)
- * while the human replies in the same thread correctly notified one person.
- *
- * The thread's own audience is the narrow, obvious choice: `recipients` (the users the
- * thread was addressed to) plus its creator (Twist never lists you among your own
- * recipients), minus the bot, plus the thread's `groups` verbatim — except pseudo-group 1,
- * which is the very fan-out being avoided. When that leaves nothing, fall back to
- * pseudo-group 2 ("everyone who replied or reacted"), which Twist accepts on comments/add
- * (verified live for replyAudience) and stays thread-scoped. Never null: this IS the
- * fallback, so an unexpected shape degrades to group 2 rather than to everyone.
- *
- * @param {{recipients?: unknown, groups?: unknown, creator?: unknown}} thread
- * @param {number|string} botUserId
- * @returns {{recipients: number[], groups: number[]}}
- */
-export function threadFallbackAudience(thread, botUserId) {
-  const bot = userId(botUserId);
-  const recipients = [];
-  const seen = new Set();
-  const add = (raw) => {
-    const id = userId(raw);
-    if (id === null || id === bot || seen.has(id)) return;
-    seen.add(id);
-    recipients.push(id);
-  };
-  if (Array.isArray(thread?.recipients)) for (const raw of thread.recipients) add(raw);
-  add(thread?.creator);
-  const groups = [];
-  if (Array.isArray(thread?.groups)) {
-    for (const raw of thread.groups) {
-      const id = userId(raw);
-      if (id === null || id === EVERYONE_IN_THREAD_GROUP || groups.includes(id)) continue;
-      groups.push(id);
-    }
-  }
-  if (!recipients.length && !groups.length) groups.push(REPLIED_OR_REACTED_GROUP);
-  return { recipients, groups };
-}
-
-/** A Twist user id as a number, or null if the value is not one. */
-function userId(value) {
-  if (typeof value === "number") return Number.isInteger(value) ? value : null;
-  if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value);
-  return null;
-}
-
-/**
- * Who a reply should notify, mirroring the post that triggered it — or null when that
- * post's audience cannot be mirrored.
- *
- * Twist's `comments/add` defaults `recipients` to EVERYONE_IN_THREAD — everyone ever
- * mentioned anywhere in the thread, which in practice grows every thread to channel size —
- * so a reply that omits the field blasts the whole channel even when the mention that
- * summoned it was addressed to the bot alone. Mirror the trigger instead, BOTH halves:
- *
- * - `recipients`: the users it notified, plus its author (Twist never lists you among your
- *   own recipients, but you are obviously party to the exchange), minus the bot.
- * - `groups`: forwarded verbatim. A comment left on the notify picker's default chip
- *   records its audience here and leaves the user list empty; `groups` is a documented
- *   comments/add field, so the reply can say the same thing. Two ids are Twist's own
- *   pseudo-groups, absent from groups/get:
- *     2 = "everyone who replied or reacted" — NARROW and thread-scoped (measured live: a
- *         7-person channel's thread with 59 group-2 comments has 5 participants). Twist
- *         accepts `groups=[2]` on comments/add, verified live, so it mirrors like any other.
- *     1 = EVERYONE_IN_THREAD — the channel-wide fan-out (threads with a group-1 reply sit at
- *         channel size). There is nothing narrower to mirror and sending it explicitly is
- *         unverified, so it yields null and the caller's fallback (the same audience) rules.
- *
- * Null means "no information", leaving the caller's own fallback in charge; it never means
- * "notify nobody". Anything unexpected in either list also yields null, so a shape we did
- * not anticipate falls back to the previous behavior rather than building a request Twist
- * rejects — a rejected post fails the turn and dead-letters an answer that would otherwise
- * have been delivered. An empty list on both halves is Twist's own "notify nobody" shape;
- * with nothing to mirror it is null too.
- *
- * @param {{recipients?: number[]|string, groups?: number[], senderId?: number|string}} trigger
- * @param {number|string} botUserId
- * @returns {{recipients: number[], groups: number[]}|null}
- */
-export function replyAudience(trigger, botUserId) {
-  if (!Array.isArray(trigger?.recipients)) return null;
-  const rawGroups = trigger.groups ?? [];
-  if (!Array.isArray(rawGroups)) return null;
-  if (!trigger.recipients.length && !rawGroups.length) return null;
-  const bot = userId(botUserId);
-  const recipients = [];
-  const seen = new Set();
-  for (const raw of trigger.recipients) {
-    const id = userId(raw);
-    if (id === null) return null; // unrecognized member — don't guess, fall back
-    if (id === bot || seen.has(id)) continue;
-    seen.add(id);
-    recipients.push(id);
-  }
-  const groups = [];
-  for (const raw of rawGroups) {
-    const id = userId(raw);
-    if (id === null) return null;
-    if (id === EVERYONE_IN_THREAD_GROUP) return null; // already the widest audience
-    if (!groups.includes(id)) groups.push(id);
-  }
-  const author = userId(trigger.senderId);
-  if (author !== null && author !== bot && !seen.has(author)) recipients.push(author);
-  return recipients.length || groups.length ? { recipients, groups } : null;
-}
-
 /** True when a message/comment was authored by Stacksbot itself (self-loop guard). */
 export function isSelfAuthored(creatorId, botUserId) {
   return String(creatorId) === String(botUserId);
 }
 
+/** Whether a row is a message somebody wrote and Comms still shows: not a system row, not deleted. */
+export const isMessage = (row) => (row.system_message ?? null) === null && row.deleted !== true;
+
 /**
- * Given fetched items (comments or conversation_messages) and the last-processed
- * cursor, return the new, non-self items in chronological order. Twist orders by
- * monotonically increasing `obj_index` per thread/conversation.
+ * Given fetched conversation_messages and the last-processed cursor, return the new
+ * ones a person wrote, in chronological order: not the bot's own, not a system message,
+ * not a deleted one. Comms numbers them by `obj_index`, rising by one per conversation.
  * @param {Array<{obj_index:number, creator:any}>} items
  * @param {number} cursorObjIndex  last processed obj_index (-Infinity for none)
  * @param {string|number} botUserId
@@ -411,6 +276,7 @@ export function newInboundItems(items, cursorObjIndex, botUserId) {
   return items
     .filter((it) => typeof it.obj_index === "number" && it.obj_index > cursorObjIndex)
     .filter((it) => !isSelfAuthored(it.creator, botUserId))
+    .filter(isMessage)
     .sort((a, b) => a.obj_index - b.obj_index);
 }
 
@@ -447,11 +313,11 @@ export function firstSightCursor(items, fallbackObjIndex, freshSinceTs) {
 }
 
 /**
- * Build the OpenCLAW routing peer for the envelope/session-key builder.
- * Session-key shapes (per channel-routing docs):
- *   dm       → direct  : agent:<id>:todoist-comms:dm:<convId>      (persistent, option A)
- *   groupdm  → group   : agent:<id>:todoist-comms:group:conv:<id>  (respond on mention)
- *   thread   → group   : agent:<id>:todoist-comms:group:thread:<id> (separate per thread)
+ * Build the OpenCLAW routing peer for the envelope/session-key builder. Milestone 1 builds only the first
+ * (contract comms-channel 1.0 §5); the group shapes are for milestone 2. `<peer>` is the 32-hex peer.
+ *   dm       → direct  : agent:<id>:todoist-comms:direct:dm:<peer>  (persistent, option A)
+ *   groupdm  → group   : agent:<id>:todoist-comms:group:conv:<peer>
+ *   thread   → group   : agent:<id>:todoist-comms:group:thread:<id>
  * @param {{ kind:"dm"|"groupdm"|"thread", conversationId?:string|number, threadId?:string|number }} p
  * @returns {{ peerKind:"direct"|"group", peerId:string, isGroup:boolean }}
  */
@@ -481,7 +347,7 @@ const META_RECAP_MAX_CHARS = 1500;
 // the cron delivery re-posted "✅ Batch Grade Creative Network done — posted the run
 // summary to G3D: Hiring thread 7080480" four seconds after the job's own summary.
 const META_RECAP_OPENER = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:(?:Delivered|Run complete|Understood|Got it|Digest delivered|Report delivered|Summary delivered|Already (?:posted|delivered)|The (?:report|digest|summary|message)(?:'s| is| was| has been)? already)\b|[^\n—–-]{0,80}?\b(?:done|complete|completed|finished)\b\s*[—–:-]\s*(?:posted|delivered|already|report (?:already )?(?:posted|delivered)|summary (?:already )?(?:posted|delivered)))/iu;
-const META_RECAP_EVIDENCE = /\b(already (been )?(posted|delivered)|delivered to (the )?(correct|designated|deliver[- ]to)|posted to (the )?(correct|designated|deliver[- ]to)|Deliver[- ]To (target|thread|field|destination)|delivered — |delivered to twist|twist:thread:\d+|thread:? ?\d{6,})/i;
+const META_RECAP_EVIDENCE = /\b(already (been )?(posted|delivered)|delivered to (the )?(correct|designated|deliver[- ]to)|posted to (the )?(correct|designated|deliver[- ]to)|Deliver[- ]To (target|thread|field|destination)|delivered — |delivered to (todoist )?comms\b|(?:conv|dm):[0-9a-f]{32}\b|thread:? ?\d{6,})/i;
 
 /**
  * True for a header-less cron final message whose first paragraph says the real
@@ -496,7 +362,7 @@ export function isCronMetaRecap(text) {
   if (!META_RECAP_EVIDENCE.test(first)) return false;
   if (META_RECAP_OPENER.test(first)) return true;
   // Live 2026-09-05 14:03Z: "✅ <job> done — grading run complete for this cycle. Delivered
-  // to Twist thread 7080480 …" — the completion clause and the delivery evidence sat in
+  // to <the service> thread 7080480 …" — the completion clause and the delivery evidence sat in
   // different sentences. A first SENTENCE that declares completion, with delivery evidence
   // anywhere in the (short) first paragraph, is the same recap.
   const firstSentence = first.split(/(?<=[.!])\s+/)[0];

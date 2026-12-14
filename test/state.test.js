@@ -1,9 +1,10 @@
 // test/state.test.js — cursor store durability. The cursor is "only" a refetch bound, but
 // a corrupt file that throws on load boot-loops the account, and a torn write can hand the
 // producer a cursor that never existed.
+import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCursorStore } from "../src/state.js";
@@ -79,4 +80,49 @@ test("a missing cursor file is not an error (fresh install)", async () => {
   await store.load(T0);
   assert.equal(store.isFirstSight("threads", 1), true);
   assert.equal(store.getCursor("threads", 1), -Infinity);
+});
+
+test("a cursor that is not an integer from -1 up reads as bad, not as first sight, and is never written over", async () => {
+  for (const bad of ["x", "3", 1.5, null, -2, true, [3]]) {
+    const path = freshPath();
+    writeFileSync(path, JSON.stringify({ threads: {}, conversations: { a: bad, b: -1, c: 0 } }));
+    const store = createCursorStore(path);
+    await store.load(T0);
+    assert.equal(store.isFirstSight("conversations", "a"), false, JSON.stringify(bad));
+    assert.equal(store.getCursor("conversations", "a"), "bad", JSON.stringify(bad));
+    assert.deepEqual([store.getCursor("conversations", "b"), store.getCursor("conversations", "c")], [-1, 0]);
+    await store.setCursor("conversations", "a", 99);
+    await store.setCursor("conversations", "c", 1);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).conversations, { a: bad, b: -1, c: 1 });
+  }
+});
+
+test("setCursor says whether it moved the cursor, and a write that fails leaves it where it was", async () => {
+  const dir = tempDir("commsc-");
+  const path = join(dir, "state", "cursors.json");
+  const store = createCursorStore(path);
+  await store.load();
+  assert.equal(await store.setCursor("conversations", "p", 3), true);
+  assert.equal(await store.setCursor("conversations", "p", 3), false);
+  assert.equal(await store.setCursor("conversations", "p", 2), false);
+  assert.equal(await store.setCursor("conversations", "p", -Infinity), false);
+  rmSync(path);
+  mkdirSync(join(path, "x"), { recursive: true });
+  await assert.rejects(store.setCursor("conversations", "p", 4));
+  await assert.rejects(store.setCursor("conversations", "new", 4));
+  assert.deepEqual([store.getCursor("conversations", "p"), store.isFirstSight("conversations", "new")], [3, true]);
+  rmSync(path, { recursive: true });
+  assert.equal(await store.setCursor("conversations", "p", 4), true);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).conversations, { p: 4 });
+});
+
+test("setCursor: three at once on one cursor go one after another; one that fails fails those behind it", async () => {
+  const path = join(tempDir("commsc-"), "cursors.json");
+  const store = createCursorStore(path);
+  await store.load();
+  const first = store.setCursor("conversations", "p", 3);
+  first.then(() => { rmSync(path); mkdirSync(join(path, "x"), { recursive: true }); }); // every later write fails
+  const all = await Promise.allSettled([first, store.setCursor("conversations", "p", 4), store.setCursor("conversations", "p", 5)]);
+  assert.deepEqual(all.map((r) => r.status), ["fulfilled", "rejected", "rejected"]);
+  assert.equal(store.getCursor("conversations", "p"), 3);
 });

@@ -1,44 +1,38 @@
 // Poll-based monitor. Thin wiring layer over the durable ingestion pipeline:
 //
-//   producer.pollOnce()  → sweeps Twist unreads and ENQUEUES everything new (transport only)
+//   producer.pollOnce()  → sweeps the unread DMs and ENQUEUES everything new (transport only)
 //   consumer.tick()      → claims queued items, applies policy, runs the agent turn
 //   queue.prune(now)     → tombstones long-finished items
 //
 // The old at-most-once path (cursor advanced before dispatch, fire-and-forget
 // dispatch, no retry) lived here and lost messages six different ways. It is gone:
 // the cursor is now only a refetch bound, and the queue file is the delivery record.
-// This module owns nothing but the effects the consumer needs (network, config,
-// SDK) — all decision logic lives in producer.js / consumer.js / routing.js.
-import { createTwistClient, conversationParticipantCount } from "./twist-client.js";
+// This module owns nothing but the effects the consumer needs (config, SDK): all decision logic lives in
+// producer.js / consumer.js / routing.js, and every post and reaction in posters.js.
+import { createCommsClient } from "../comms-api/client.js";
+import { fromPeer } from "../comms-api/ids.js";
 import { resolveCommsAccount } from "./config.js";
-import {
-  classifyConversation,
-  contentMentionsBot,
-  routingPeer,
-  buildTranscript,
-  resolveOutboundTarget,
-  turnDeliveryVerdict,
-  fastAckDecision,
-  replyAudience,
-} from "./routing.js";
-import { admissionVerdict, handleTwistInbound } from "./inbound.js";
-import { postToTwist } from "./outbound.js";
+import { contentMentionsBot, routingPeer, buildTranscript, turnDeliveryVerdict, fastAckDecision } from "./routing.js";
+import { admissionVerdict, handleCommsInbound } from "./inbound.js";
 import { createQueueStore } from "./queue.js";
 import { createProducer } from "./producer.js";
+import { createDms, ownersOf, postableTo, startNotes } from "./dms.js";
+import { createDmReports } from "./dm-reports.js";
+import { createOwnPosts } from "./own-posts.js";
+import { createPosters } from "./posters.js";
+import { readNewest } from "./pages.js";
 import { createBotSenders } from "./bot-senders.js";
 import { createMuteList, muteFilePath } from "./mutes.js";
-import { createCriticalNotifier, createLoopBreaker, criticalTarget } from "./loop-breaker.js";
+import { createLoopBreaker } from "./loop-breaker.js";
 import { createConsumer, REPLAY_HORIZON_MS } from "./consumer.js";
-import { createOpsAlert } from "./ops-alert.js";
 import { CYCLE_DEADLINE_MS, composeCycleSignal } from "./cycle.js";
 import { getCommsRuntime } from "./runtime.js";
 
-const ITEM_FETCH_LIMIT = 30;
-// On first sight of a thread/conv, items posted within this window before boot still
-// count as "fresh" (answerable) — covers an @mention sent while the bot was down for a
+// On first sight of a DM, items posted within this window before boot still
+// count as "fresh" (answerable) — covers a message sent while the bot was down for a
 // deploy/restart/short outage. Older items are enqueued but marked firstSightBacklog and
 // skipped by the consumer. Sized to span a realistic outage (not just a deploy): a
-// 10-minute window silently swallowed thread mentions that landed during longer downtime.
+// 10-minute window silently swallowed messages that landed during longer downtime.
 const FIRST_SIGHT_GRACE_MS = 2 * 60 * 60 * 1000;
 
 /**
@@ -66,7 +60,7 @@ const FIRST_SIGHT_GRACE_MS = 2 * 60 * 60 * 1000;
  */
 const QUEUE_STORES = new Map(); // queuePath -> { store, ready, recovery, inFlight, log }
 
-function acquireQueueStore(queuePath, log) {
+function acquireQueueStore(queuePath, log, now) {
   let entry = QUEUE_STORES.get(queuePath);
   if (entry) {
     entry.log = log; // a restart brings a fresh logger; the store keeps writing to the live one
@@ -76,7 +70,7 @@ function acquireQueueStore(queuePath, log) {
   entry.store = createQueueStore(queuePath, { log: (m) => entry.log?.(m) });
   // Cache the load PROMISE (not its result) so two concurrent starts share one load; evict
   // on failure so a transient IO fault doesn't wedge the account until process restart.
-  entry.ready = entry.store.load(Date.now()).catch((err) => {
+  entry.ready = entry.store.load(now()).catch((err) => {
     QUEUE_STORES.delete(queuePath);
     throw err;
   });
@@ -88,9 +82,14 @@ function acquireQueueStore(queuePath, log) {
  * @param {object} p
  * @param {object} p.cursors  loaded cursor store (refetch bound only)
  * @param {string} p.queuePath  path to the durable queue file (sibling of the cursors file)
+ * @param {string} p.ownPostsPath  path to the list of the bot's posts that are not replies (own-posts.js); it must be
+ *   the one outbound.js writes, or a tool send counts as a reply after a restart
+ * @param {typeof fetch} [p.fetchImpl]
+ * @param {() => number} [p.now]
+ * @param {object} [p.env]  names the folder of the files shared with Stacksbot ($OPENCLAW_STATE_DIR)
  * @returns {Promise<{stop: () => void}>}
  */
-export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath }) {
+export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, ownPostsPath, fetchImpl = fetch, now = Date.now, env = process.env }) {
   const core = getCommsRuntime();
   const cfg = config ?? core.config.current();
   const account = resolveCommsAccount(cfg);
@@ -98,11 +97,12 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     throw new Error("todoist-comms: not configured (need token, workspaceId, botUserId in channels.todoist-comms)");
   }
   if (!queuePath) throw new Error("todoist-comms: queuePath is required (durable ingestion queue)");
-  const client = createTwistClient({ token: account.token, workspaceId: account.workspaceId });
-  const botUserId = account.botUserId;
+  if (!ownPostsPath) throw new Error("todoist-comms: ownPostsPath is required (the posts recovery must not take for replies)");
+  const client = createCommsClient({ token: account.token, workspaceId: account.workspaceId, fetchImpl });
+  const { botUserId, loopGuards: guards } = account;
   const log = (m) => runtime.log?.(`[todoist-comms] ${m}`);
   // Anything posted at/after this (seconds) is "fresh" on first sight; older is backlog.
-  const freshSinceTs = Math.floor((Date.now() - FIRST_SIGHT_GRACE_MS) / 1000);
+  const freshSinceTs = Math.floor((now() - FIRST_SIGHT_GRACE_MS) / 1000);
 
   let stopped = false;
   let timer = null;
@@ -115,270 +115,127 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   const lifecycle = new AbortController();
   abortSignal?.addEventListener?.("abort", () => lifecycle.abort(), { once: true });
 
-  const queueEntry = acquireQueueStore(queuePath, log);
+  const queueEntry = acquireQueueStore(queuePath, log, now);
   await queueEntry.ready;
   const queue = queueEntry.store;
-  // Process-lived (the producer is rebuilt per cycle): holds the cached workspace bot set.
-  const botSenders = createBotSenders({ client, log, allowBots: account.config.allowBots === true });
+  for (const note of startNotes(account)) log(note);
+
+  // These outlive the producer, which is rebuilt per cycle: each holds what it has learned or said so far.
+  const owners = ownersOf(account.config);
+  const dms = createDms({ client, botUserId, log, now });
+  const botSenders = createBotSenders({ client, log, now, env, allowBots: account.config.allowBots === true, botUserIds: account.config.botUserIds });
   // The shared mute list (Spend Guard + loop breaker). Re-read cheaply on change, so an
   // unmute in the file takes effect within seconds without a restart.
-  const guards = account.loopGuards;
-  const mutes = createMuteList({ path: muteFilePath(process.env), neverMute: guards.neverMute, log });
+  const mutes = createMuteList({ path: muteFilePath(env), neverMute: guards.neverMute, log, now });
+  const ownPosts = createOwnPosts({ path: ownPostsPath, log, now });
+  const { alert, critical, apology, reply, react, probe } = createPosters({ client, dms, owners: postableTo(account.config), ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal });
+  const reports = createDmReports({ alert, owners, botSenders, log, now });
+  // Monitor-lived: a restart resets the windows (at most one more window of turns); the
+  // mutes it writes persist in the file.
+  const loopBreaker = createLoopBreaker({ mutes, notify: critical, config: guards.loopBreaker, log, now, env });
 
   // ---------------------------------------------------------------- helpers
 
-  // Conversation kind never changes for a given conversation, so this cache is
-  // process-lived (not per-cycle): classifyPeer is called per item, and refetching
-  // the conversation for every queued message would multiply poll cost.
-  // Only SUCCESSFUL lookups are cached — a transient failure must not poison the
-  // classification forever — and a failed lookup THROWS so the consumer requeues the
-  // item with backoff instead of guessing a kind and mis-routing (a wrong "dm" would
-  // bypass the group mention requirement; a wrong "groupdm" would drop a real DM).
-  const peerKindCache = new Map();
-  async function participantKind(convId, signal = abortSignal) {
-    const key = String(convId);
-    if (peerKindCache.has(key)) return peerKindCache.get(key);
-    let conv;
-    try {
-      conv = await client.getConversation(convId, signal);
-    } catch (err) {
-      log(`participant lookup failed for conv ${convId}: ${String(err)}`);
-      throw err;
-    }
-    const kind = classifyConversation(conversationParticipantCount(conv));
-    peerKindCache.set(key, kind);
-    return kind;
-  }
-
-  // Fetch thread title + channel name + prior-comment transcript for agent context.
-  async function fetchThreadContext(threadId, channelId, comments, triggerId) {
-    let threadTitle;
-    let channelName;
-    try {
-      threadTitle = (await client.getThread(threadId, abortSignal))?.title;
-    } catch (err) {
-      log(`thread meta failed ${threadId}: ${String(err)}`);
-    }
-    try {
-      if (channelId != null) channelName = (await client.getChannel(channelId, abortSignal))?.name;
-    } catch (err) {
-      log(`channel meta failed ${channelId}: ${String(err)}`);
-    }
-    return { threadTitle, channelName, transcript: buildTranscript(comments, triggerId) };
-  }
-
-  // "Conversation so far" must be STRICTLY PRIOR to the trigger. selectClaimable claims the
-  // OLDEST queued item, so same-peer siblings still in the queue are FUTURE messages — each
-  // gets its own turn, in order, with its own prior context. Already-answered earlier items
-  // are fine to include (they come from the same fresh fetch and are what the human sees);
-  // the trigger itself is dropped by buildTranscript.
-  const strictlyPrior = (items, item) => items.filter((it) => (it.obj_index ?? 0) < item.objIndex);
-
-  async function buildContext(item) {
-    if (item.kind === "conv") {
-      const messages = (await client.getConversationMessages(item.conversationId, { limit: ITEM_FETCH_LIMIT, signal: abortSignal })) ?? [];
-      return { transcript: buildTranscript(strictlyPrior(messages, item), item.messageId) };
-    }
-    // A thread-post item has objIndex 0 (it IS the opening post), so it correctly gets no
-    // prior comments.
-    const comments = (await client.getThreadComments(item.threadId, { limit: ITEM_FETCH_LIMIT, signal: abortSignal })) ?? [];
-    return await fetchThreadContext(item.threadId, item.channelId, strictlyPrior(comments, item), item.messageId);
+  /**
+   * "Conversation so far" must be STRICTLY PRIOR to the trigger. selectClaimable claims the
+   * OLDEST queued item, so same-peer siblings still in the queue are FUTURE messages — each
+   * gets its own turn, in order, with its own prior context. Already-answered earlier items
+   * are fine to include (they come from the same fresh fetch and are what the human sees).
+   */
+  async function transcriptBefore(item) {
+    const rows = await readNewest(client, fromPeer(item.conversationId), abortSignal);
+    return buildTranscript(rows.filter((row) => row.obj_index < item.objIndex), item.messageId);
   }
 
   /**
-   * Queue item → the normalized message `handleTwistInbound` documents.
-   * `kind` is "thread" for both thread comments and the thread's opening post.
-   * NOTE: `message.peerId` is the SESSION routing key from routingPeer (dm:<id> /
-   * conv:<id> / thread:<id>) — deliberately not `item.peerId`, which is the queue's
-   * coarser per-peer concurrency key.
+   * Queue item → the normalized message `handleCommsInbound` documents.
+   * NOTE: `message.peerId` is the SESSION routing key from routingPeer (dm:<peer>) — deliberately not
+   * `item.peerId`, which is the queue's per-peer concurrency key (conv:<peer>).
    */
-  async function toNormalizedMessage(item, { withContext = false } = {}) {
-    const kind = item.kind === "conv" ? await participantKind(item.conversationId) : "thread";
-    const peer = routingPeer({ kind, conversationId: item.conversationId, threadId: item.threadId });
-    const context = withContext ? await buildContext(item) : {};
-    return {
-      messageId: String(item.messageId),
-      kind,
-      conversationId: item.conversationId,
-      threadId: item.threadId,
-      groupId: item.channelId,
-      peerKind: peer.peerKind,
-      peerId: peer.peerId,
-      isGroup: peer.isGroup,
-      senderId: item.senderId,
-      senderName: item.senderName,
-      // Who Twist notified about this post; the reply mirrors it (see replyAudience).
-      // Both halves: a default-audience comment carries its audience in `groups`.
-      recipients: item.recipients ?? null,
-      groups: item.groups ?? null,
-      text: item.content,
-      timestamp: item.postedTs ? item.postedTs * 1000 : Date.now(),
-      directMention: contentMentionsBot(item.content, botUserId),
-      // Twist context for the agent:
-      threadTitle: context.threadTitle,
-      channelName: context.channelName,
-      transcript: context.transcript,
-    };
-  }
+  const toNormalizedMessage = (item, transcript) => ({
+    messageId: item.messageId,
+    kind: "dm",
+    conversationId: item.conversationId,
+    ...routingPeer({ kind: "dm", conversationId: item.conversationId }),
+    senderId: item.senderId,
+    senderName: item.senderName,
+    text: item.content,
+    timestamp: item.postedTs ? item.postedTs * 1000 : now(),
+    directMention: contentMentionsBot(item.content, botUserId),
+    transcript,
+  });
 
   // ---------------------------------------------------- injected consumer effects
 
-  const classifyPeer = (item) => participantKind(item.conversationId);
+  // The producer queues nothing but DMs, and admission asks the gate again.
+  const classifyPeer = async () => "dm";
 
-  // Denials used to be logged by handleTwistInbound's drop path; now they short-circuit
-  // before dispatch. The logging lives in ONE place — the consumer's skip branch — which
-  // reports admission denials alongside backlog/no-mention skips in the same format.
-  const admission = async (item) =>
-    await admissionVerdict({
-      message: await toNormalizedMessage(item),
-      account,
-      cfg: core.config.current() ?? cfg,
-    });
+  // An item may have waited in the queue while the conversation or the config changed, so the plugin's own two rules are
+  // asked again before openclaw's. The consumer's skip branch logs every denial.
+  const admission = async (item) => {
+    const denied = (why) => ({ admit: false, admission: why, commandAuthorized: false });
+    const { dm, other } = await dms.check(fromPeer(item.conversationId), abortSignal);
+    if (!dm) return denied("not-a-dm");
+    if (item.senderId !== other) return denied("sender-not-in-dm");
+    if (!owners.has(String(item.senderId))) return denied("not-in-allowFrom");
+    return admissionVerdict({ message: toNormalizedMessage(item), account, cfg: core.config.current() ?? cfg });
+  };
 
   const runTurn = async (item, { commandAuthorized }) => {
-    const message = await toNormalizedMessage(item, { withContext: true });
+    const message = toNormalizedMessage(item, await transcriptBefore(item));
     log(`dispatching ${message.kind} ${message.peerId} from ${message.senderName}`);
     // A turn whose ONLY output was openclaw's incomplete_turn placeholder produced no
-    // answer. Delivery already dropped the placeholder (see handleTwistInbound), so the
+    // answer. Delivery already dropped the placeholder (see handleCommsInbound), so the
     // human sees nothing — and if we returned normally the consumer would record the item
     // `done` and the request would be gone. Fail instead: the item goes back on the retry
     // ladder (30s/2m/10m/1h…) and, only if every attempt burns, dead-letters loudly with
     // the in-place apology and the ops alert. Observed live: a transient flake consumed a
-    // user's thread mention, with the placeholder posted as if it were the reply.
+    // user's mention, with the placeholder posted as if it were the reply.
     const deliveries = [];
-    await handleTwistInbound({
+    await handleCommsInbound({
       message,
       account,
       cfg: core.config.current() ?? cfg,
       runtime,
-      client,
+      reply,
       statusSink,
       verdict: { admit: true, admission: "dispatch", commandAuthorized },
       onDelivery: (outcome) => deliveries.push(outcome),
     });
     const { retry } = turnDeliveryVerdict(deliveries);
     if (retry === "incomplete-turn") throw new Error("incomplete-turn fallback suppressed — retrying");
-    if (retry === "delivery-failed") throw new Error("reply delivery to Twist failed — retrying");
+    if (retry === "delivery-failed") throw new Error("reply delivery to Comms failed — retrying");
   };
-
-  // Boot recovery: did the bot already answer this item before the crash? True when a
-  // post of ours landed at/after the claim. Twist timestamps are seconds.
-  const probe = async (item) => {
-    const since = Math.floor((item.claimedAt ?? 0) / 1000);
-    const posts =
-      (item.kind === "conv"
-        ? await client.getConversationMessages(item.conversationId, { limit: ITEM_FETCH_LIMIT, signal: abortSignal })
-        : await client.getThreadComments(item.threadId, { limit: ITEM_FETCH_LIMIT, signal: abortSignal })) ?? [];
-    return posts.some((p) => String(p.creator) === String(botUserId) && (p.posted_ts ?? 0) >= since);
-  };
-
-  // Twist's reactions API addresses a conversation MESSAGE, a thread COMMENT, or a
-  // thread's OPENING POST (reactions/add|remove take thread_id as a first-class target),
-  // so every item kind we queue is reactable.
-  function reactionTarget(item) {
-    if (item.kind === "conv") return { messageId: Number(item.messageId) };
-    if (item.kind === "thread") return { commentId: Number(item.messageId) };
-    return { threadId: Number(item.threadId) }; // "thread-post": the opening post
-  }
-  // Best-effort: a reaction is cosmetic and must never fail (and thus retry) a turn.
-  async function react(item, verb, reaction, signal = abortSignal) {
-    const target = reactionTarget(item);
-    try {
-      if (verb === "add") await client.addReaction({ ...target, reaction }, signal);
-      else await client.removeReaction({ ...target, reaction }, signal);
-    } catch (err) {
-      log(`reaction ${verb} ${reaction} failed for ${item.id}: ${String(err)}`);
-    }
-  }
 
   // ---------------------------------------------------- injected producer effects
 
   /**
-   * Fast ack: the ⏳ that tells a human "seen" is added at INGESTION, not at claim.
+   * Fast ack: the ⏳ that tells a human "seen" is added at INGESTION, not at claim: the consumer takes one item per peer
+   * per tick, so a message behind others would wait that long for it.
    *
-   * The claim-time ⏳ is only as fast as the consumer reaches the item, and the consumer
-   * takes one item per peer per tick — so a mention landing in a thread with 15 unprocessed
-   * comments in front of it went unacknowledged for 15 ticks (over a minute at the default
-   * cadence). The product contract is ⏳ within ~5s of the mention, so it moves here.
+   * Only messages the bot would actually answer get one — an ack we don't honor is worse than none. The producer
+   * queues only such messages from a DM, so what is left to check is the age: paging forward from a stale cursor
+   * after a long outage can enqueue hundreds of items the consumer will immediately condemn as `stale`, and a reaction
+   * call each, in front of consumer.tick(), would be both a lie and a self-inflicted stall.
    *
-   * Only messages the bot would actually answer get one — an ack we don't honor is worse
-   * than none: any container where the bot is @mentioned, plus EVERY message in a 1:1 DM
-   * (DMs need no mention). A group DM message without a mention gets nothing.
+   * The consumer adds ⏳ again when it claims (a repeated reaction changes nothing) and its remove-⏳ → ✅ / ❌ clears
+   * this one. A SKIP has no reaction step of its own, so the consumer clears the ack there (see `wasFastAcked`).
    *
-   * The replay horizon is re-checked HERE, not just at claim time. Paging forward from a
-   * stale cursor after a long outage can enqueue hundreds of items the consumer will
-   * immediately condemn as `stale` — in a 1:1 DM (where no mention is needed) that is a
-   * reaction call each, run sequentially in front of consumer.tick(). Acking them would be
-   * both a lie and a self-inflicted stall.
-   *
-   * The consumer still adds ⏳ when it claims (safeReact tolerates the duplicate — Twist
-   * treats a repeated reaction from the same user as a no-op), and its normal remove-⏳ →
-   * ✅ / ❌ lifecycle clears this reaction with no extra bookkeeping. The one outcome with
-   * no reaction step of its own is a SKIP, so the consumer clears the ack there explicitly
-   * (see `wasFastAcked`) — an acknowledged mention must never be left wearing ⏳ forever.
+   * `signal` is the cycle's, not the account's: a hung reaction must end with that cycle's deadline.
    */
-  async function shouldFastAck(item, signal) {
-    const decision = fastAckDecision(item, { botUserId, nowMs: Date.now(), replayHorizonMs: REPLAY_HORIZON_MS });
-    if (decision !== "peer-kind") return decision === "ack";
-    return (await participantKind(item.conversationId, signal)) === "dm";
-  }
-  // NOTE: this is reached only from the producer, for items an authenticated fetch actually
-  // returned and that were durably enqueued.
-  // `signal` is the cycle's signal (threaded by producer.enqueueAcked), not the account's:
-  // both Twist calls below must be cancellable by that cycle's deadline, or a hung reaction
-  // holds the poll chain until the deadline race releases it.
-  async function fastAck(item, signal = abortSignal) {
-    if (!(await shouldFastAck(item, signal))) return;
-    await react(item, "add", "⏳", signal); // react() is already best-effort; the producer contains throws anyway
+  async function fastAck(item, signal) {
+    if (fastAckDecision(item, { botUserId, nowMs: now(), replayHorizonMs: REPLAY_HORIZON_MS }) !== "none") await react(item, "add", "⏳", signal);
   }
 
-  // An incident alert already in the thread within 6h is not posted again; a failed read never blocks it (ops-alert.js).
-  const alert = createOpsAlert({
-    target: () => resolveOutboundTarget(null, account.defaultTo),
-    readRecent: (kind, id) => (kind === "conv" ? client.getConversationMessages(id, { limit: 30 }) : client.getThreadComments(id, { limit: 30 })),
-    post: ({ kind, id, text }) => postToTwist({ client, kind, id, text }),
-    botUserId,
-    log,
-  });
-
-  // A Critical goes to criticalTo, or defaultTo when that is unset (criticalTarget, loop-breaker.js).
-  // If that post fails it still goes out, through the ordinary alert path.
-  const critical = createCriticalNotifier({
-    to: guards.criticalTo ?? account.defaultTo,
-    log,
-    fallback: alert,
-    post: async (text) => {
-      const { kind, id } = criticalTarget(guards, account.defaultTo);
-      return { ...(await postToTwist({ client, kind, id, text, botUserId })), kind };
-    },
-  });
-  // Monitor-lived: a restart resets the windows (at most one more window of turns); the
-  // mutes it writes persist in the file.
-  const loopBreaker = createLoopBreaker({ mutes, notify: critical, config: guards.loopBreaker, log });
-
-  // The dead-letter apology answers the same message the reply would have, so it owes the
-  // same audience: without this, an answer that fails notifies MORE people than one that
-  // succeeds — the exact fan-out this mirrors away from.
-  const replyInPlace = (item, text) =>
-    postToTwist({
-      client,
-      kind: item.kind === "conv" ? "conv" : "thread",
-      id: item.kind === "conv" ? item.conversationId : item.threadId,
-      text,
-      audience: replyAudience(item, botUserId) ?? undefined,
-    });
-
-  // Built PER CYCLE rather than once, so each cycle's Twist reads carry that cycle's
+  // Built PER CYCLE rather than once, so each cycle's reads carry that cycle's
   // deadline signal (see runCycle). The factory is pure closure construction — no I/O, no
-  // state of its own — so one allocation per poll is free; all durable state lives in the
-  // queue and cursor stores it is handed. Declared here rather than at the top of the
-  // function so `fastAck` (and the helpers it leans on) are already in scope.
+  // state of its own — so one allocation per poll is free.
   const makeProducer = (signal) =>
-    createProducer({ client, queue, cursors, botUserId, freshSinceTs, now: Date.now, log, abortSignal: signal, fastAck, botSenders, mutes });
+    createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal: signal, dms, admits: (senderId) => owners.has(String(senderId)), reports, fastAck, botSenders, mutes });
 
   const consumer = createConsumer({
-    queue, botUserId, now: Date.now, log,
-    classifyPeer, admission, runTurn, probe, react, alert, replyInPlace,
+    queue, botUserId, now, log,
+    classifyPeer, admission, runTurn, probe, react, alert, replyInPlace: apology,
     inFlight: queueEntry.inFlight, // shared across restarts — see QUEUE_STORES
     isBotSender: (item) => botSenders.isBot(item.senderId),
     isMuted: (item) => mutes.isMuted(item.peerId),
@@ -401,7 +258,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     await consumer.tick();
     // Pruning walks the whole queue and rewrites the file; it is housekeeping, not
     // latency-critical, so it rides the scheduled poll.
-    await queue.prune(Date.now());
+    await queue.prune(now());
     if (core.logging?.shouldLogVerbose?.()) {
       log(`poll #${cycle}: queue depth ${queue.nonTerminalCount()}, ${consumer.inFlightCount()} turn(s) in flight`);
     }
@@ -411,7 +268,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
    * Run one cycle under a hard wall-clock deadline.
    *
    * The composed signal cancels the producer's in-flight reads, which is where a stalling
-   * Twist API actually bites. The race is the backstop: it guarantees the exclusive chain
+   * Comms API actually bites. The race is the backstop: it guarantees the exclusive chain
    * is RELEASED at the deadline even if something the signal doesn't reach is slow, so a
    * single bad cycle can never stop the bot answering anyone.
    *
@@ -435,7 +292,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
       });
       await Promise.race([body, blown]);
       if (!done) {
-        // Loud on purpose: this means Twist stalled past two minutes, which is never normal
+        // Loud on purpose: this means Comms stalled past two minutes, which is never normal
         // and is the difference between "slow" and "the bot has gone quiet".
         log(
           `poll cycle #${cycle} exceeded the ${CYCLE_DEADLINE_MS}ms deadline — abandoning it and releasing the poll chain; the next cycle re-sweeps (cursor + queue dedup make that safe)`,
@@ -482,6 +339,11 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // done (the reply landed) or requeued. MUST complete before the first tick(), and must
   // run at most once per queue file per process — see QUEUE_STORES above for why an
   // in-process channel restart must NOT re-recover.
+  // Not for an account already stopped (the listeners above were too late to hear it): the next start recovers.
+  if (abortSignal?.aborted) {
+    shutdown();
+    return { stop: shutdown };
+  }
   if (!queueEntry.recovery) {
     queueEntry.recovery = consumer.recoverOrphans().catch((err) => {
       queueEntry.recovery = null; // let a later start retry recovery
@@ -489,6 +351,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     });
   }
   await queueEntry.recovery;
+  if (stopped) return { stop: shutdown };
 
   log(`polling workspace ${account.workspaceId} every ${account.pollIntervalMs}ms (bot ${botUserId})`);
   void loop();
