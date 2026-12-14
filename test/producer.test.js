@@ -175,7 +175,7 @@ test("mark read: an empty conversation is not marked, and a failed mark is logge
   const s = await setup(recorded(), { fail: { "conversations/mark_read": true } });
   await s.poll();
   assert.equal(s.queued().length, 3);
-  assert.equal(s.logs.filter((l) => /mark/.test(l) && /HTTP 500/.test(l)).length, 1);
+  assert.equal(s.logs.filter((l) => l.startsWith(`conv:${PEER} could not be marked read at 2: `)).length, 1);
 });
 
 test("mark read: a later page that fails still leaves the pages before it marked", async () => {
@@ -188,7 +188,8 @@ test("mark read: a later page that fails still leaves the pages before it marked
 
 test("system messages and deleted rows, and the bot's own, are never queued; the cursor passes them", async () => {
   const rows = [row(0, { creator: BOT }), row(1, { system_message: { type: "USER_ADDED" } }), row(2, { deleted: true }), row(3, { system_message: "" }), row(4), row(5, { system_message: undefined, deleted: undefined })];
-  const s = await setup({ [DM.id]: dmWith(OWNER, rows) });
+  // The bot is in allowFrom and not known as an agent, so only the own-row rule can drop its row.
+  const s = await setup({ [DM.id]: dmWith(OWNER, rows) }, { config: { allowFrom: [OWNER, BOT] }, fail: { "workspace_users/get": true } });
   await s.poll();
   assert.deepEqual(s.queued(), ["m4", "m5"]);
   assert.equal(s.cursor(), 5);

@@ -64,8 +64,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
    * the loop checks the abort signal, because on shutdown the items are already durable.
    */
   async function enqueueAcked(items) {
-    const wanted = await answerable(items.filter((it) => !queue.has(it.id)));
-    const fresh = wanted.filter((it) => !queue.has(it.id));
+    const fresh = (await answerable(items)).filter((it) => !queue.has(it.id));
     await queue.enqueueAll(fresh, now());
     // Unconditionally, including when we added nothing. The caller advances the cursor right after this returns, and
     // when two sweeps overlap (a cycle past its deadline still winding down) "we added nothing" can mean "the other
