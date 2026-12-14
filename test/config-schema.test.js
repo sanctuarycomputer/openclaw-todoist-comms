@@ -2,6 +2,7 @@
 // loop guards' defaults. openclaw validates `channels.todoist-comms` with this schema; the suite has no openclaw, so
 // a small draft-07 subset validator below checks it. It throws on any keyword it does not implement, so a schema
 // change that uses a new keyword fails here instead of passing unchecked.
+import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

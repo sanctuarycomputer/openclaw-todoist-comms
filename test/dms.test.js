@@ -1,8 +1,9 @@
 // Which conversations the bot may read and answer (src/dms.js), on 481's recorded answers.
+import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { botIdOf, createDms, ownersOf } from "../src/dms.js";
+import { botIdOf, createDms, ownersOf, postableTo, startNotes } from "../src/dms.js";
 
 const body = (name) => JSON.parse(readFileSync(new URL(`../comms-api/fixtures/${name}.json`, import.meta.url), "utf8")).response.body;
 const DM = body("getone");
@@ -177,4 +178,20 @@ test("owners: allowFrom under every policy but disabled, as strings, and * is no
   }
   assert.equal(ownersOf(undefined).size, 0);
   assert.deepEqual([...ownersOf({ allowFrom: [null, undefined, OWNER, [BOT]] })], ["1000003"], "an entry that is no id names nobody");
+});
+
+test("postableTo: the people in allowFrom, whatever dmPolicy says, as strings", () => {
+  for (const dmPolicy of ["allowlist", "open", "disabled", undefined]) assert.deepEqual([...postableTo({ dmPolicy, allowFrom: [1000003, "7", null] })], ["1000003", "7"]);
+  for (const section of [undefined, {}, { allowFrom: "1000003" }]) assert.deepEqual([...postableTo(section)], []);
+});
+
+test("startNotes: what in the config means someone gets no answer, a line each", () => {
+  const notes = (config, botUserId = "1000001") => startNotes({ config, botUserId });
+  assert.deepEqual(notes({ dmPolicy: "allowlist" }), []);
+  for (const dmPolicy of ["open", "pairing", undefined]) {
+    assert.deepEqual(notes({ dmPolicy }), [`dmPolicy is ${dmPolicy ?? "not set"}: the bot still answers only the people in allowFrom (DMs from anyone else are milestone 2)`]);
+  }
+  assert.deepEqual(notes({ dmPolicy: "disabled" }), ["dmPolicy is disabled: the bot answers nobody"]);
+  assert.deepEqual(notes({ dmPolicy: "allowlist" }, "stacksbot"), ["the bot's user id in the config is not an integer: no conversation can be read or answered"]);
+  assert.equal(notes({ dmPolicy: "open" }, "1e6").length, 2);
 });

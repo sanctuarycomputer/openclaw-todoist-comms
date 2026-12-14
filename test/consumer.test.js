@@ -1,3 +1,4 @@
+import "./no-network.js";
 import { fileURLToPath } from "node:url";
 import { createMuteList } from "../src/mutes.js";
 import test, { after } from "node:test";

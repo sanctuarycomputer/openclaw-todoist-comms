@@ -1,9 +1,11 @@
+import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createOwnPosts } from "../src/own-posts.js";
+import { createOwnPosts, replyLanded } from "../src/own-posts.js";
+import { ALERT_HEADER } from "../src/consumer.js";
 import { CURSORS_FILE, OWN_POSTS_FILE, QUEUE_FILE } from "../src/paths.js";
 
 const tempDirs = [];
@@ -99,6 +101,39 @@ test("own posts: a file that can't be written is logged, the id stays in memory,
   assert.deepEqual(["a", "b"].map((id) => restarted(path).has(id)), [true, true]);
 });
 
+test("own posts: a log that throws, or none, fails no add, and the next write still happens", { skip: process.getuid?.() === 0 && "root writes anywhere" }, async () => {
+  for (const log of [() => { throw new Error("no log"); }, undefined]) {
+    const dir = tempDir();
+    const path = join(dir, "own-posts.json");
+    writeFileSync(path, "{");
+    const own = createOwnPosts({ path, now: () => T0, log });
+    assert.equal(own.readable, false);
+    chmodSync(dir, 0o500);
+    try {
+      await own.add("a");
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    await own.add("b");
+    assert.deepEqual(["a", "b"].map((id) => restarted(path).has(id)), [true, true]);
+  }
+});
+
+test("own posts: each write replaces the file whole, and one that fails leaves nothing behind", async () => {
+  const dir = tempDir();
+  const path = join(dir, "own-posts.json");
+  const own = open(path);
+  await own.add("a");
+  const reader = openSync(path, "r"); // whoever has the old file open still reads all of it
+  await own.add("b");
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(reader, "utf8")).posts), ["a"]);
+  closeSync(reader);
+  rmSync(path);
+  mkdirSync(join(path, "x"), { recursive: true }); // a folder in its place: the rename fails
+  await own.add("c");
+  assert.deepEqual(readdirSync(dir), ["own-posts.json"]);
+});
+
 test("own posts: one store per file in a process, logging to whoever opened it last", async () => {
   const path = join(tempDir(), "own-posts.json");
   const [first, second] = [[], []];
@@ -107,6 +142,8 @@ test("own posts: one store per file in a process, logging to whoever opened it l
   await Promise.all([tool.add("tool"), loop.add("loop")]);
   assert.deepEqual([tool.has("loop"), loop.has("tool")], [true, true]);
   assert.deepEqual(["tool", "loop"].map((id) => restarted(path).has(id)), [true, true]);
+  const other = createOwnPosts({ path: `${dirname(path)}/./own-posts.json`, now: () => T0, log: (m) => second.push(m) });
+  assert.equal(other, tool, "another spelling of the path is the same file");
   rmSync(dirname(path), { recursive: true });
   writeFileSync(dirname(path), "a file where the folder was");
   await tool.add("x");
@@ -122,5 +159,28 @@ test("own posts: the plugin's list sits in the state folder, beside the queue an
   const source = readFileSync(new URL("../src/channel.js", import.meta.url), "utf8");
   assert.match(source, /createCursorStore\(CURSORS_FILE,/);
   assert.match(source, /queuePath: QUEUE_FILE,/);
+  assert.match(source, /ownPostsPath: OWN_POSTS_FILE,/);
   assert.match(source, /import \{[^}]*\} from "\.\/paths\.js";/);
+});
+
+test("replyLanded: only a bot message after the claim, not recorded, not an alert, and only with a readable list", () => {
+  const BOT = 1000001;
+  const post = { id: "a", creator: BOT, posted_ts: T0 / 1000, content: "answer", system_message: null, deleted: false };
+  const landed = (posts, { readable = true, claimedAt = T0, recorded = [] } = {}) =>
+    replyLanded(posts, { claimedAt, botUserId: String(BOT), ownPosts: { readable, has: (id) => recorded.includes(id) } });
+  assert.equal(landed([post]), true);
+  assert.equal(landed([{ ...post, creator: 1000003 }, post]), true, "any of them");
+  assert.equal(landed([post], { claimedAt: T0 + 999 }), true, "the API's times are whole seconds");
+  assert.equal(landed([post], { claimedAt: null }), true);
+  const not = {
+    "no posts": [[]],
+    "the owner's": [[{ ...post, creator: 1000003 }]],
+    "before the claim": [[{ ...post, posted_ts: T0 / 1000 - 1 }]],
+    "no time": [[{ ...post, posted_ts: undefined }]],
+    "recorded as not a reply": [[post], { recorded: ["a"] }],
+    "an alert nobody recorded": [[{ ...post, content: `${ALERT_HEADER}\nNeeds Hugh: x` }]],
+    "a system row": [[{ ...post, system_message: { type: "x" } }]],
+    "the list can't be read": [[post], { readable: false }],
+  };
+  for (const [what, [posts, opts]] of Object.entries(not)) assert.equal(landed(posts, opts), false, what);
 });

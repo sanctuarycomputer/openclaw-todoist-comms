@@ -1,3 +1,4 @@
+import "./no-network.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { newestSelfPost, findRecentSelfPost, RECENT_SELF_POST_WINDOW_MS } from "../src/recap-receipt.js";

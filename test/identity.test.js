@@ -2,6 +2,7 @@
 // is gone, and the repo ships a README, the MIT LICENSE and a read-only CI workflow. index.js, setup-entry.js,
 // src/config.js, src/channel.js, src/runtime.js, src/inbound.js, src/outbound.js and src/monitor.js import the openclaw
 // SDK, which the suite cannot load, so they are read as text.
+import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -98,9 +99,10 @@ test("483 I9: channel.js's meta, logger channel and not-configured error are tod
   }
 });
 
-test("483 I10: monitor.js posts the Critical to criticalTarget(guards, account.defaultTo)", () => {
-  // D2b tests criticalTarget itself; this holds monitor.js, which the suite cannot load, to calling it.
-  assert.match(text("src/monitor.js"), /post: async \(text\) => \{\n\s*const \{ kind, id \} = criticalTarget\(guards, account\.defaultTo\);/);
+test("483 I10: posters.js posts the Critical to criticalTarget(guards, defaultTo), with the account's guards and defaultTo", () => {
+  // D2b tests criticalTarget itself, and posters.test.js where a Critical goes; this holds monitor.js to passing both.
+  assert.match(text("src/posters.js"), /post: async \(text\) => \{\n\s*const \{ kind, id \} = criticalTarget\(guards, defaultTo\);/);
+  assert.match(text("src/monitor.js"), /createPosters\(\{[^}]*\bguards,[^}]*\bdefaultTo: account\.defaultTo,/);
 });
 
 test("483 I7: inbound, outbound and the runtime store carry the todoist-comms channel id", () => {

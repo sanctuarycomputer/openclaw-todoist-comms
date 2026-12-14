@@ -2,83 +2,12 @@
 // deliveries). A target is "conv:<peer>" (parseTarget, routing.js).
 import { createCommsClient } from "../comms-api/client.js";
 import { resolveCommsAccount } from "./config.js";
-import { createDms, ownersOf } from "./dms.js";
+import { createDms, postableTo } from "./dms.js";
 import { createOwnPosts } from "./own-posts.js";
 import { OWN_POSTS_FILE } from "./paths.js";
 import { assertOwnersDm, postToComms } from "./post.js";
 import { findRecentSelfPost } from "./recap-receipt.js";
-import { channelDefaultRecipients, isBareCronFailureAlert, isCronMetaRecap, resolveOutboundTarget, stripPreHeaderNarration, threadFallbackAudience } from "./routing.js";
-
-// Cache: channelId → { recipients: Array|null, expiresAt: number }
-const CHANNEL_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-const _channelCache = new Map();
-
-/** Channel default recipients for a channel id, cached (TTL 5 min); null when none configured. */
-async function cachedChannelDefaults(client, channelId) {
-  const cached = _channelCache.get(String(channelId));
-  if (cached && Date.now() < cached.expiresAt) return cached.recipients;
-  const channel = await client.getChannel(channelId);
-  const recipients = channelDefaultRecipients(channel);
-  _channelCache.set(String(channelId), { recipients, expiresAt: Date.now() + CHANNEL_CACHE_TTL_MS });
-  return recipients;
-}
-
-/**
- * Who a post with nothing to mirror should notify, for a thread: the channel's configured
- * default recipients when it has them, else the thread's own audience (see
- * threadFallbackAudience) — never Twist's EVERYONE_IN_THREAD default. Returns null only
- * when even the thread cannot be read; the caller then omits the field and logs it.
- */
-async function resolveThreadAudience(client, threadId, botUserId) {
-  let thread;
-  try {
-    thread = await client.getThread(threadId);
-  } catch (err) {
-    console.warn(`[todoist-comms] thread ${threadId} unreadable while resolving the audience (${String(err).slice(0, 80)}) — posting with Twist's default`);
-    return null;
-  }
-  if (thread?.channel_id) {
-    try {
-      const defaults = await cachedChannelDefaults(client, thread.channel_id);
-      if (defaults) return { recipients: defaults, groups: [] };
-    } catch {
-      // channel unreadable — the thread's own audience still applies
-    }
-  }
-  return threadFallbackAudience(thread, botUserId);
-}
-
-/**
- * Post text to a Twist thread or conversation. Returns { messageId } — or
- * { messageId: undefined, suppressed: true } for the redundant bare cron
- * failure alert (see isBareCronFailureAlert). Suppressions and strips are
- * logged loudly (console → gateway logs) so a wrongly-eaten message is
- * diagnosable, never a silent black hole.
- */
-export async function postToTwist({ client, kind, id, text, audience, botUserId }) {
-  if (isBareCronFailureAlert(text)) {
-    console.warn(`[todoist-comms] suppressed bare cron failure alert to ${kind}:${id} (redundant with Job Failure Alert): ${String(text).slice(0, 160)}`);
-    return { messageId: undefined, suppressed: true };
-  }
-  const body = stripPreHeaderNarration(text);
-  if (body !== text) {
-    console.warn(`[todoist-comms] stripped ${text.length - body.length} chars of pre-header narration from post to ${kind}:${id}`);
-  }
-  if (kind === "thread") {
-    // `audience` mirrors the triggering post (see replyAudience); undefined means there is
-    // nothing to mirror — a cron delivery or an agent-to-agent announce — so the channel's
-    // configured defaults or the thread's own audience apply (resolveThreadAudience), never
-    // Twist's EVERYONE_IN_THREAD default.
-    const resolved = audience !== undefined ? audience : await resolveThreadAudience(client, id, botUserId);
-    if (audience === undefined) {
-      console.warn(`[todoist-comms] agent-initiated post to thread:${id} — audience ${resolved ? `recipients=${JSON.stringify(resolved.recipients)} groups=${JSON.stringify(resolved.groups)}` : "Twist default (thread unreadable)"}`);
-    }
-    const res = await client.addThreadComment(id, body, resolved ? { recipients: resolved.recipients, groups: resolved.groups } : {});
-    return { messageId: res?.id != null ? String(res.id) : undefined };
-  }
-  const res = await client.addConversationMessage(id, body);
-  return { messageId: res?.id != null ? String(res.id) : undefined };
-}
+import { isCronMetaRecap, resolveOutboundTarget } from "./routing.js";
 
 /**
  * Send the agent's `message` tool call or a cron delivery to `to`, or to defaultTo without one. Both arrive here; a
@@ -97,7 +26,7 @@ export async function sendToComms({ cfg, to, text }, { fetchImpl = fetch, ownPos
   const log = (m) => console.warn(`[todoist-comms] ${m}`);
   const client = createCommsClient({ token, workspaceId, fetchImpl });
   const dms = createDms({ client, botUserId, log });
-  const owners = ownersOf(account.config);
+  const owners = postableTo(account.config);
 
   if (isCronMetaRecap(text)) {
     await assertOwnersDm({ dms, owners, peer });

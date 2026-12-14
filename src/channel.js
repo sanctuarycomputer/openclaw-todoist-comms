@@ -11,7 +11,7 @@ import { commsConfigAdapter, resolveCommsAccount, resolveRequireMention } from "
 import { commsOutbound } from "./outbound.js";
 import { monitorCommsProvider } from "./monitor.js";
 import { createCursorStore } from "./state.js";
-import { CURSORS_FILE, QUEUE_FILE } from "./paths.js";
+import { CURSORS_FILE, OWN_POSTS_FILE, QUEUE_FILE } from "./paths.js";
 
 export const meta = {
   id: "todoist-comms",
@@ -52,6 +52,7 @@ async function startCommsAccount(ctx) {
         statusSink,
         cursors,
         queuePath: QUEUE_FILE,
+        ownPostsPath: OWN_POSTS_FILE,
       }),
   });
 }

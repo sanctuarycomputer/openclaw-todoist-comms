@@ -1,5 +1,6 @@
 // The state, mute, bots and wake names of contract comms-channel 1.0 (§8, §9, §11), on its hex peers, and no failure
 // line in milestone 1.
+import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";

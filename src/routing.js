@@ -79,21 +79,16 @@ export function shouldRespondToThread({ directMention }) {
 }
 
 /**
- * Build a transcript (chronological, excluding the trigger item) of recent items
- * so the agent gets surrounding context, not just the single trigger message.
- * Input order is NOT trusted: the bare comments/get / conversation_messages/get
- * calls return DESCENDING (newest first), so the items are sorted by obj_index
- * before windowing — otherwise `.slice(-limit)` keeps the OLDEST slice of the
- * fetch and the agent loses exactly the most recent context. Items lacking
- * obj_index all tie at 0, so for them the stable sort preserves input order —
- * chronology is only guaranteed when obj_index is present (Twist always sets it).
+ * Build a transcript (chronological, excluding the trigger item) of recent messages, so the agent gets the
+ * surrounding context, not just the one it answers. System rows and deleted ones are left out.
+ * The rows come newest first (pages.js), so they are sorted by obj_index before the newest `limit` are taken.
  * @param {Array<{id:any,obj_index?:number,creator_name?:string,content?:string}>} items
  * @param {string|number} triggerId  id of the item being dispatched (excluded)
  */
 export function buildTranscript(items, triggerId, limit = 15) {
   return [...(items ?? [])]
     .sort((a, b) => (a.obj_index ?? 0) - (b.obj_index ?? 0))
-    .filter((it) => String(it.id) !== String(triggerId))
+    .filter((it) => isMessage(it) && String(it.id) !== String(triggerId))
     .slice(-limit)
     .map((it) => ({ name: it.creator_name, content: it.content }));
 }
@@ -259,131 +254,6 @@ export function turnDeliveryVerdict(outcomes) {
   if (sawFailure) return { delivered: false, retry: "delivery-failed" };
   if (sawIncompleteTurn) return { delivered: false, retry: "incomplete-turn" };
   return { delivered: false, retry: null }; // no payloads at all — not this failure mode
-}
-
-/** Twist's pseudo-group for the EVERYONE_IN_THREAD audience on comments (see replyAudience). */
-const EVERYONE_IN_THREAD_GROUP = 1;
-
-/** Channel default recipients to notify, or null to use Twist's default. */
-export function channelDefaultRecipients(channel) {
-  if (channel && channel.use_default_recipients && Array.isArray(channel.default_recipients) && channel.default_recipients.length) {
-    return channel.default_recipients;
-  }
-  return null;
-}
-
-/** Twist's pseudo-group for "everyone who replied or reacted" — narrow, thread-scoped. */
-const REPLIED_OR_REACTED_GROUP = 2;
-
-/**
- * Who a post that has NO trigger to mirror should notify — an agent-initiated post in a
- * thread: a cron delivery, or an agent-to-agent announce step (a coding session or
- * sub-agent finishing). Until 0.5.11 these omitted `recipients`, and Twist's comments/add
- * default is EVERYONE_IN_THREAD (pseudo-group 1, channel-wide): live 2026-09-14 three
- * announce posts in a 32-member channel's thread each notified all 32 (`groups=[1]`)
- * while the human replies in the same thread correctly notified one person.
- *
- * The thread's own audience is the narrow, obvious choice: `recipients` (the users the
- * thread was addressed to) plus its creator (Twist never lists you among your own
- * recipients), minus the bot, plus the thread's `groups` verbatim — except pseudo-group 1,
- * which is the very fan-out being avoided. When that leaves nothing, fall back to
- * pseudo-group 2 ("everyone who replied or reacted"), which Twist accepts on comments/add
- * (verified live for replyAudience) and stays thread-scoped. Never null: this IS the
- * fallback, so an unexpected shape degrades to group 2 rather than to everyone.
- *
- * @param {{recipients?: unknown, groups?: unknown, creator?: unknown}} thread
- * @param {number|string} botUserId
- * @returns {{recipients: number[], groups: number[]}}
- */
-export function threadFallbackAudience(thread, botUserId) {
-  const bot = userId(botUserId);
-  const recipients = [];
-  const seen = new Set();
-  const add = (raw) => {
-    const id = userId(raw);
-    if (id === null || id === bot || seen.has(id)) return;
-    seen.add(id);
-    recipients.push(id);
-  };
-  if (Array.isArray(thread?.recipients)) for (const raw of thread.recipients) add(raw);
-  add(thread?.creator);
-  const groups = [];
-  if (Array.isArray(thread?.groups)) {
-    for (const raw of thread.groups) {
-      const id = userId(raw);
-      if (id === null || id === EVERYONE_IN_THREAD_GROUP || groups.includes(id)) continue;
-      groups.push(id);
-    }
-  }
-  if (!recipients.length && !groups.length) groups.push(REPLIED_OR_REACTED_GROUP);
-  return { recipients, groups };
-}
-
-/** A Twist user id as a number, or null if the value is not one. */
-function userId(value) {
-  if (typeof value === "number") return Number.isInteger(value) ? value : null;
-  if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value);
-  return null;
-}
-
-/**
- * Who a reply should notify, mirroring the post that triggered it — or null when that
- * post's audience cannot be mirrored.
- *
- * Twist's `comments/add` defaults `recipients` to EVERYONE_IN_THREAD — everyone ever
- * mentioned anywhere in the thread, which in practice grows every thread to channel size —
- * so a reply that omits the field blasts the whole channel even when the mention that
- * summoned it was addressed to the bot alone. Mirror the trigger instead, BOTH halves:
- *
- * - `recipients`: the users it notified, plus its author (Twist never lists you among your
- *   own recipients, but you are obviously party to the exchange), minus the bot.
- * - `groups`: forwarded verbatim. A comment left on the notify picker's default chip
- *   records its audience here and leaves the user list empty; `groups` is a documented
- *   comments/add field, so the reply can say the same thing. Two ids are Twist's own
- *   pseudo-groups, absent from groups/get:
- *     2 = "everyone who replied or reacted" — NARROW and thread-scoped (measured live: a
- *         7-person channel's thread with 59 group-2 comments has 5 participants). Twist
- *         accepts `groups=[2]` on comments/add, verified live, so it mirrors like any other.
- *     1 = EVERYONE_IN_THREAD — the channel-wide fan-out (threads with a group-1 reply sit at
- *         channel size). There is nothing narrower to mirror and sending it explicitly is
- *         unverified, so it yields null and the caller's fallback (the same audience) rules.
- *
- * Null means "no information", leaving the caller's own fallback in charge; it never means
- * "notify nobody". Anything unexpected in either list also yields null, so a shape we did
- * not anticipate falls back to the previous behavior rather than building a request Twist
- * rejects — a rejected post fails the turn and dead-letters an answer that would otherwise
- * have been delivered. An empty list on both halves is Twist's own "notify nobody" shape;
- * with nothing to mirror it is null too.
- *
- * @param {{recipients?: number[]|string, groups?: number[], senderId?: number|string}} trigger
- * @param {number|string} botUserId
- * @returns {{recipients: number[], groups: number[]}|null}
- */
-export function replyAudience(trigger, botUserId) {
-  if (!Array.isArray(trigger?.recipients)) return null;
-  const rawGroups = trigger.groups ?? [];
-  if (!Array.isArray(rawGroups)) return null;
-  if (!trigger.recipients.length && !rawGroups.length) return null;
-  const bot = userId(botUserId);
-  const recipients = [];
-  const seen = new Set();
-  for (const raw of trigger.recipients) {
-    const id = userId(raw);
-    if (id === null) return null; // unrecognized member — don't guess, fall back
-    if (id === bot || seen.has(id)) continue;
-    seen.add(id);
-    recipients.push(id);
-  }
-  const groups = [];
-  for (const raw of rawGroups) {
-    const id = userId(raw);
-    if (id === null) return null;
-    if (id === EVERYONE_IN_THREAD_GROUP) return null; // already the widest audience
-    if (!groups.includes(id)) groups.push(id);
-  }
-  const author = userId(trigger.senderId);
-  if (author !== null && author !== bot && !seen.has(author)) recipients.push(author);
-  return recipients.length || groups.length ? { recipients, groups } : null;
 }
 
 /** True when a message/comment was authored by Stacksbot itself (self-loop guard). */

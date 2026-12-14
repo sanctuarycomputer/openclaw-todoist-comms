@@ -1,5 +1,6 @@
 // The producer: which conversations are read, what is queued, where the cursor and the read mark go. The real Comms
 // client, DM gate, queue and cursor stores run over test/fake-comms.js.
+import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";

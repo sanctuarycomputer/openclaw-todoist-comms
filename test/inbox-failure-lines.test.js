@@ -1,6 +1,7 @@
 // The consumer's and the loop breaker's failure lines (spec What changes 3 and 4): one `inbox` line per retry (rate-limited), dead letter,
 // storage, backlog and hung-turn alert, `alerted` from the alert's result, and nothing from the item or the error
 // text but the closed `cause`.
+import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, accessSync, rmSync, constants } from "node:fs";

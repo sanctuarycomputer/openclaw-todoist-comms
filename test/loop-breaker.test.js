@@ -1,3 +1,4 @@
+import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";

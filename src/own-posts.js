@@ -3,8 +3,10 @@
 // was answered, and these must not count. An id is saved before its post is sent, so a crash between the two leaves an
 // id that matches nothing, never a post that looks like a reply.
 import { readFileSync } from "node:fs";
-import { mkdir, open, rename } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, open, rename, rm } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { ALERT_HEADER } from "./consumer.js";
+import { isMessage, isSelfAuthored } from "./routing.js";
 
 const KEEP_MS = 7 * 24 * 3600_000;
 
@@ -31,14 +33,19 @@ function load(path) {
 async function save(path, posts) {
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${tmpCounter++}.tmp`;
-  const file = await open(tmp, "w");
   try {
-    await file.writeFile(JSON.stringify({ posts: Object.fromEntries(posts) }, null, 1));
-    await file.sync();
-  } finally {
-    await file.close();
+    const file = await open(tmp, "w");
+    try {
+      await file.writeFile(JSON.stringify({ posts: Object.fromEntries(posts) }, null, 1));
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(tmp, path);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
   }
-  await rename(tmp, path);
 }
 
 /**
@@ -49,20 +56,28 @@ async function save(path, posts) {
  * - `readable`: false, until the process ends, when the file was there at first open and couldn't be read. What it held
  *   is then unknown, so no bot post can be called a reply.
  */
-export function createOwnPosts({ path, now = Date.now, log }) {
+export function createOwnPosts({ path: anyPath, now = Date.now, log }) {
+  const path = resolve(anyPath);
   const shared = STORES.get(path);
   if (shared) {
     Object.assign(shared.deps, { now, log });
     return shared.store;
   }
   const deps = { now, log };
+  const say = (line) => {
+    try {
+      deps.log?.(line);
+    } catch {
+      // a broken log must not hold a post back
+    }
+  };
   let posts = new Map();
   let readable = true;
   try {
     posts = load(path);
   } catch (err) {
     readable = false;
-    deps.log(`the list of the bot's own posts can't be read, so after this restart no post counts as a reply: ${String(err)}`);
+    say(`the list of the bot's own posts can't be read, so after this restart no post counts as a reply: ${String(err)}`);
   }
   let writes = Promise.resolve();
   const store = {
@@ -73,10 +88,21 @@ export function createOwnPosts({ path, now = Date.now, log }) {
       writes = writes.then(async () => {
         for (const [old, at] of posts) if (deps.now() - at > KEEP_MS) posts.delete(old);
         await save(path, posts);
-      }).catch((err) => deps.log(`the list of the bot's own posts can't be saved: ${String(err)}`));
+      }).catch((err) => say(`the list of the bot's own posts can't be saved: ${String(err)}`));
       return writes;
     },
   };
   STORES.set(path, { store, deps });
   return store;
+}
+
+/**
+ * Is a reply of the bot's among these messages, sent since the turn was claimed? Comms times are whole seconds.
+ * A post in the list is not one, nor is an alert, known by its header even when its id couldn't be saved. When the list
+ * couldn't be read nothing is: a possible second answer beats a lost one.
+ */
+export function replyLanded(posts, { claimedAt, botUserId, ownPosts }) {
+  const since = Math.floor((claimedAt ?? 0) / 1000);
+  return ownPosts.readable && posts.some((p) =>
+    isSelfAuthored(p.creator, botUserId) && p.posted_ts >= since && isMessage(p) && !ownPosts.has(p.id) && !String(p.content ?? "").startsWith(ALERT_HEADER));
 }

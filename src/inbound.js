@@ -1,7 +1,7 @@
-// Inbound handler: takes a normalized Twist message, runs OpenCLAW's ingress
+// Inbound handler: takes a normalized Comms message, runs OpenCLAW's ingress
 // gate (DM policy / group mention), routes it to a session, dispatches an agent
-// turn, and delivers the reply back to Twist. Mirrors the bundled IRC channel's
-// handleIrcInbound, adapted for Twist's poll model.
+// turn, and delivers the reply back to Comms. Mirrors the bundled IRC channel's
+// handleIrcInbound, adapted for Comms' poll model.
 import {
   createChannelIngressResolver,
   defineStableChannelIngressIdentity,
@@ -9,9 +9,8 @@ import {
 import { resolveInboundRouteEnvelopeBuilderWithRuntime } from "openclaw/plugin-sdk/inbound-envelope";
 import { getCommsRuntime } from "./runtime.js";
 import { resolveRequireMention } from "./config.js";
-import { contentMentionsBot, cleanTwistMarkup, stripIncompleteTurnFallback, replyAudience } from "./routing.js";
+import { contentMentionsBot, cleanTwistMarkup, stripIncompleteTurnFallback } from "./routing.js";
 import { buildInboundBodies } from "./agent-body.js";
-import { postToTwist } from "./outbound.js";
 
 const CHANNEL_ID = "todoist-comms";
 
@@ -28,14 +27,14 @@ const commsIngressIdentity = defineStableChannelIngressIdentity({
 
 /**
  * Runs OpenCLAW's ingress gate (DM policy / group mention / command auth) for
- * a normalized Twist message, without side effects beyond the resolver's own
+ * a normalized Comms message, without side effects beyond the resolver's own
  * reads. Self-contained given ({message, account, cfg}) so it can be invoked
  * ahead of dispatch (e.g. to record a denial) or inline within
- * handleTwistInbound.
+ * handleCommsInbound.
  *
  * @param {object} p
  * @param {object} p.message normalized: {messageId,kind,conversationId,threadId,groupId,peerKind,peerId,isGroup,senderId,senderName,text,timestamp,directMention}
- * @param {object} p.account resolved Twist account
+ * @param {object} p.account resolved Comms account
  * @param {object} p.cfg     live OpenCLAW config
  * @returns {Promise<{admit: boolean, admission: string, commandAuthorized: boolean}>}
  */
@@ -86,10 +85,10 @@ export async function admissionVerdict({ message, account, cfg }) {
 /**
  * @param {object} p
  * @param {object} p.message normalized: {messageId,kind,conversationId,threadId,groupId,peerKind,peerId,isGroup,senderId,senderName,text,timestamp,directMention}
- * @param {object} p.account resolved Twist account
+ * @param {object} p.account resolved Comms account
  * @param {object} p.cfg     live OpenCLAW config
  * @param {object} p.runtime logger-backed runtime
- * @param {object} p.client  TwistClient (for delivery)
+ * @param {(peer: string, text: string) => Promise<{suppressed?: boolean}>} p.reply  posts the answer (posters.js)
  * @param {(u:object)=>void} [p.statusSink]
  * @param {{admit: boolean, admission: string, commandAuthorized: boolean}} [p.verdict] pre-computed admission verdict; when omitted, computed internally
  * @param {(outcome:{delivered?: boolean, suppressed?: string, failed?: boolean})=>void} [p.onDelivery]
@@ -100,7 +99,7 @@ export async function admissionVerdict({ message, account, cfg }) {
  *   that means for the turn: the queue consumer fails-and-retries a turn that delivered
  *   nothing, instead of recording the item answered. See turnDeliveryVerdict.
  */
-export async function handleTwistInbound({ message, account, cfg, runtime, client, statusSink, verdict, onDelivery }) {
+export async function handleCommsInbound({ message, account, cfg, runtime, reply, statusSink, verdict, onDelivery }) {
   const core = getCommsRuntime();
   const rawBody = cleanTwistMarkup((message.text ?? "").trim());
   if (!rawBody) return;
@@ -125,13 +124,6 @@ export async function handleTwistInbound({ message, account, cfg, runtime, clien
     runtime: core.channel,
     sessionStore: cfg.session?.store,
   });
-
-  // Notify exactly who the triggering post notified — users AND groups. Without this every
-  // reply omits `recipients`, and Twist's comments/add default (EVERYONE_IN_THREAD) turns an
-  // answer to a mention addressed to the bot alone into a notification for the whole
-  // channel. undefined, not null, when there is nothing to mirror: postToTwist reads
-  // undefined as "resolve it yourself" and falls back to the channel's default recipients.
-  const audience = replyAudience(message, account.botUserId) ?? undefined;
 
   const fromLabel = message.senderName || String(message.senderId);
   // Body (envelope) AND BodyForAgent (what the model reads) both carry the context block;
@@ -198,14 +190,7 @@ export async function handleTwistInbound({ message, account, cfg, runtime, clien
           runtime.log?.(`todoist-comms: stripped an incomplete_turn placeholder from a mixed payload to ${message.peerId} (delivering the remaining ${body.length} chars, not retrying)`);
         }
         try {
-          const res = await postToTwist({
-            client,
-            kind: message.kind === "thread" ? "thread" : "conv",
-            id: message.kind === "thread" ? message.threadId : message.conversationId,
-            text: body,
-            audience,
-            botUserId: account.botUserId,
-          });
+          const res = await reply(message.conversationId, body);
           if (!res?.suppressed) statusSink?.({ lastOutboundAt: Date.now() });
           onDelivery?.(res?.suppressed ? { suppressed: "cron-alert" } : { delivered: true });
         } catch (err) {

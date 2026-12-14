@@ -1,5 +1,6 @@
 // Reports about a DM whose messages can't be read (src/dm-reports.js), through the real ops alert and the real
 // producer. A new producer is made for every poll, as monitor.js does, over one shared createDmReports.
+import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";

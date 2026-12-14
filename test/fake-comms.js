@@ -56,6 +56,8 @@ export function fakeComms({ conversations = {}, over = {}, now = Date.now, users
       return posted;
     },
     "conversations/mark_read": () => ({ status: "ok" }),
+    "reactions/add": ({ body: { message_id, reaction } }) => ({ reactions: { [reaction]: [BOT] }, version: 1, message_id }),
+    "reactions/remove": ({ body: { message_id } }) => ({ reactions: {}, version: 2, message_id }),
     "workspace_users/get": () => api.users,
   };
   const fetchImpl = async (url, init) => {
@@ -75,6 +77,8 @@ export function fakeComms({ conversations = {}, over = {}, now = Date.now, users
   /** The messages reads: the index each asked from, null for the newest page. */
   api.reads = () => api.calls.filter((c) => c.path === "conversation_messages/get").map((c) => (c.query.order_by === "DESC" ? null : Number(c.query.from_obj_index)));
   api.marked = () => api.calls.filter((c) => c.path === "conversations/mark_read").map((c) => [c.body.id, c.body.obj_index]);
+  /** The reactions asked for, as [add or remove, emoji, message id]. */
+  api.reactions = () => api.calls.filter((c) => c.path.startsWith("reactions/")).map((c) => [c.path.slice("reactions/".length), c.body.reaction, c.body.message_id]);
   /** The bodies of the posts sent, retries included. */
   api.posts = () => api.calls.filter((c) => c.path === "conversation_messages/add").map((c) => c.body);
   return api;

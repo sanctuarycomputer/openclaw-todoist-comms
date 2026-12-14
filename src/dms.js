@@ -17,14 +17,17 @@ export function botIdOf(botUserId) {
   return Number.isSafeInteger(id) ? id : null;
 }
 
+/** The user ids whose DM the bot may post to, as strings: `allowFrom`, whatever the DM policy. */
+export function postableTo(section) {
+  const allowFrom = section?.allowFrom;
+  return new Set(Array.isArray(allowFrom) ? allowFrom.filter(isId).map(String) : []);
+}
+
 /**
  * The user ids the bot answers, as strings: `allowFrom`, whatever the DM policy, except that "disabled" answers
  * nobody. "*" is only an id nobody has: DMs from anyone else are milestone 2 (contract comms-channel 1.0 §1).
  */
-export function ownersOf(section) {
-  const { dmPolicy, allowFrom } = section ?? {};
-  return new Set(dmPolicy !== "disabled" && Array.isArray(allowFrom) ? allowFrom.filter(isId).map(String) : []);
-}
+export const ownersOf = (section) => (section?.dmPolicy === "disabled" ? new Set() : postableTo(section));
 
 /** Why a conversation is not a DM, or null when it is one. */
 function refusal(conversation, other, botId) {
@@ -79,4 +82,14 @@ export function createDms({ client, botUserId, log, now = Date.now, ttlMs = ANSW
       return answer;
     },
   };
+}
+
+/** What in the account's config leaves somebody unanswered, a line each, for the log at start. */
+export function startNotes({ config, botUserId }) {
+  const { dmPolicy } = config ?? {};
+  const notes = [];
+  if (dmPolicy === "disabled") notes.push("dmPolicy is disabled: the bot answers nobody");
+  else if (dmPolicy !== "allowlist") notes.push(`dmPolicy is ${dmPolicy ?? "not set"}: the bot still answers only the people in allowFrom (DMs from anyone else are milestone 2)`);
+  if (botIdOf(botUserId) === null) notes.push("the bot's user id in the config is not an integer: no conversation can be read or answered");
+  return notes;
 }

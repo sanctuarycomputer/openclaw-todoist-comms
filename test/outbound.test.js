@@ -1,4 +1,5 @@
 // The message tool and cron deliveries: both reach the channel's outbound adapter (sendText → sendToComms).
+import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -49,6 +50,12 @@ test("send: a tool send posts to the DM it names, and its id is recorded as not 
     assert.deepEqual(s.api.posts().at(-1), { conversation_id: DM.id, content: "hello", id: messageId, notify: true });
     assert.equal(s.recorded(messageId), true);
   }
+});
+
+test("send: dmPolicy disabled stops answers, not a delivery to somebody in allowFrom", { skip }, async (t) => {
+  const s = setup(t, { section: { dmPolicy: "disabled" } });
+  await s.send(undefined, "# Digest");
+  assert.equal(s.api.posts().length, 1);
 });
 
 test("send: no target means defaultTo, and neither is an error", { skip }, async (t) => {

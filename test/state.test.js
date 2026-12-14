@@ -1,6 +1,7 @@
 // test/state.test.js — cursor store durability. The cursor is "only" a refetch bound, but
 // a corrupt file that throws on load boot-loops the account, and a torn write can hand the
 // producer a cursor that never existed.
+import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
@@ -113,4 +114,15 @@ test("setCursor says whether it moved the cursor, and a write that fails leaves 
   rmSync(path, { recursive: true });
   assert.equal(await store.setCursor("conversations", "p", 4), true);
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).conversations, { p: 4 });
+});
+
+test("setCursor: three at once on one cursor go one after another; one that fails fails those behind it", async () => {
+  const path = join(tempDir("commsc-"), "cursors.json");
+  const store = createCursorStore(path);
+  await store.load();
+  const first = store.setCursor("conversations", "p", 3);
+  first.then(() => { rmSync(path); mkdirSync(join(path, "x"), { recursive: true }); }); // every later write fails
+  const all = await Promise.allSettled([first, store.setCursor("conversations", "p", 4), store.setCursor("conversations", "p", 5)]);
+  assert.deepEqual(all.map((r) => r.status), ["fulfilled", "rejected", "rejected"]);
+  assert.equal(store.getCursor("conversations", "p"), 3);
 });
