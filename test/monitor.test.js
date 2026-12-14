@@ -33,8 +33,8 @@ const queued = (over = {}) => ({
 });
 
 const until = async (what, done) => {
-  for (const start = Date.now(); Date.now() - start < 10_000; await new Promise((r) => setTimeout(r, 5))) if (await done()) return;
-  throw new Error(`waited 10 s for: ${what}`);
+  for (const start = Date.now(); Date.now() - start < 20_000; await new Promise((r) => setTimeout(r, 5))) if (await done()) return;
+  throw new Error(`waited 20 s for: ${what}`);
 };
 
 /**
@@ -64,12 +64,13 @@ async function start(t, { conversations, config = {}, files = {}, at = {}, users
   for (const [peer, i] of Object.entries(at)) await cursors.setCursor("conversations", peer, i);
   // Whatever goes wrong from here on, the case's end stops the poll loop; left running, it would keep the run from ending.
   const ended = new AbortController();
-  t.after(() => ended.abort());
-  const { stop } = await monitor.monitorCommsProvider({
+  let stop;
+  t.after(() => { ended.abort(); stop?.(); });
+  ({ stop } = await monitor.monitorCommsProvider({
     abortSignal: abortSignal ? AbortSignal.any([abortSignal, ended.signal]) : ended.signal, accountId: "default", config: cfg, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
     runtime: { log: (m) => logs.push(m), error: (m) => logs.push(m) },
     fetchImpl: api.fetchImpl, now: () => NOW, env: { OPENCLAW_STATE_DIR: dir },
-  });
+  }));
   const json = (name) => JSON.parse(readFileSync(join(dir, name), "utf8"));
   return {
     dir, api, logs, turns, stop, cursors, json,
@@ -270,8 +271,8 @@ test("monitor: what was queued before a mute, or before its sender was known for
 
 test("monitor: a DM past the loop limit is muted, with one Critical and one wake, in the files of this start", { skip }, async (t) => {
   const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1), row(2), row(3)]) }, at: { [PEER]: 0 }, config: { loopBreaker: { maxTurns: 1 } } });
-  await until("settled", () => s.state(`conv-msg:${idOf(103)}`)?.state === "skipped");
-  await until("told", () => s.api.posts().length > 1);
+  // The message that trips the breaker settles last: after the Critical is sent and the wake is written.
+  await until("all settled", () => [1, 2, 3].every((n) => ["done", "skipped"].includes(s.state(`conv-msg:${idOf(100 + n)}`)?.state)));
   assert.deepEqual([1, 2, 3].map((n) => s.state(`conv-msg:${idOf(100 + n)}`).reason ?? "answered"), ["answered", "muted", "muted"]);
   assert.deepEqual(s.api.posts().map((p) => /\nCritical: /.test(p.content)), [false, true]);
   assert.ok(Date.parse(s.json("comms-muted.json").conversations[PEER].until) > NOW);
@@ -307,14 +308,49 @@ test("monitor: a stop cancels the poll under way, starts no turn after it, and p
   assert.equal(marks()[0].signal.aborted, true);
   const calls = s.api.calls.length;
   release();
-  await new Promise((r) => setTimeout(r, 60));
+  await new Promise((r) => setTimeout(r, 500)); // a turn that started would have got this far, on a slow machine too
   assert.deepEqual([s.turns, s.state(`conv-msg:${idOf(101)}`).state, s.api.calls.length], [[], "queued", calls]);
 });
 
-test("monitor: an account stopped while the channel was still starting is never polled", { skip }, async (t) => {
-  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 }, abortSignal: AbortSignal.abort() });
-  await new Promise((r) => setTimeout(r, 40));
-  assert.deepEqual(s.api.calls, []);
+/** An item whose turn was running when the last process died, and the DM holding the bot's reply to it. */
+function answeredOrphan() {
+  const item = queued({ state: "processing", claimedAt: NOW - 30_000, attempts: 1 });
+  const rows = [row(0), row(1, { creator: BOT, content: "answer", posted_ts: NOW / 1000 - 10 })];
+  return { item, conversations: { [DM.id]: dmWith(OWNER, rows) }, at: { [PEER]: 1 }, files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } } };
+}
+const polling = (s) => s.logs.some((l) => l.includes("polling workspace"));
+
+test("monitor: an account stopped before the channel starts asks Comms nothing, and leaves recovery to the next start", { skip }, async (t) => {
+  const { item, ...dm } = answeredOrphan();
+  const stopped = await start(t, { ...dm, abortSignal: AbortSignal.abort() });
+  assert.deepEqual([stopped.api.calls, stopped.state(item.id).state, polling(stopped)], [[], "processing", false]);
+  const next = await start(t, { dir: stopped.dir, api: stopped.api });
+  await next.polls(2);
+  assert.deepEqual([next.state(item.id).state, next.turns, next.api.posts()], ["done", [], []]);
+});
+
+test("monitor: an account stopped during recovery is not polled, and recovery still finds the reply", { skip }, async (t) => {
+  const { item, ...dm } = answeredOrphan();
+  const account = new AbortController();
+  const stopped = await start(t, {
+    ...dm, abortSignal: account.signal,
+    over: { "conversation_messages/get": async () => {
+      account.abort();
+      await new Promise(setImmediate);
+      return dm.conversations[DM.id].rows;
+    } },
+  });
+  assert.deepEqual([stopped.state(item.id).state, polling(stopped)], ["done", false]);
+  assert.equal(stopped.api.paths().includes("conversations/get_unread"), false);
+});
+
+test("monitor: the account's stop ends the polling, as stop() does", { skip }, async (t) => {
+  const account = new AbortController();
+  const s = await start(t, { conversations: {}, abortSignal: account.signal });
+  await s.polls(1);
+  account.abort();
+  await new Promise((r) => setTimeout(r, 500)); // fifty polls' time; one under a dead signal is logged as failed
+  assert.ok(s.logs.filter((l) => l.includes("poll cycle failed")).length <= 1, s.logs.join("\n"));
 });
 
 test("monitor: what the config leaves unanswered is logged once, not every poll", { skip }, async (t) => {

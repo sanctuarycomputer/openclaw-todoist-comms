@@ -281,7 +281,7 @@ test("reply and apology: go to the peer they are given, the API's id in the requ
   assert.equal(s.ownPosts.has(s.api.posts()[1].id), true);
 });
 
-test("a stop ends the reads and reactions under way, and never a post", async () => {
+test("a stop ends an alert's read and the reactions under way, never a post or recovery's look for a reply", async () => {
   const stop = new AbortController();
   const cycle = new AbortController();
   const s = await setup({ signal: stop.signal });
@@ -294,7 +294,7 @@ test("a stop ends the reads and reactions under way, and never a post", async ()
   await s.posters.react(item(1), "remove", "⏳", cycle.signal);
   const cut = (path) => s.api.calls.filter((c) => c.path === path).map((c) => c.signal.aborted);
   stop.abort();
-  assert.deepEqual([cut("conversation_messages/get"), cut("reactions/add"), cut("reactions/remove")], [[true, true], [true], [false]]);
+  assert.deepEqual([cut("conversation_messages/get"), cut("reactions/add"), cut("reactions/remove")], [[true, false], [true], [false]]);
   cycle.abort();
   assert.deepEqual(cut("reactions/remove"), [true], "a cycle's own signal, when it is given one");
   assert.deepEqual(cut("conversation_messages/add"), [false, false, false, false]);

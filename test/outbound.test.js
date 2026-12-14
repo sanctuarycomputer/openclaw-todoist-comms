@@ -2,9 +2,9 @@
 import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createOwnPosts } from "../src/own-posts.js";
 import { toPeer } from "../comms-api/ids.js";
 import { skip, stubSdk } from "./sdk-stubs.js";
@@ -50,6 +50,23 @@ test("send: a tool send posts to the DM it names, and its id is recorded as not 
     assert.deepEqual(s.api.posts().at(-1), { conversation_id: DM.id, content: "hello", id: messageId, notify: true });
     assert.equal(s.recorded(messageId), true);
   }
+});
+
+test("send: the monitor's own list, if it is open, keeps the monitor's log and clock", { skip }, async (t) => {
+  const s = setup(t);
+  const logs = [];
+  const month = 30 * 24 * 3600_000;
+  const own = createOwnPosts({ path: s.ownPostsPath, now: () => Date.now() - month, log: (m) => logs.push(m) });
+  await own.add("posted a month ago");
+  await s.send(undefined);
+  assert.equal(own.has("posted a month ago"), true, "by the machine's clock it is too old to keep");
+  rmSync(dirname(s.ownPostsPath), { recursive: true });
+  writeFileSync(dirname(s.ownPostsPath), "a file where the folder was");
+  t.after(() => rmSync(dirname(s.ownPostsPath), { force: true }));
+  await s.send(undefined);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /can't be saved/);
+  assert.equal(s.warnings().some((l) => /can't be saved/.test(l)), false);
 });
 
 test("send: dmPolicy disabled stops answers, not a delivery to somebody in allowFrom", { skip }, async (t) => {

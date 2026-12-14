@@ -14,17 +14,17 @@ import { resolveOutboundTarget } from "./routing.js";
  * @param {ReturnType<typeof import("./own-posts.js").createOwnPosts>} deps.ownPosts
  * @param {{criticalTo?: string}} deps.guards the account's loop guards
  * @param {string} [deps.defaultTo] the ops target
- * @param {AbortSignal} [deps.signal] stops a probe or a reaction; a post is always finished
+ * @param {AbortSignal} [deps.signal] stops a reaction or an alert's read; a post and a probe are always finished
  */
 export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo, botUserId, log, now, signal: stopped }) {
   const send = (peer, text, { reply }) => postToComms({ client, dms, owners, ownPosts, peer, text, reply });
   /** The newest messages of the owner's DM. Another conversation is refused, as a post to it would be. */
-  const recent = async (peer) => readNewest(client, await assertOwnersDm({ dms, owners, peer, signal: stopped }), stopped);
+  const recent = async (peer, signal) => readNewest(client, await assertOwnersDm({ dms, owners, peer, signal }), signal);
 
   /** To the ops target. An incident alert already there within 6 hours is held back; a failed read never holds it. */
   const alert = createOpsAlert({
     target: () => resolveOutboundTarget(null, defaultTo),
-    readRecent: (_kind, peer) => recent(peer),
+    readRecent: (_kind, peer) => recent(peer, stopped),
     post: ({ id, text }) => send(id, text, { reply: false }),
     botUserId, log, now,
   });
@@ -59,7 +59,10 @@ export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo
       }
     },
 
-    /** Boot recovery: was this item answered before the process died? Throws when that can't be read. */
+    /**
+     * Boot recovery: was this item answered before the process died? Throws when that can't be read, and the item is then
+     * answered again. Recovery runs once per process, so a stop doesn't cut its reads short.
+     */
     probe: async (item) => replyLanded(await recent(item.conversationId), { claimedAt: item.claimedAt, botUserId, ownPosts }),
   };
 }

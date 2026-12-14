@@ -338,6 +338,11 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // done (the reply landed) or requeued. MUST complete before the first tick(), and must
   // run at most once per queue file per process — see QUEUE_STORES above for why an
   // in-process channel restart must NOT re-recover.
+  // Not for an account already stopped (the listeners above were too late to hear it): the next start recovers.
+  if (abortSignal?.aborted) {
+    shutdown();
+    return { stop: shutdown };
+  }
   if (!queueEntry.recovery) {
     queueEntry.recovery = consumer.recoverOrphans().catch((err) => {
       queueEntry.recovery = null; // let a later start retry recovery
@@ -345,8 +350,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     });
   }
   await queueEntry.recovery;
-  // Stopped while this was starting: the listeners above were too late to hear it.
-  if (abortSignal?.aborted) shutdown();
+  if (stopped) return { stop: shutdown };
 
   log(`polling workspace ${account.workspaceId} every ${account.pollIntervalMs}ms (bot ${botUserId})`);
   void loop();

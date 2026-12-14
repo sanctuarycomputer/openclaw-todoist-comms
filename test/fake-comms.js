@@ -69,6 +69,7 @@ export function fakeComms({ conversations = {}, over = {}, now = Date.now, users
     const f = api.fail[path];
     if (typeof f === "function" ? f(call) : f) return new Response(JSON.stringify({ error_string: "down" }), { status: 500 });
     const answer = await (api.over[path] ?? answers[path])(call);
+    init.signal?.throwIfAborted(); // a real fetch is cut off too
     return answer instanceof Response ? answer : new Response(JSON.stringify(answer), { status: 200 });
   };
   api.fetchImpl = fetchImpl;
