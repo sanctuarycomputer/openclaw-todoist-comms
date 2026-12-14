@@ -23,16 +23,26 @@ test("inner", async () => { ${line}; await new Promise((r) => setTimeout(r, 50))
     return spawnSync(process.execPath, ["--test", "--test-reporter=tap", file], { env, encoding: "utf8" });
   };
   assert.equal(run("").status, 0, "a test that calls nothing passes");
-  for (const host of ["comms.todoist.com", "api.twist.com"]) {
+  for (const host of ["comms.todoist.com", "api.twist.com", "example.com"]) {
     const { status, stdout } = run(`await fetch("https://${host}/x").catch(() => {})`);
     assert.equal(status, 1, host);
     assert.ok(stdout.includes(`a test called the real fetch: ${host}`), stdout);
   }
 });
 
-test("no network: every test file imports the guard before anything else", () => {
-  const files = ["test/", "comms-api/"].flatMap((d) => readdirSync(new URL(d, root), { recursive: true }).filter((f) => /\.test\.m?js$/.test(f)).map((f) => d + f));
-  assert.ok(files.includes("test/monitor.test.js") && files.includes("comms-api/client.test.js"));
-  const without = files.filter((f) => !/^import "(\.|\.\.\/test)\/no-network\.js";$/.test(/^import .*$/m.exec(readFileSync(new URL(f, root), "utf8"))?.[0]));
-  assert.deepEqual(without, []);
+/** What `node --test` runs with no arguments (Node's default patterns), node_modules and .git aside. */
+export const runByNodeTest = (f) => /(^|\/)test\//.test(f) || /(\.test|-test|_test)\.[cm]?js$|(^|\/)test(-[^/]*)?\.[cm]?js$/.test(f);
+const firstStatement = (src) => src.replace(/^(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/, "");
+
+test("no network: every file node --test runs imports the guard before anything else", () => {
+  const all = readdirSync(root, { recursive: true }).filter((f) => !/^(node_modules|\.git)(\/|$)/.test(f) && /\.[cm]?js$/.test(f));
+  const files = all.filter(runByNodeTest);
+  assert.ok(files.includes("test/monitor.test.js") && files.includes("comms-api/client.test.js") && files.includes("test/fake-comms.js"));
+  const guarded = (f) => /^import "(\.|\.\.\/test)\/no-network\.js";/.test(firstStatement(readFileSync(new URL(f, root), "utf8")));
+  assert.deepEqual(files.filter((f) => f !== "test/no-network.js" && !guarded(f)), []);
+  // The check itself: names node --test runs, and guards that aren't the first statement.
+  for (const f of ["test/zz-extra.js", "src/zz.test.js", "zz.test.js", "test/zz-extra.test.cjs", "a/b-test.mjs", "test-x.js", "test.js"]) assert.ok(runByNodeTest(f), f);
+  for (const f of ["src/routing.js", "comms-api/ids.js", "index.js", "contest.js"]) assert.ok(!runByNodeTest(f), f);
+  for (const src of ['/*\nimport "./no-network.js";\n*/\nimport test from "node:test";', 'import test from "node:test";\nimport "./no-network.js";', 'const x = 1;\nimport "./no-network.js";']) assert.ok(!/^import "\.\/no-network\.js";/.test(firstStatement(src)), src);
+  assert.ok(/^import "\.\/no-network\.js";/.test(firstStatement('// a note\n/* more */\nimport "./no-network.js";')));
 });

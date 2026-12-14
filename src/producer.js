@@ -7,6 +7,7 @@
 // below a cursor is un-enqueued.
 import { toPeer } from "../comms-api/ids.js";
 import { newInboundItems, advanceCursor } from "./routing.js";
+import { named } from "./dms.js";
 import { PAGE_SIZE, readForward, readNewest } from "./pages.js";
 
 // Bound on how much history one poll walks per conversation. A truncated poll is not lossy: the cursor only advances
@@ -28,8 +29,11 @@ export const MAX_PAGES_PER_POLL = 10;
 export function createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal, dms, admits, reports, botSenders, mutes, fastAck = async () => {} }) {
   const isBacklog = (firstSight, postedTs) => firstSight && !(typeof postedTs === "number" && postedTs >= freshSinceTs);
 
-  /** Drop what is never answered. The cursor still moves over it (advanceCursor reads the raw page). */
-  async function answerable(items) {
+  /**
+   * Drop what is never answered. The cursor still moves over it (advanceCursor reads the raw page). `member` is the
+   * DM's one other person: a row by anyone else is nobody's, even an id in allowFrom.
+   */
+  async function answerable(items, member) {
     if (!items.length) return items;
     await botSenders.prime(items.map((it) => it.senderId), abortSignal);
     const strangers = [];
@@ -39,7 +43,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         return false;
       }
       // A creator that is not the API's integer is nobody, whatever strings allowFrom holds.
-      if (!Number.isInteger(it.senderId) || !admits(it.senderId)) {
+      if (!Number.isInteger(it.senderId) || it.senderId !== member || !admits(it.senderId)) {
         strangers.push(it.senderId);
         return false;
       }
@@ -63,8 +67,8 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
    * Acks are awaited in order: a burst of reaction calls is what a rate limiter punishes. Each one is contained, and
    * the loop checks the abort signal, because on shutdown the items are already durable.
    */
-  async function enqueueAcked(items) {
-    const fresh = (await answerable(items)).filter((it) => !queue.has(it.id));
+  async function enqueueAcked(items, member) {
+    const fresh = (await answerable(items, member)).filter((it) => !queue.has(it.id));
     await queue.enqueueAll(fresh, now());
     // Unconditionally, including when we added nothing. The caller advances the cursor right after this returns, and
     // when two sweeps overlap (a cycle past its deadline still winding down) "we added nothing" can mean "the other
@@ -111,7 +115,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
     });
     /** Queue a page, then save the cursor past all of it, then report its gaps. → the new cursor */
     const take = async (rows, at, gaps = []) => {
-      await enqueueAcked(newInboundItems(rows, at, botUserId).map(withId).map(toItem));
+      await enqueueAcked(newInboundItems(rows, at, botUserId).map(withId).map(toItem), other);
       const next = advanceCursor(at, rows);
       const moved = await cursors.setCursor("conversations", peer, next);
       // Only by the poll that moved the cursor past them: another one running at the same time reads the same gaps.
@@ -168,7 +172,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         try {
           await sweepConversation(id);
         } catch (err) {
-          log(`conversation ${id} was not swept: ${String(err)}`);
+          log(`conversation ${named(id)} was not swept: ${String(err)}`);
         }
       }
       await reports.retryGaps();

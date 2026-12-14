@@ -4,6 +4,16 @@
 // conversations/getone before anything else is done with it. The rule itself is comms-api/client.js's isOwnerDm:
 // private, untitled, and exactly two people. No openclaw SDK import, so the suite loads it directly.
 import { isOwnerDm } from "../comms-api/client.js";
+import { toPeer } from "../comms-api/ids.js";
+
+/** A conversation as the log names it: its peer, or what the caller passed if that isn't an id. */
+export const named = (id) => {
+  try {
+    return `conv:${toPeer(id)}`;
+  } catch {
+    return String(id);
+  }
+};
 
 const ANSWER_TTL_MS = 10 * 60_000;
 
@@ -78,7 +88,7 @@ export function createDms({ client, botUserId, log, now = Date.now, ttlMs = ANSW
         lastObjIndex: Number.isInteger(conversation?.last_obj_index) && conversation.last_obj_index >= 0 ? conversation.last_obj_index : null,
       });
       answers.set(conversationId, { at: now(), answer });
-      if (why) log(`conversation ${conversationId} is not a DM with the bot (${why}): not read, not answered`);
+      if (why) log(`conversation ${named(conversationId)} is not a DM with the bot (${why}): not read, not answered`);
       return answer;
     },
   };

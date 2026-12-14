@@ -94,6 +94,10 @@ test("monitor: the owner's message is answered: seen, one turn, one reply, done"
   assert.deepEqual(s.api.reactions().map(([verb, emoji, m]) => [verb, emoji, m === idOf(101)]), [["add", "⏳", true], ["add", "⏳", true], ["remove", "⏳", true], ["add", "✅", true]]);
   assert.match(s.turns[0].BodyForAgent, /Conversation so far:\nUser B: text 0\n\nNew message from User B:\ntext 1$/);
   assert.equal(existsSync(join(s.dir, "own-posts.json")), false, "a reply is not listed as anything else");
+  // The reply is read back on the next polls: the producer knows it for the bot's own, so it is passed over, not
+  // dropped as a stranger's or as another bot's.
+  assert.equal(s.api.reads().filter((from) => from === 2).length > 0, true, "the reply's row was read");
+  assert.deepEqual(s.logs.filter((l) => /\bdropped\b/.test(l)), []);
 });
 
 test("monitor: a person not in allowFrom, and a bot listed in botUserIds and allowFrom, get nothing; the cursor passes both", { skip }, async (t) => {
@@ -159,7 +163,12 @@ test("monitor: a queued message is skipped when its conversation now has a title
   const gone = await start(t, { conversations: { [idOf(1)]: dmWith(STRANGER, []) }, config: { dmPolicy: "open" }, files: { "queue.json": { items: { [other.id]: other }, tombstones: [] } } });
   await until("skipped", () => gone.state(other.id)?.state === "skipped");
   assert.equal(gone.state(other.id).reason, "admission:not-in-allowFrom");
-  for (const s of [titled, gone]) assert.deepEqual([s.turns, s.api.posts()], [[], []]);
+  // The owner's id on a row of someone else's DM: not the owner's message.
+  const odd = queued({ conversationId: peerOf(2), peerId: `conv:${peerOf(2)}` });
+  const elsewhere = await start(t, { conversations: { [idOf(2)]: dmWith(STRANGER, []) }, files: { "queue.json": { items: { [odd.id]: odd }, tombstones: [] } } });
+  await until("skipped", () => elsewhere.state(odd.id)?.state === "skipped");
+  assert.equal(elsewhere.state(odd.id).reason, "admission:sender-not-in-dm");
+  for (const s of [titled, gone, elsewhere]) assert.deepEqual([s.turns, s.api.posts()], [[], []]);
 });
 
 test("monitor: dmPolicy disabled: nobody is answered, and the ops target still gets its alerts", { skip }, async (t) => {

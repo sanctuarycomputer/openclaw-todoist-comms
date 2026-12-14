@@ -1,6 +1,7 @@
 // Stubs for the openclaw modules src/ imports: openclaw isn't installed here, so an in-thread loader hook (node:module
 // registerHooks, Node >=22.15) answers for them. Not a test file. Call stubSdk before importing the module under test,
 // and pass `{ skip }` to its tests: on an older Node they skip.
+import "./no-network.js";
 import module from "node:module";
 
 const canHook = typeof module.registerHooks === "function";

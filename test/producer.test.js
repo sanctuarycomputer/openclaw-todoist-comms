@@ -195,6 +195,8 @@ test("system messages and deleted rows, and the bot's own, are never queued; the
   await s.poll();
   assert.deepEqual(s.queued(), ["m4", "m5"]);
   assert.equal(s.cursor(), 5);
+  // Passed over as the bot's own, not dropped as a stranger's.
+  assert.deepEqual(s.logs.filter((l) => /\bdropped\b/.test(l)), []);
 });
 
 test("admission: a DM from a sender not in allowFrom is not queued or acked", async () => {
@@ -230,6 +232,26 @@ for (const [what, config, want] of [
     assert.deepEqual([s.cursor(peerOf(1)), s.cursor(peerOf(2))], [0, 0]);
   });
 }
+
+test("admission: a row in someone else's DM is not queued, even from an allowFrom id; the cursor passes it", async () => {
+  const s = await setup({ [idOf(1)]: dmWith(STRANGER, [row(0, { id: "odd" })]), [idOf(2)]: dmWith(OWNER, [row(0, { id: "mine" })]) });
+  await s.poll();
+  assert.deepEqual([s.queued(), s.acked, s.cursor(peerOf(1))], [["mine"], ["conv-msg:mine"], 0]);
+});
+
+test("first sight: a message posted in the window's first second is fresh", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0, { posted_ts: FRESH_TS }), row(1, { posted_ts: FRESH_TS - 1 })]) });
+  await s.poll();
+  assert.deepEqual(s.queue.itemsInState("queued").map((i) => [i.messageId, i.firstSightBacklog]), [["m0", false], ["m1", true]]);
+});
+
+test("logs name a conversation by its peer, never the API's id", async () => {
+  const s = await setup({ [idOf(1)]: { getone: { private: false, title: "x", user_ids: [OWNER, BOT] }, rows: [] }, [idOf(2)]: dmWith(OWNER, [row(0)]) }, { fail: { "conversation_messages/get": true } });
+  await s.poll();
+  const lines = s.logs.filter((l) => l.startsWith("conversation "));
+  assert.deepEqual(lines.map((l) => l.split(" ")[1]), [`conv:${peerOf(1)}`, `conv:${peerOf(2)}`]);
+  assert.ok(lines.every((l) => !l.includes(idOf(1)) && !l.includes(idOf(2))), lines.join("\n"));
+});
 
 test("admission: a message with no creator, or an odd one, is nobody's, whatever allowFrom holds", async () => {
   const rows = [undefined, null, "", String(OWNER), 1.5].map((creator, i) => row(i, { creator }));
@@ -496,13 +518,14 @@ test("bot senders: a bot's DM messages are dropped, the human's dispatched, curs
 
 test("bots: an id in botUserIds is dropped before enqueue, beside an is_agent sender, even when the lookup fails", async () => {
   for (const down of [false, true]) {
-    const s = await setup({ [DM.id]: dmWith(OWNER, [row(0, { creator: STRANGER }), row(1, { creator: AGENT }), row(2)]) }, {
+    // Each in a DM of its own, as Comms holds them.
+    const s = await setup({ [idOf(1)]: dmWith(STRANGER, [row(0, { id: "listed", creator: STRANGER })]), [idOf(2)]: dmWith(AGENT, [row(0, { id: "agent", creator: AGENT })]), [idOf(3)]: dmWith(OWNER, [row(0, { id: "mine" })]) }, {
       users: USERS, config: EVERYONE, botUserIds: [String(STRANGER)], fail: { "workspace_users/get": down },
     });
     await s.poll();
     // With the lookup down an unlisted agent reads as a person; the listed id is still a bot.
-    assert.deepEqual(s.queued(), down ? ["m1", "m2"] : ["m2"]);
-    assert.equal(s.cursor(), 2);
+    assert.deepEqual(s.queued().sort(), down ? ["agent", "mine"] : ["mine"]);
+    assert.deepEqual([1, 2, 3].map((n) => s.cursor(peerOf(n))), [0, 0, 0]);
   }
 });
 

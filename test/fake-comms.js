@@ -1,5 +1,6 @@
 // The Comms API in memory, behind the real client (comms-api/client.js): pages are cut and listed as 481 recorded
 // them, and a path the plugin has no business calling throws. Not a test file.
+import "./no-network.js";
 import { readFileSync } from "node:fs";
 import { createCommsClient } from "../comms-api/client.js";
 import { fromPeer, toPeer } from "../comms-api/ids.js";
@@ -12,6 +13,9 @@ export const PEER = toPeer(DM.id);
 export const OWNER = 1000003;
 export const BOT = 1000001;
 export const STRANGER = 1000009;
+/** The workspace and the token every test's config names: the fake answers no other. */
+export const WORKSPACE = 1000002;
+export const TOKEN = "fake";
 
 /** Another conversation, by a small number: its hex peer and the base58 id the API gives it. */
 export const peerOf = (n) => `0000000000007000a${String(n).padStart(15, "0")}`;
@@ -66,6 +70,10 @@ export function fakeComms({ conversations = {}, over = {}, now = Date.now, users
     const call = { path, query: Object.fromEntries(u.searchParams), body: init.body ? JSON.parse(init.body) : null, signal: init.signal };
     api.calls.push(call);
     if (!answers[path]) throw new Error(`fake Comms: ${path} is not a path this plugin calls`);
+    if (init.headers?.Authorization !== `Bearer ${TOKEN}`) return new Response(JSON.stringify({ error_code: 401, error_string: "not this token" }), { status: 401 });
+    // The two reads that name a workspace: the plugin's own, and no other.
+    const workspace = { "conversations/get_unread": "workspace_id", "workspace_users/get": "id" }[path];
+    if (workspace && call.query[workspace] !== String(WORKSPACE)) return new Response(JSON.stringify({ error_code: 403, error_string: "not this workspace" }), { status: 403 });
     const f = api.fail[path];
     if (typeof f === "function" ? f(call) : f) return new Response(JSON.stringify({ error_string: "down" }), { status: 500 });
     const answer = await (api.over[path] ?? answers[path])(call);
@@ -73,7 +81,7 @@ export function fakeComms({ conversations = {}, over = {}, now = Date.now, users
     return answer instanceof Response ? answer : new Response(JSON.stringify(answer), { status: 200 });
   };
   api.fetchImpl = fetchImpl;
-  api.client = createCommsClient({ token: "fake", workspaceId: 1000002, fetchImpl });
+  api.client = createCommsClient({ token: TOKEN, workspaceId: WORKSPACE, fetchImpl });
   api.paths = () => [...new Set(api.calls.map((c) => c.path))];
   /** The messages reads: the index each asked from, null for the newest page. */
   api.reads = () => api.calls.filter((c) => c.path === "conversation_messages/get").map((c) => (c.query.order_by === "DESC" ? null : Number(c.query.from_obj_index)));

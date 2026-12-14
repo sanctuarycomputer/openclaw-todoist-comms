@@ -180,7 +180,8 @@ test("485: no Twist name in src/ or index.js but the pinned strings, each in its
   const left = (f, body) => body.split("\n").flatMap((line, i) => {
     let rest = line;
     for (const s of PINNED[f] ?? []) rest = rest.replaceAll(s, "");
-    if (/^\s*(\/\/|\*|\/\*)/.test(line)) rest = rest.replaceAll("openclaw-twist", "");
+    // Only a line that is all comment: one that opens with a block comment and goes on as code is code.
+    if (/^\s*(\/\/|\*(?!\/)|\/\*(?!.*\*\/\s*\S))/.test(line)) rest = rest.replaceAll("openclaw-twist", "");
     return /twist/i.test(rest) ? [`${f}:${i + 1}: ${line.trim()}`] : [];
   });
   const files = ["index.js", ...readdirSync(new URL("src/", root), { recursive: true }).map((f) => `src/${f}`)];
@@ -188,7 +189,20 @@ test("485: no Twist name in src/ or index.js but the pinned strings, each in its
   // A pin nobody uses any more goes from the list.
   for (const [f, strings] of Object.entries(PINNED)) for (const s of strings) assert.ok(text(f).includes(s), `${f}: ${s}`);
   // The check itself, on lines it must refuse.
-  for (const [f, line] of [["src/mutes.js", "// see scripts/twist-mute.mjs"], ["src/dms.js", 'const s = "twist-inbox-retry";'], ["src/dms.js", 'const s = "openclaw-twist";'], ["src/consumer.js", "log(`twist queue`);"]]) assert.equal(left(f, line).length, 1, line);
+  for (const [f, line] of [["src/mutes.js", "// see scripts/twist-mute.mjs"], ["src/dms.js", 'const s = "twist-inbox-retry";'], ["src/dms.js", 'const s = "openclaw-twist";'], ["src/consumer.js", "log(`twist queue`);"], ["src/pages.js", '/* origin */ export const ORIGIN = "openclaw-twist";'], ["src/pages.js", ' */ const o = "openclaw-twist";']]) assert.equal(left(f, line).length, 1, line);
+  for (const line of ["// from openclaw-twist", " * from openclaw-twist", "/** from openclaw-twist */"]) assert.equal(left("src/pages.js", line).length, 0, line);
+});
+
+test("485: every call goes through the client: fetch is only ever handed to createCommsClient", () => {
+  const uses = (f) => text(f).replace(COMMENTS, "").split("\n").filter((l) => /\bfetch(Impl)?\b/.test(l)).map((l) => l.trim());
+  const files = ["index.js", "setup-entry.js", "configured-state.js", ...readdirSync(new URL("src/", root)).map((f) => `src/${f}`)];
+  const lines = files.flatMap((f) => uses(f).map((l) => [f, l]));
+  // A default for the injected fetch, and the one place each module hands it on.
+  const allowed = (l) => /^export async function \w+\(.*\bfetchImpl = fetch\b(?!\s*\().*\) \{$/.test(l) || /^const client = createCommsClient\(\{ [^}]*\bfetchImpl \}\);$/.test(l);
+  assert.deepEqual(lines.filter(([, l]) => !allowed(l)), []);
+  assert.deepEqual(lines.filter(([, l]) => l.startsWith("const client")).map(([f]) => f), ["src/monitor.js", "src/outbound.js"]);
+  // The check itself, on lines it must refuse.
+  for (const l of ["await fetchImpl(url);", "const r = await fetch(`${BASE}/x`);", "const f = fetchImpl;", "export async function x({ fetchImpl = fetch }) { fetch(1); }"]) assert.equal(allowed(l), false, l);
 });
 
 test("485: the Twist client is gone", async () => {

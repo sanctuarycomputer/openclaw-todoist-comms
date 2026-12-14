@@ -174,8 +174,9 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // asked again before openclaw's. The consumer's skip branch logs every denial.
   const admission = async (item) => {
     const denied = (why) => ({ admit: false, admission: why, commandAuthorized: false });
-    const { dm } = await dms.check(fromPeer(item.conversationId), abortSignal);
+    const { dm, other } = await dms.check(fromPeer(item.conversationId), abortSignal);
     if (!dm) return denied("not-a-dm");
+    if (item.senderId !== other) return denied("sender-not-in-dm");
     if (!owners.has(String(item.senderId))) return denied("not-in-allowFrom");
     return admissionVerdict({ message: toNormalizedMessage(item), account, cfg: core.config.current() ?? cfg });
   };

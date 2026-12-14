@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { botIdOf, createDms, ownersOf, postableTo, startNotes } from "../src/dms.js";
+import { toPeer } from "../comms-api/ids.js";
 
 const body = (name) => JSON.parse(readFileSync(new URL(`../comms-api/fixtures/${name}.json`, import.meta.url), "utf8")).response.body;
 const DM = body("getone");
@@ -105,7 +106,7 @@ test("a refusal is kept, and logged, once per 10 minutes", async () => {
   const s = setup({ answers: [OPEN_CHANNEL] });
   for (let i = 0; i < 3; i++) await s.dms.check(OPEN_CHANNEL.id);
   assert.deepEqual([s.asked.length, s.logs.length], [1, 1]);
-  assert.match(s.logs[0], /ChyCUpovAnjzoi4zyt1ep.*not a DM.*not private/);
+  assert.match(s.logs[0], new RegExp(`^conversation conv:${toPeer(OPEN_CHANNEL.id)} is not a DM.*not private`));
   s.t += 10 * MINUTE;
   await s.dms.check(OPEN_CHANNEL.id);
   assert.deepEqual([s.asked.length, s.logs.length], [2, 2]);
