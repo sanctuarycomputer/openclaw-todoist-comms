@@ -53,14 +53,18 @@ export function createBotSenders({ client, log, now = Date.now, allowBots = fals
     }
   }
 
+  /** Ask for the workspace's users if what is known is old, or lacks one of these. Never throws. */
+  async function lookUp(userIds, signal) {
+    const due = now() - fetchedAt >= USERS_TTL_MS || userIds.some((id) => !users.has(String(id)) && !listed.has(String(id)));
+    if (!due || now() - attemptedAt < MISS_REFRESH_MS) return;
+    inFlight ??= refresh(signal).finally(() => { inFlight = null; });
+    await inFlight;
+  }
+
   return {
     /** Make sure the bot set is fresh enough to judge these senders. Never throws. */
     async prime(senderIds = [], signal) {
-      if (allowBots) return;
-      const due = now() - fetchedAt >= USERS_TTL_MS || senderIds.some((id) => !users.has(String(id)) && !listed.has(String(id)));
-      if (!due || now() - attemptedAt < MISS_REFRESH_MS) return;
-      inFlight ??= refresh(signal).finally(() => { inFlight = null; });
-      await inFlight;
+      if (!allowBots) await lookUp(senderIds, signal);
     },
 
     isBot(senderId) {
@@ -68,8 +72,11 @@ export function createBotSenders({ client, log, now = Date.now, allowBots = fals
       return !allowBots && botIds.has(id);
     },
 
-    /** The user's name in the workspace, or undefined before a good lookup and for anyone it doesn't name. */
-    nameOf: (userId) => users.get(String(userId))?.full_name || undefined,
+    /** The user's name in the workspace, or undefined when the lookup fails or doesn't name them. Never throws. */
+    async nameOf(userId) {
+      await lookUp([userId]);
+      return users.get(String(userId))?.full_name || undefined;
+    },
 
     /** One log line per sender per DROP_LOG_MS, carrying how many drops it stood for. */
     noteDropped(item) {

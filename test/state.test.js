@@ -3,7 +3,7 @@
 // producer a cursor that never existed.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCursorStore } from "../src/state.js";
@@ -94,4 +94,23 @@ test("a cursor that is not an integer from -1 up reads as bad, not as first sigh
     await store.setCursor("conversations", "c", 1);
     assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).conversations, { a: bad, b: -1, c: 1 });
   }
+});
+
+test("setCursor says whether it moved the cursor, and a write that fails leaves it where it was", async () => {
+  const dir = tempDir("commsc-");
+  const path = join(dir, "state", "cursors.json");
+  const store = createCursorStore(path);
+  await store.load();
+  assert.equal(await store.setCursor("conversations", "p", 3), true);
+  assert.equal(await store.setCursor("conversations", "p", 3), false);
+  assert.equal(await store.setCursor("conversations", "p", 2), false);
+  assert.equal(await store.setCursor("conversations", "p", -Infinity), false);
+  rmSync(path);
+  mkdirSync(join(path, "x"), { recursive: true });
+  await assert.rejects(store.setCursor("conversations", "p", 4));
+  await assert.rejects(store.setCursor("conversations", "new", 4));
+  assert.deepEqual([store.getCursor("conversations", "p"), store.isFirstSight("conversations", "new")], [3, true]);
+  rmSync(path, { recursive: true });
+  assert.equal(await store.setCursor("conversations", "p", 4), true);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).conversations, { p: 4 });
 });

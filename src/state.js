@@ -98,14 +98,27 @@ export function createCursorStore(filePath, { log } = {}) {
       if (v === undefined) return -Infinity;
       return isCursor(v) ? v : "bad";
     },
+    /**
+     * Move the cursor up, never down, and not over a bad one: that is a person's to fix.
+     * @returns {Promise<boolean>} whether this call moved it. A write that fails rejects and puts the cursor back, so
+     *   the next poll reads the same page again and nothing that waits for the save is skipped.
+     */
     async setCursor(kind, id, objIndex) {
       ensureLoaded();
-      if (!Number.isFinite(objIndex)) return;
-      const cur = data[kind][String(id)];
-      if (cur === undefined || (isCursor(cur) && objIndex > cur)) { // a bad one is a person's to fix
-        data[kind][String(id)] = objIndex;
+      const key = String(id);
+      const cur = data[kind][key];
+      if (!Number.isFinite(objIndex) || !(cur === undefined || (isCursor(cur) && objIndex > cur))) return false;
+      data[kind][key] = objIndex;
+      try {
         await persist();
+      } catch (err) {
+        if (data[kind][key] === objIndex) {
+          if (cur === undefined) delete data[kind][key];
+          else data[kind][key] = cur;
+        }
+        throw err;
       }
+      return true;
     },
   };
 }

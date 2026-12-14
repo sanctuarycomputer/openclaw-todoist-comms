@@ -322,7 +322,9 @@ test("bots: a sender the last lookup didn't name asks again after 10 minutes; a 
 
 test("bots: nameOf gives the workspace's full_name, or undefined", async () => {
   const s = botFilter({ users: [{ id: 1000003, full_name: "User B", is_agent: false }, { id: 7, full_name: "", is_agent: false }, { id: 8, is_agent: false }] });
-  assert.equal(s.bots.nameOf(1000003), undefined, "before the lookup");
-  await s.bots.prime([1000003]);
-  assert.deepEqual([1000003, "1000003", 7, 8, 9].map((id) => s.bots.nameOf(id)), ["User B", "User B", undefined, undefined, undefined]);
+  const names = [];
+  for (const id of [1000003, "1000003", 7, 8, 9]) names.push(await s.bots.nameOf(id));
+  assert.deepEqual(names, ["User B", "User B", undefined, undefined, undefined]);
+  assert.equal(s.state.lookups, 1, "its own lookup, once: an unknown id waits out MISS_REFRESH_MS");
+  assert.equal(await botFilter({ users: null }).bots.nameOf(1000003), undefined, "the lookup fails");
 });

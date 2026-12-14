@@ -26,12 +26,13 @@ export const dmWith = (other, rows, over = {}) => ({ rows, getone: { private: tr
  * @param {Record<string, true|((call: object) => boolean)>} fail paths that answer HTTP 500
  */
 export function fakeComms({ conversations = {}, users = [{ id: OWNER, full_name: "User B", is_agent: false }, { id: BOT, full_name: "User A", is_agent: true }, { id: STRANGER, full_name: "User C", is_agent: false }], fail = {} } = {}) {
-  const api = { conversations, users, fail, calls: [], signals: [] };
+  const api = { conversations, users, fail, calls: [] };
   const answers = {
     "conversations/get_unread": () => ({ data: Object.keys(api.conversations).map((id) => ({ conversation_id: id, obj_index: 0, direct_mention: false })), version: 1 }),
     "conversations/getone": ({ query }) => {
       const c = api.conversations[query.id];
-      if (!c?.getone) return null;
+      if (!c) return new Response(JSON.stringify({ error_code: 110, error_string: "no such conversation" }), { status: 404 });
+      if (!c.getone) return null;
       return { id: query.id, last_obj_index: c.last ?? Math.max(-1, ...c.rows.map((r) => r.obj_index)), ...c.getone };
     },
     "conversation_messages/get": ({ query }) => {
@@ -42,18 +43,19 @@ export function fakeComms({ conversations = {}, users = [{ id: OWNER, full_name:
       if (query.order_by === "DESC") return rows.slice(-limit);
       return rows.filter((r) => r.obj_index >= Number(query.from_obj_index)).slice(0, limit).reverse();
     },
-    "conversations/mark_read": () => null,
+    "conversations/mark_read": () => ({ status: "ok" }),
     "workspace_users/get": () => api.users,
   };
   const fetchImpl = async (url, init) => {
     const u = new URL(url);
     const path = u.pathname.replace("/api/v1.0/", "");
-    const call = { path, query: Object.fromEntries(u.searchParams), body: init.body ? JSON.parse(init.body) : null };
+    const call = { path, query: Object.fromEntries(u.searchParams), body: init.body ? JSON.parse(init.body) : null, signal: init.signal };
     api.calls.push(call);
     if (!answers[path]) throw new Error(`fake Comms: ${path} is not a path this plugin calls`);
     const f = api.fail[path];
     if (typeof f === "function" ? f(call) : f) return new Response(JSON.stringify({ error_string: "down" }), { status: 500 });
-    return new Response(JSON.stringify(answers[path](call)), { status: 200 });
+    const answer = answers[path](call);
+    return answer instanceof Response ? answer : new Response(JSON.stringify(answer), { status: 200 });
   };
   api.client = createCommsClient({ token: "fake", workspaceId: 1000002, fetchImpl });
   api.paths = () => [...new Set(api.calls.map((c) => c.path))];

@@ -2,12 +2,13 @@
 // client, DM gate, queue and cursor stores run over test/fake-comms.js.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQueueStore } from "../src/queue.js";
 import { createCursorStore } from "../src/state.js";
 import { createProducer, MAX_PAGES_PER_POLL } from "../src/producer.js";
+import { readForward } from "../src/pages.js";
 import { createBotSenders, MISS_REFRESH_MS } from "../src/bot-senders.js";
 import { createMuteList } from "../src/mutes.js";
 import { createDms, ownersOf } from "../src/dms.js";
@@ -56,7 +57,7 @@ async function setup(conversations, { config = { dmPolicy: "allowlist", allowFro
     client: api.client, queue, cursors, botUserId: BOT, freshSinceTs: FRESH_TS, now, log, abortSignal, mutes,
     dms: createDms({ client: api.client, botUserId: String(BOT), log, now }),
     admits: (senderId) => owners.has(String(senderId)),
-    reports: { report: async (r) => { reported.push({ ...r, cursor: cursors.getCursor("conversations", r.peer) }); } },
+    reports: { retryGaps: async () => {}, report: async (r) => { reported.push({ ...r, cursor: cursors.getCursor("conversations", r.peer) }); } },
     botSenders: botSenders ?? createBotSenders({ client: api.client, log, now, env: {}, botUserIds }),
     fastAck: fastAck ?? (async (item) => { acked.push(item.id); }),
   };
@@ -565,4 +566,68 @@ test("mutes: 482's sample: the muted peer's message is not queued, the expired o
   await s.poll();
   assert.deepEqual(s.queued(), ["expired"]);
   assert.equal(s.cursor(live), 0, "the cursor passes the dropped message");
+});
+
+// --------------------------------------------------------- odd answers, aborts
+
+test("pages: a forward page is asked for from an integer, 0 or more, or not at all", async () => {
+  const api = fakeComms({ conversations: recorded() });
+  for (const from of [undefined, null, "3", 1.5, -1, -Infinity, NaN]) await assert.rejects(readForward(api.client, DM.id, from), /needs an index/, String(from));
+  assert.deepEqual(api.calls, []);
+  assert.equal((await readForward(api.client, DM.id, 0)).rows.length, DM_ROWS.length);
+});
+
+test("an unread row that isn't a row is logged and skipped; the next one is still read", async () => {
+  const s = await setup(recorded());
+  const { getUnreadConversations } = s.api.client;
+  s.api.client.getUnreadConversations = async (signal) => [null, 7, {}, ...(await getUnreadConversations(signal))];
+  await s.poll();
+  assert.equal(s.queued().length, 3);
+  assert.equal(s.logs.filter((l) => l.startsWith("conversation undefined was not swept")).length, 3);
+});
+
+test("a message without an id is never passed over: the conversation waits, and the log says so", async () => {
+  for (const id of [undefined, null, "", 7]) {
+    const s = await setup({ [DM.id]: dmWith(OWNER, [row(0), row(1, { id }), row(2, { id })]) }, { at: { [PEER]: 0 } });
+    await s.poll();
+    assert.deepEqual([s.queued(), s.cursor()], [[], 0], String(id));
+    assert.equal(s.logs.filter((l) => /was not swept: .*message at 1 has no id/.test(l)).length, 1, String(id));
+  }
+});
+
+test("first-sight backlog: a message with no time counts as old", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0, { posted_ts: undefined }), row(1)]) });
+  await s.poll();
+  assert.deepEqual(s.queue.itemsInState("queued").map((i) => [i.messageId, i.firstSightBacklog]), [["m0", true], ["m1", false]]);
+});
+
+test("every request of a poll carries the poll's signal, at first sight and after it", async () => {
+  const stop = new AbortController();
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0)]) }, { abortSignal: stop.signal });
+  await s.poll();
+  s.api.conversations[DM.id].rows.push(row(1));
+  s.clock.t += 7 * 3600_000; // the gate and the bot lookup ask again
+  await s.poll();
+  assert.deepEqual(s.api.calls.map((c) => c.path).sort(), [...["conversation_messages/get", "conversations/get_unread", "conversations/getone", "conversations/mark_read", "workspace_users/get"].flatMap((p) => [p, p])]);
+  stop.abort();
+  assert.deepEqual(s.api.calls.filter((c) => !c.signal.aborted).map((c) => c.path), []);
+});
+
+test("a cursor that can't be saved: the gap is reported once it is, on a later poll", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0), row(2)]) }, { at: { [PEER]: 0 } });
+  const file = join(s.dir, "cursors.json");
+  rmSync(file);
+  mkdirSync(join(file, "x"), { recursive: true }); // a folder in its place: the rename fails
+  await s.poll();
+  assert.deepEqual([s.cursor(), s.reported], [0, []]);
+  rmSync(file, { recursive: true });
+  await s.poll();
+  await s.poll();
+  assert.deepEqual([s.cursor(), s.reported.map((r) => [r.kind, r.from, r.to]), s.queued()], [2, [["gap", 1, 1]], ["m2"]]);
+});
+
+test("two polls at once over one gap report it once", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0), row(2)]) }, { at: { [PEER]: 0 } });
+  await Promise.all([s.poll(), s.poll()]);
+  assert.deepEqual([s.reported.length, s.queued(), s.cursor()], [1, ["m2"], 2]);
 });

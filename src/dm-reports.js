@@ -23,6 +23,13 @@ const TEXTS = {
  */
 export function createDmReports({ alert, owners, botSenders, log, now = Date.now }) {
   const last = new Map(); // `<kind> <peer>` -> { at, waitMs }: no new report of it before then
+  let unsent = []; // gaps whose post failed: { gap, at }
+
+  const post = async ({ kind, other, from, to }, options) => {
+    const name = (await botSenders.nameOf(other)) ?? "someone";
+    await alert(`${ALERT_HEADER}\nNeeds Hugh: ${TEXTS[kind](name, to - from + 1)}`, options);
+  };
+  const postGap = (gap) => post(gap, { repeats: true, onResult: (result) => { if (result === "failed") unsent.push({ gap, at: now() }); } });
 
   return {
     /**
@@ -30,16 +37,12 @@ export function createDmReports({ alert, owners, botSenders, log, now = Date.now
      *   `other` is the DM's other person; `from` and `to` are a gap's first and last missing index.
      *
      * Out of order and a stall last, so each is posted at most once per 6 hours per DM: from memory here, and across a
-     * restart by the ops alert's own repeat rule. A gap is passed once, so every gap is posted.
+     * restart by the ops alert's own repeat rule. A gap is passed once, so every gap is posted, and kept until it is.
      */
     async report({ kind, peer, other, from, to }) {
       log(`conv:${peer}: ${kind === "gap" ? `messages ${from} to ${to} are gone (gap)` : kind === "stall" ? "Comms has newer messages but sent none (stall)" : "a page came out of order"}`);
       if (!owners.has(String(other))) return;
-      const post = async (options) => {
-        await botSenders.prime([other]);
-        await alert(`${ALERT_HEADER}\nNeeds Hugh: ${TEXTS[kind](botSenders.nameOf(other) ?? "someone", to - from + 1)}`, options);
-      };
-      if (kind === "gap") return post({ repeats: true });
+      if (kind === "gap") return postGap({ kind, other, from, to });
 
       const key = `${kind} ${peer}`;
       const before = last.get(key);
@@ -47,7 +50,14 @@ export function createDmReports({ alert, owners, botSenders, log, now = Date.now
       if (age >= 0 && age < before.waitMs) return;
       const wait = (waitMs) => last.set(key, { at: now(), waitMs });
       wait(RETRY_MS); // also while this one is on its way
-      await post({ onResult: (result) => wait(result === "failed" ? RETRY_MS : INCIDENT_REPEAT_MS) });
+      await post({ kind, other }, { onResult: (result) => wait(result === "failed" ? RETRY_MS : INCIDENT_REPEAT_MS) });
+    },
+
+    /** Post again the gaps whose post failed 10 minutes ago or more. Nothing else would: the cursor is past them. */
+    async retryGaps() {
+      const due = unsent.filter(({ at }) => now() - at >= RETRY_MS);
+      unsent = unsent.filter((u) => !due.includes(u));
+      for (const { gap } of due) await postGap(gap);
     },
   };
 }

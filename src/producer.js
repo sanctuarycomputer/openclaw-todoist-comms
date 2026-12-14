@@ -95,6 +95,11 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
     if (!dm) return; // the gate has logged why
 
     const firstSight = cursors.isFirstSight("conversations", peer);
+    /** A row without an id can't be told from the next one, so it stops the sweep instead of being dropped as a repeat. */
+    const withId = (raw) => {
+      if (typeof raw.id !== "string" || raw.id === "") throw new Error(`the message at ${raw.obj_index} has no id`);
+      return raw;
+    };
     const toItem = (raw) => ({
       id: `conv-msg:${raw.id}`,
       kind: "conv", peerId: `conv:${peer}`, conversationId: peer,
@@ -104,11 +109,13 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
       firstSightBacklog: isBacklog(firstSight, raw.posted_ts),
       state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: now(),
     });
-    /** Queue a page, then save the cursor past all of it. → the new cursor */
-    const take = async (rows, at) => {
-      await enqueueAcked(newInboundItems(rows, at, botUserId).map(toItem));
+    /** Queue a page, then save the cursor past all of it, then report its gaps. → the new cursor */
+    const take = async (rows, at, gaps = []) => {
+      await enqueueAcked(newInboundItems(rows, at, botUserId).map(withId).map(toItem));
       const next = advanceCursor(at, rows);
-      await cursors.setCursor("conversations", peer, next);
+      const moved = await cursors.setCursor("conversations", peer, next);
+      // Only by the poll that moved the cursor past them: another one running at the same time reads the same gaps.
+      if (moved) for (const gap of gaps) await reports.report({ kind: "gap", peer, other, ...gap });
       return next;
     };
 
@@ -131,9 +138,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
           if (lastObjIndex !== null && lastObjIndex > at) await reports.report({ kind: "stall", peer, other });
           return;
         }
-        at = await take(rows, at);
-        // Only now that the cursor is past them: a gap reported twice would be one the cursor never passed.
-        for (const gap of gaps) await reports.report({ kind: "gap", peer, other, ...gap });
+        at = await take(rows, at, gaps);
         if (rows.length < PAGE_SIZE) return; // caught up
       }
       log(`conv:${peer} hit the ${MAX_PAGES_PER_POLL}-page cap at cursor ${at}: resuming next poll`);
@@ -158,13 +163,15 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
 
   return {
     async pollOnce() {
-      for (const { conversation_id: id } of await client.getUnreadConversations(abortSignal)) {
+      for (const row of await client.getUnreadConversations(abortSignal)) {
+        const id = row?.conversation_id;
         try {
           await sweepConversation(id);
         } catch (err) {
           log(`conversation ${id} was not swept: ${String(err)}`);
         }
       }
+      await reports.retryGaps();
     },
   };
 }

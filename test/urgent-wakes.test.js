@@ -556,12 +556,12 @@ test("twist-plugin-402: Ada notices in a muted DM with no reply write no wake an
     client, queue, cursors, botUserId: SELF, freshSinceTs: 0, now: () => clock.t, log, botSenders: bots, mutes,
     dms: createDms({ client, botUserId: SELF, log, now: () => clock.t }),
     admits: () => true, // the config can't be what drops them
-    reports: { report: async () => {} },
+    reports: { retryGaps: async () => {}, report: async () => {} },
   });
   const notices = ["2026-11-30T15:00:00Z", "2026-12-01T14:00:00Z", "2026-12-01T16:00:00Z", "2026-12-03T10:00:00Z"];
   for (const [i, at] of notices.entries()) {
     clock.t = Date.parse(at);
-    msgs.push({ id: 9000 + i, obj_index: 10 + i, creator: ADA_BOT_USER_ID, creator_name: "Ada Bot", posted_ts: clock.t / 1000, content: "a member was added to the team" });
+    msgs.push({ id: `900${i}`, obj_index: 10 + i, creator: ADA_BOT_USER_ID, creator_name: "Ada Bot", posted_ts: clock.t / 1000, content: "a member was added to the team" });
     await producer.pollOnce();
   }
   // No wake on any day: only bots.json is in the urgent directory.

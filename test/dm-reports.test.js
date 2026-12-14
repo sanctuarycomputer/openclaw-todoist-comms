@@ -31,7 +31,7 @@ const TEXT = {
 };
 
 /** `posts` is the ops target: what went out, as the recent read returns it (or throws, with `recentFails`). */
-async function setup({ other = OWNER, recentFails = false, fail } = {}) {
+async function setup({ other = OWNER, recentFails = false, fail, allowBots } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "commsr-"));
   tempDirs.push(dir);
   const s = { clock: { t: NOW }, logs: [], posts: [], attempts: 0, recentFails, postFails: false };
@@ -46,7 +46,7 @@ async function setup({ other = OWNER, recentFails = false, fail } = {}) {
   const owners = ownersOf({ allowFrom: [String(OWNER)] });
   /** What one monitor builds once: the alert, the bot filter, the reports and the gate. */
   s.restart = () => {
-    const botSenders = createBotSenders({ client: s.api.client, log, now, env: {} });
+    const botSenders = createBotSenders({ client: s.api.client, log, now, env: {}, allowBots });
     s.alert = createOpsAlert({
       target: () => ({ kind: "conv", id: "ops" }),
       readRecent: async () => { if (s.recentFails) throw new Error("recent read down"); return s.posts; },
@@ -80,6 +80,10 @@ for (const [what, breakIt, text] of [["a stall", STALL, TEXT.stall], ["out of or
     s.restart();
     for (let i = 0; i < 3; i++) { await s.poll(); s.clock.t += MINUTE; }
     assert.deepEqual([s.posts.length, s.attempts], [1, 1], "the repeat rule holds it across the restart");
+    s.recentFails = true;
+    s.clock.t += 11 * MINUTE;
+    await s.poll();
+    assert.equal(s.attempts, 1, "a report held back waits 6 hours, not the 10 minutes of a failed one");
     assert.ok(s.logs.filter((l) => l.includes(PEER)).length >= 6, "logged every time");
   });
 
@@ -127,6 +131,27 @@ test("two different gaps a minute apart make two posts, the second with the firs
   assert.deepEqual(s.texts(), [TEXT.one, TEXT.one]);
 });
 
+test("a gap whose post fails is posted again 10 minutes later, once", async () => {
+  const s = await setup();
+  await s.poll();
+  s.conversation.rows.push(row(2));
+  s.postFails = true;
+  await s.poll();
+  s.postFails = false;
+  s.clock.t += 10 * MINUTE - 1;
+  await s.poll();
+  assert.deepEqual([s.attempts, s.posts.length], [1, 0]);
+  s.clock.t += 1;
+  s.postFails = true;
+  await s.poll();
+  assert.equal(s.attempts, 2, "and again while it fails");
+  s.postFails = false;
+  s.clock.t += 10 * MINUTE;
+  await Promise.all([s.poll(), s.poll()]);
+  await s.poll();
+  assert.deepEqual([s.attempts, s.texts()], [3, [TEXT.one]]);
+});
+
 test("a gap of two says so", async () => {
   const s = await setup();
   await s.poll();
@@ -158,6 +183,12 @@ for (const [what, breakIt] of [["a stall", STALL], ["out of order", ORDER], ["a 
     assert.equal(s.logs.filter((l) => l.startsWith(`conv:${PEER}: `)).length, 1);
   });
 }
+
+test("the name is looked up with allowBots on too", async () => {
+  const s = await setup({ allowBots: true });
+  await s.reports.report({ kind: "stall", peer: PEER, other: OWNER });
+  assert.deepEqual(s.texts(), [TEXT.stall]);
+});
 
 test("the name is the workspace's, not the message's, and 'someone' when the lookup fails", async () => {
   const named = await setup();
