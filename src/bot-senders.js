@@ -29,7 +29,7 @@ export const DROP_LOG_MS = 60_000; // one drop line per sender per minute; the r
  * the loop breaker stops a loop the lookup misses. A listed id is a bot either way.
  */
 export function createBotSenders({ client, log, now = Date.now, allowBots = false, env = process.env, botUserIds = [] }) {
-  const listed = (botUserIds ?? []).map(String);
+  const listed = new Set((botUserIds ?? []).map(String));
   let botIds = new Set(listed);
   let users = new Map(); // user id -> the workspace's row
   let fetchedAt = -Infinity; // last SUCCESSFUL lookup
@@ -57,7 +57,7 @@ export function createBotSenders({ client, log, now = Date.now, allowBots = fals
     /** Make sure the bot set is fresh enough to judge these senders. Never throws. */
     async prime(senderIds = [], signal) {
       if (allowBots) return;
-      const due = now() - fetchedAt >= USERS_TTL_MS || senderIds.some((id) => !users.has(String(id)));
+      const due = now() - fetchedAt >= USERS_TTL_MS || senderIds.some((id) => !users.has(String(id)) && !listed.has(String(id)));
       if (!due || now() - attemptedAt < MISS_REFRESH_MS) return;
       inFlight ??= refresh(signal).finally(() => { inFlight = null; });
       await inFlight;

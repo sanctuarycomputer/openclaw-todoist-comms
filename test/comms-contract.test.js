@@ -11,7 +11,7 @@ import { createLoopBreaker, loopAlertText, LOOP_BREAKER_BY } from "../src/loop-b
 import { createQueueStore } from "../src/queue.js";
 import { createConsumer, MAX_ATTEMPTS } from "../src/consumer.js";
 import { parseTarget, resolveOutboundTarget } from "../src/routing.js";
-import { createBotSenders } from "../src/bot-senders.js";
+import { createBotSenders, MISS_REFRESH_MS, USERS_TTL_MS } from "../src/bot-senders.js";
 
 const tempDirs = [];
 const tempDir = () => {
@@ -264,11 +264,11 @@ test("neverMute: a hex peer with a live mute is still answered; a trip on it lea
 /** A bot filter over a fake user lookup and a real urgent folder. `ids()` reads bots-comms.json (null: no file). */
 function botFilter({ users, botUserIds, allowBots }) {
   const dir = tempDir();
-  const state = { users };
-  const client = { getWorkspaceUsers: async () => { if (!state.users) throw new Error("503"); return state.users; } };
-  const bots = createBotSenders({ client, log: () => {}, now: () => NOW, env: { OPENCLAW_STATE_DIR: dir }, botUserIds, allowBots });
+  const state = { users, t: NOW, lookups: 0 };
+  const client = { getWorkspaceUsers: async () => { state.lookups++; if (!state.users) throw new Error("503"); return state.users; } };
+  const bots = createBotSenders({ client, log: () => {}, now: () => state.t, env: { OPENCLAW_STATE_DIR: dir }, botUserIds, allowBots });
   const path = join(dir, "urgent", "bots-comms.json");
-  return { bots, ids: () => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).ids : null) };
+  return { bots, state, ids: () => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).ids : null) };
 }
 
 test("bots: is_agent makes a sender a bot, listed in bots-comms.json", async () => {
@@ -296,6 +296,28 @@ test("bots: an id in botUserIds is a bot when the user lookup fails, a number in
   assert.equal(down.ids(), null, "no good lookup yet: the watcher's last file is left alone");
   const allowed = botFilter({ users: [], botUserIds: ["1000003"], allowBots: true });
   assert.equal(allowed.bots.isBot(1000003), false);
+});
+
+test("bots: a listed id no good lookup names is still a bot and still listed, in the API's own form", async () => {
+  const s = botFilter({ users: [{ id: 1000003, is_agent: false }], botUserIds: ["1000009", "Ab3x"] });
+  await s.bots.prime([1000003]);
+  assert.deepEqual([1000009, "Ab3x", "ab3x", 1000003].map((id) => s.bots.isBot(id)), [true, true, false, false]);
+  assert.deepEqual(s.ids().sort(), ["1000009", "Ab3x"]);
+});
+
+test("bots: a sender the last lookup didn't name asks again after 10 minutes; a known or a listed one waits the 6 hours", async () => {
+  const s = botFilter({ users: [{ id: 1000003, is_agent: false }], botUserIds: ["1000009"] });
+  await s.bots.prime([1000003]);
+  s.state.t += MISS_REFRESH_MS;
+  await s.bots.prime([1000003, "1000003", 1000009]);
+  assert.equal(s.state.lookups, 1);
+  s.state.users = [...s.state.users, { id: 7, is_agent: true }];
+  await s.bots.prime([7]);
+  assert.equal(s.state.lookups, 2);
+  assert.equal(s.bots.isBot(7), true, "a bot that joined since");
+  s.state.t += USERS_TTL_MS;
+  await s.bots.prime([1000003]);
+  assert.equal(s.state.lookups, 3);
 });
 
 test("bots: nameOf gives the workspace's full_name, or undefined", async () => {
