@@ -287,6 +287,17 @@ test("newInboundItems returns only newer, non-self items in order", () => {
   assert.deepEqual(fresh.map((i) => i.obj_index), [7, 9]);
 });
 
+test("newInboundItems drops system messages and deleted rows, not rows without those fields", () => {
+  const items = [
+    { obj_index: 1, creator: 427360, system_message: { type: "USER_ADDED" } },
+    { obj_index: 2, creator: 427360, system_message: "" },
+    { obj_index: 3, creator: 427360, deleted: true },
+    { obj_index: 4, creator: 427360, system_message: null, deleted: false },
+    { obj_index: 5, creator: 427360 },
+  ];
+  assert.deepEqual(newInboundItems(items, 0, BOT).map((i) => i.obj_index), [4, 5]);
+});
+
 test("advanceCursor takes the highest obj_index seen (including self posts)", () => {
   const items = [
     { obj_index: 7, creator: 427360 },

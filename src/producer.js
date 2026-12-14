@@ -1,88 +1,83 @@
-// Transport-only sweep: everything new gets enqueued by id; no policy here beyond the loop
-// guards (self posts, posts by other bots — see bot-senders.js — and muted peers, mutes.js).
-// Cursor = refetch bound only. Invariant: cursor advances only after the
-// enqueue batch is durably persisted, so nothing below a cursor is un-enqueued.
+// Transport-only sweep of the unread conversations: every message for the bot is enqueued by id. The policy here is
+// who is read and answered at all (the DM gate, the bot's own rows, other bots, allowFrom, muted peers); everything
+// else is the consumer's.
+// The API's base58 conversation id stays in this file's calls to the client: what is queued, stored or logged about a
+// conversation carries its hex peer (contract comms-channel 1.0 §4).
+// Cursor = refetch bound only. Invariant: it advances only after the enqueue batch is durably persisted, so nothing
+// below a cursor is un-enqueued.
+import { toPeer } from "../comms-api/ids.js";
 import { newInboundItems, advanceCursor } from "./routing.js";
+import { PAGE_SIZE, readForward, readNewest } from "./pages.js";
 
-const ITEM_FETCH_LIMIT = 30;
-// Bound on how much history one poll will walk per container. A truncated poll is NOT
-// lossy: the cursor only ever advances over batches we actually fetched and enqueued, so
-// the next poll resumes exactly where this one stopped.
+// Bound on how much history one poll walks per conversation. A truncated poll is not lossy: the cursor only advances
+// over pages that were fetched and enqueued, so the next poll resumes exactly where this one stopped.
 export const MAX_PAGES_PER_POLL = 10;
 
 /**
  * @param {object} deps
+ * @param {ReturnType<typeof import("./dms.js").createDms>} deps.dms the DM gate: nothing else is read
+ * @param {(senderId: number) => boolean} deps.admits whether the bot answers this person
+ * @param {ReturnType<typeof import("./dm-reports.js").createDmReports>} deps.reports pages that don't add up
+ * @param {ReturnType<typeof import("./bot-senders.js").createBotSenders>} deps.botSenders
+ * @param {ReturnType<typeof import("./mutes.js").createMuteList>} [deps.mutes] omitted = nothing is muted
  * @param {(item: object, signal?: AbortSignal) => Promise<void>} [deps.fastAck]
- *   Best-effort "we've seen you" side effect, fired once per NEWLY-enqueued, non-backlog
- *   item right after its batch is durably persisted. The ⏳ a human waits for used to be
- *   added at CLAIM time, so a mention sitting behind N unprocessed items in the same
- *   thread got no visible acknowledgement for N consumer ticks. Acking at ingestion makes
- *   that latency independent of queue depth. WHICH items actually get a reaction is not
- *   decided here (this layer stays transport-only) — the injected implementation applies
- *   the mention/DM rules. Defaults to a no-op.
- * @param {ReturnType<typeof import("./bot-senders.js").createBotSenders>} [deps.botSenders]
- *   Items from a Twist bot account are dropped before they are enqueued, so no turn ever
- *   starts. The cursor still moves over them (advanceCursor reads the raw page), so they are
- *   not refetched. Omitted = nothing is dropped.
- * @param {ReturnType<typeof import("./mutes.js").createMuteList>} [deps.mutes]
- *   Items in a muted conversation or thread are dropped the same way, before they are
- *   enqueued or acked, with the cursor still moving over them. Omitted = nothing is muted.
+ *   Best-effort "we've seen you" side effect, fired once per newly-enqueued, non-backlog item right after its batch
+ *   is durably persisted, so the ⏳ a person waits for doesn't depend on queue depth. The injected implementation
+ *   decides which items get a reaction. Defaults to a no-op.
  */
-export function createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal, fastAck = async () => {}, botSenders, mutes }) {
+export function createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal, dms, admits, reports, botSenders, mutes, fastAck = async () => {} }) {
   const isBacklog = (firstSight, postedTs) => firstSight && !(typeof postedTs === "number" && postedTs >= freshSinceTs);
 
-  /**
-   * Persist a batch, THEN ack it. Durability first, always: an ack is cosmetic, but a ⏳ on
-   * a message that never made it into the queue is a promise we can't keep.
-   *
-   * "Newly enqueued" is knowable without changing enqueueAll's `added` count return (other
-   * callers, and queue.test.js, rely on it): `queue.has` is exactly enqueueAll's dedup
-   * predicate (live items OR tombstones), and nothing awaits between this filter and the
-   * enqueue, so the filtered list IS the set enqueueAll adds. A re-seen item is filtered out
-   * here and therefore never re-acked.
-   *
-   * Acks are awaited in order rather than fired off in parallel — a first-sight DM sweep can
-   * carry a whole fetch window, and a burst of reaction calls is exactly what a rate limiter
-   * punishes. Each one is contained: a rejection is logged and the sweep continues. Because
-   * the loop is serial it also checks the abort signal between acks: on shutdown the items
-   * are already durable, so the remaining (purely cosmetic) reactions are worth abandoning
-   * rather than holding the process open for.
-   */
-  async function enqueueAcked(items) {
-    // Every sweep path funnels through here (pages, first-sight windows, opening posts), so
-    // one filter covers DMs, group DMs and thread comments alike.
-    if (botSenders && items.length) {
-      await botSenders.prime(items.map((it) => it.senderId), abortSignal);
-      items = items.filter((it) => {
-        if (!botSenders.isBot(it.senderId)) return true;
+  /** Drop what is never answered. The cursor still moves over it (advanceCursor reads the raw page). */
+  async function answerable(items) {
+    if (!items.length) return items;
+    await botSenders.prime(items.map((it) => it.senderId), abortSignal);
+    const strangers = [];
+    const kept = items.filter((it) => {
+      if (botSenders.isBot(it.senderId)) {
         botSenders.noteDropped(it);
         return false;
-      });
-    }
-    if (mutes && items.length) {
-      items = items.filter((it) => {
-        if (!mutes.isMuted(it.peerId)) return true;
+      }
+      // A creator that is not the API's integer is nobody, whatever strings allowFrom holds.
+      if (!Number.isInteger(it.senderId) || !admits(it.senderId)) {
+        strangers.push(it.senderId);
+        return false;
+      }
+      if (mutes?.isMuted(it.peerId)) {
         mutes.noteDropped(it);
         return false;
-      });
-    }
-    const fresh = items.filter((it) => !queue.has(it.id));
+      }
+      return true;
+    });
+    if (strangers.length) log(`dropped ${strangers.length} message(s) in ${items[0].peerId} from ${[...new Set(strangers)].join(", ")}: not in allowFrom`);
+    return kept;
+  }
+
+  /**
+   * Persist a batch, THEN ack it: a ⏳ on a message that never made it into the queue is a promise we can't keep.
+   *
+   * "Newly enqueued" is knowable without changing enqueueAll's `added` count return: `queue.has` is exactly
+   * enqueueAll's dedup predicate (live items OR tombstones), and nothing awaits between this filter and the enqueue,
+   * so the filtered list IS the set enqueueAll adds. A re-seen item is filtered out here and never re-acked.
+   *
+   * Acks are awaited in order: a burst of reaction calls is what a rate limiter punishes. Each one is contained, and
+   * the loop checks the abort signal, because on shutdown the items are already durable.
+   */
+  async function enqueueAcked(items) {
+    const wanted = await answerable(items.filter((it) => !queue.has(it.id)));
+    const fresh = wanted.filter((it) => !queue.has(it.id));
     await queue.enqueueAll(fresh, now());
-    // Unconditionally — including when we added nothing. The caller advances the cursor
-    // right after this returns, and under CONCURRENT sweeps (webhook fast path racing the
-    // poll loop) "we added nothing" can mean "another sweep added them and its fsync is
-    // still in flight". Advancing the cursor then would commit a small, fast cursors.json
-    // write ahead of the queue.json write it depends on, and a crash in that window drops
-    // the messages silently: they are below the cursor, so nothing refetches them.
-    // queue.whenPersisted() is the happens-before edge; it also rejects if the write
-    // failed, which aborts the sweep before the cursor moves. See queue.js.
+    // Unconditionally, including when we added nothing. The caller advances the cursor right after this returns, and
+    // when two sweeps overlap (a cycle past its deadline still winding down) "we added nothing" can mean "the other
+    // sweep added them and its fsync is still in flight". Advancing the cursor then would commit a small, fast
+    // cursors.json write ahead of the queue.json write it depends on, and a crash in that window drops the messages
+    // silently. queue.whenPersisted() is the happens-before edge; it also rejects if the write failed, which aborts
+    // the sweep before the cursor moves. See queue.js.
     await queue.whenPersisted?.();
     for (const item of fresh) {
       if (abortSignal?.aborted) break;
       if (item.firstSightBacklog) continue; // never answered → never acknowledged
       try {
-        // The sweep's own signal goes with it: a reaction is the one Twist call fastAck
-        // makes, and without a signal it cannot be cancelled by the per-sweep deadline.
         await fastAck(item, abortSignal);
       } catch (err) {
         log(`fast-ack failed for ${item.id}: ${String(err)}`);
@@ -90,230 +85,86 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
     }
   }
 
-  function toItem({ raw, kind, peerId, conversationId, threadId, channelId, firstSight }) {
-    return {
-      id: kind === "conv" ? `conv-msg:${raw.id}` : kind === "thread" ? `thread-comment:${raw.id}` : `thread-post:${threadId}`,
-      kind, peerId, conversationId, threadId, channelId,
-      messageId: raw.id, objIndex: raw.obj_index ?? 0,
-      senderId: raw.creator, senderName: raw.creator_name ?? String(raw.creator),
-      content: raw.content ?? "", postedTs: raw.posted_ts ?? 0,
-      // Who Twist notified about THIS post — the audience the reply mirrors (see
-      // replyAudience). Carried on the queue item because the turn that replies runs
-      // long after the poll that read it, and nothing refetches the comment. Thread
-      // objects (the synthesized opening post) carry the same field. Stored verbatim —
-      // Twist may report the string EVERYONE — so replyAudience stays the one place
-      // that interprets it. null when absent, incl. items queued before this field existed.
-      // `groups` is the other half of the audience: a comment left on Twist's default
-      // audience records it as a group and leaves `recipients` empty.
-      recipients: raw.recipients ?? null,
-      groups: raw.groups ?? null,
-      firstSightBacklog: isBacklog(firstSight, raw.posted_ts),
-      state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: now(),
-    };
-  }
-
-  /**
-   * Walk a container FORWARD from its cursor, one ITEM_FETCH_LIMIT-sized ascending page at
-   * a time, enqueueing each page before advancing the cursor over it.
-   *
-   * Why not a single newest-N fetch: Twist's list endpoints default to `order_by=desc`, so
-   * `{limit: 30}` returns the NEWEST 30 items. If more than 30 landed between two polls,
-   * the older ones were never fetched — yet advanceCursor jumped the cursor past them,
-   * silently losing them forever (live-observed: a thread sitting at cursor 810 with latest
-   * obj_index 1691). Paging ascending from `cursor + 1` means the cursor can only ever move
-   * across items we actually saw.
-   *
-   * Ordering per page: enqueueAcked(page N) → setCursor(max of page N) → page N+1. A crash
-   * anywhere in the walk loses nothing; at worst the next boot refetches one page.
-   *
-   * @param {(fromObjIndex:number) => Promise<any[]>} fetchPage
-   * @param {(raws:any[], cursor:number) => any[]} toItems
-   * @returns {Promise<number>} the cursor after the walk
-   */
-  async function pageForward({ label, cursor, fetchPage, toItems }) {
-    let cur = cursor;
-    for (let page = 0; page < MAX_PAGES_PER_POLL; page++) {
-      const batch = (await fetchPage(cur + 1)) ?? [];
-      await enqueueAcked(toItems(batch, cur));
-      const next = advanceCursor(cur, batch);
-      // advanceCursor never goes backwards, so `stalled` means the page carried nothing
-      // above the cursor — a full page like that would otherwise loop forever.
-      const stalled = next <= cur;
-      if (!stalled) {
-        await cursors.setCursor(...label, next);
-        cur = next;
-      }
-      if (stalled && batch.length === ITEM_FETCH_LIMIT) {
-        // A FULL page carrying nothing above the cursor is the signature of the API having
-        // ignored order_by=asc (we asked to page forward and got the newest window back).
-        // Breaking here is the safe move — but it silently stops draining a real backlog,
-        // so it must never be quiet.
-        log(`sweep ${label.join(":")} pagination STALLED at cursor ${cur}: a full page of ${ITEM_FETCH_LIMIT} carried nothing above the cursor — ordering regression (order_by=asc ignored)?`);
-      }
-      if (batch.length < ITEM_FETCH_LIMIT || stalled) break; // short page = caught up
-      if (page === MAX_PAGES_PER_POLL - 1) {
-        log(`sweep ${label.join(":")} hit the ${MAX_PAGES_PER_POLL}-page cap at cursor ${cur} — resuming next poll`);
-      }
-    }
-    return cur;
-  }
-
-  async function sweepConversation(c) {
-    const convId = c.conversation_id;
-    const firstSight = cursors.isFirstSight("conversations", convId);
-    const toItems = (raws, cursor) =>
-      newInboundItems(raws, cursor, botUserId)
-        .filter((m) => !queue.has(`conv-msg:${m.id}`))
-        .map((raw) => toItem({ raw, kind: "conv", peerId: `conv:${convId}`, conversationId: convId, firstSight }));
-
-    if (firstSight) {
-      // First sight IS the backlog baseline: take the newest window (desc) and start there.
-      const messages = (await client.getConversationMessages(convId, { limit: ITEM_FETCH_LIMIT, signal: abortSignal })) ?? [];
-      await enqueueAcked(toItems(messages, -1));
-      await cursors.setCursor("conversations", convId, advanceCursor(-1, messages));
+  async function sweepConversation(conversationId) {
+    const peer = toPeer(conversationId);
+    const cursor = cursors.getCursor("conversations", peer);
+    if (cursor === "bad") {
+      log(`conv:${peer} is not read: its cursor in the cursor file is not an integer from -1 up`);
       return;
     }
-    await pageForward({
-      label: ["conversations", convId],
-      cursor: cursors.getCursor("conversations", convId),
-      fetchPage: (from) => client.getConversationMessages(convId, { limit: ITEM_FETCH_LIMIT, fromObjIndex: from, signal: abortSignal }),
-      toItems,
+    const { dm, other, lastObjIndex } = await dms.check(conversationId, abortSignal);
+    if (!dm) return; // the gate has logged why
+
+    const firstSight = cursors.isFirstSight("conversations", peer);
+    const toItem = (raw) => ({
+      id: `conv-msg:${raw.id}`,
+      kind: "conv", peerId: `conv:${peer}`, conversationId: peer,
+      messageId: raw.id, objIndex: raw.obj_index,
+      senderId: raw.creator, senderName: raw.creator_name ?? String(raw.creator),
+      content: raw.content ?? "", postedTs: raw.posted_ts ?? 0,
+      firstSightBacklog: isBacklog(firstSight, raw.posted_ts),
+      state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: now(),
     });
-  }
+    /** Queue a page, then save the cursor past all of it. → the new cursor */
+    const take = async (rows, at) => {
+      await enqueueAcked(newInboundItems(rows, at, botUserId).map(toItem));
+      const next = advanceCursor(at, rows);
+      await cursors.setCursor("conversations", peer, next);
+      return next;
+    };
 
-  async function sweepThread(t) {
-    const threadId = t.thread_id;
-    const firstSight = cursors.isFirstSight("threads", threadId);
-    const toItems = (raws, cursor) =>
-      newInboundItems(raws, cursor, botUserId)
-        .filter((cm) => !queue.has(`thread-comment:${cm.id}`))
-        .map((raw) => toItem({ raw, kind: "thread", peerId: `thread:${threadId}`, threadId, channelId: t.channel_id, firstSight }));
+    let at = firstSight ? -1 : cursor;
+    const start = at;
 
-    let nextCursor;
-    if (firstSight) {
-      const comments = (await client.getThreadComments(threadId, { limit: ITEM_FETCH_LIMIT, signal: abortSignal })) ?? [];
-      const items = toItems(comments, -1);
-      if (!queue.has(`thread-post:${threadId}`)) {
-        try {
-          const post = await client.getThread(threadId, abortSignal);
-          if (post && String(post.creator) !== String(botUserId)) {
-            items.push(toItem({ raw: { ...post, id: post.id, obj_index: 0 }, kind: "thread-post", peerId: `thread:${threadId}`, threadId, channelId: t.channel_id, firstSight }));
-          }
-        } catch (err) {
-          log(`thread post fetch failed ${threadId}: ${String(err)}`);
+    /**
+     * Page forward from the cursor, queueing each page before the cursor moves over it. A crash anywhere loses
+     * nothing: at worst the next boot refetches one page.
+     */
+    async function walkForward() {
+      for (let page = 0; page < MAX_PAGES_PER_POLL; page++) {
+        const { rows, gaps, inOrder } = await readForward(client, conversationId, at + 1, abortSignal);
+        if (!inOrder) {
+          await reports.report({ kind: "out-of-order", peer, other });
+          return;
         }
+        if (rows.length === 0) {
+          // lastObjIndex is older than this page, so a message that landed in between can't look like a stall.
+          if (lastObjIndex !== null && lastObjIndex > at) await reports.report({ kind: "stall", peer, other });
+          return;
+        }
+        at = await take(rows, at);
+        // Only now that the cursor is past them: a gap reported twice would be one the cursor never passed.
+        for (const gap of gaps) await reports.report({ kind: "gap", peer, other, ...gap });
+        if (rows.length < PAGE_SIZE) return; // caught up
       }
-      await enqueueAcked(items);
-      nextCursor = advanceCursor(-1, comments);
-      await cursors.setCursor("threads", threadId, nextCursor);
-    } else {
-      nextCursor = await pageForward({
-        label: ["threads", threadId],
-        cursor: cursors.getCursor("threads", threadId),
-        fetchPage: (from) => client.getThreadComments(threadId, { limit: ITEM_FETCH_LIMIT, fromObjIndex: from, signal: abortSignal }),
-        toItems,
-      });
+      log(`conv:${peer} hit the ${MAX_PAGES_PER_POLL}-page cap at cursor ${at}: resuming next poll`);
     }
-    if (Number.isFinite(nextCursor) && nextCursor >= 0) {
-      try { await client.markThreadRead(threadId, nextCursor, abortSignal); } catch (err) { log(`markThreadRead ${threadId} failed: ${String(err)}`); }
-    }
-  }
 
-  /**
-   * Build the thread descriptor sweepThread expects from nothing but an id.
-   *
-   * `channel_id` matters: it becomes the queued item's channelId and therefore the
-   * message's groupId, which is what `resolveRequireMention` keys per-channel policy off.
-   * The poll path gets it from `threads/get_unread`; here it comes from an authenticated
-   * `threads/getone`. It deliberately does NOT come from the webhook payload — that body is
-   * unsigned, and letting a forged `channel_id` through would let an attacker pick which
-   * channel's mention policy applies. A failed lookup degrades to the wildcard policy
-   * (requireMention defaults to true), never to a more permissive one.
-   */
-  async function threadContainer(threadId) {
+    async function markRead(index) {
+      try {
+        await client.markConversationRead(conversationId, index, abortSignal);
+      } catch (err) {
+        log(`conv:${peer} could not be marked read at ${index}: ${String(err)}`);
+      }
+    }
+
     try {
-      const thread = await client.getThread(threadId, abortSignal);
-      return { thread_id: threadId, channel_id: thread?.channel_id };
-    } catch (err) {
-      log(`sweepContainer: thread ${threadId} metadata fetch failed: ${String(err)}`);
-      return { thread_id: threadId };
+      // First sight IS the backlog baseline: take the newest page and start there.
+      if (firstSight) at = await take(await readNewest(client, conversationId, abortSignal), at);
+      else await walkForward();
+    } finally {
+      if (at > start) await markRead(at);
     }
   }
 
   return {
-    /**
-     * Sweep ONE container, using exactly the same machinery pollOnce uses for it — same
-     * cursor, same dedup, same fast-ack, same mark-read. This is the targeted entry point
-     * webhook hints funnel into: the hint says *where* to look, this re-fetches *what* is
-     * actually there from the Twist API with our own token.
-     *
-     * It is not a shortcut around the queue: a container swept here is indistinguishable
-     * afterwards from one swept by the poll loop, so a webhook that never arrives costs
-     * nothing but latency.
-     *
-     * THE UNTRACKED-THREAD GATE. A targeted sweep must only ever ACCELERATE work the poll
-     * would do anyway — it must never widen what gets ingested. For threads the two paths
-     * are not symmetric: pollOnce filters unread threads to `direct_mention` before
-     * sweeping, so a thread the bot was never mentioned in is never first-sighted. A hint,
-     * by contrast, names whatever container the upstream integration is installed on. So a
-     * hint for a thread with NO cursor (never tracked) would first-sight it and pull its
-     * newest fetch window into the durable queue — items the poll path would never have
-     * touched. The consumer would skip them terminally and correctly, but they are durable
-     * rows with 30-day tombstones, so a workspace-wide integration would turn all channel
-     * chatter into permanent queue growth.
-     *
-     * Untracked containers therefore do NOT get a targeted sweep. The hint degrades to
-     * "run a full poll", which applies the `direct_mention` filter exactly as today: a
-     * brand-new thread that DOES mention the bot is still picked up promptly (the hint
-     * triggered the poll), and chatter-only threads cost nothing durable. The enhancement
-     * stays purely accelerative.
-     *
-     * CONVERSATIONS ARE GATED THE SAME WAY, for a different reason. pollOnce sweeps
-     * conversations off the UNREAD list, so it only ever touches conversations Twist says
-     * have traffic for us. An ungated hint would instead let a caller name any
-     * conversation id at all and have the bot fetch it — an authenticated enumeration
-     * primitive (probe which ids exist, and warm them into our queue) handed to whoever
-     * holds the URL token. Gating on "we already track it" removes that entirely. A
-     * genuinely new conversation is not lost: the hint still schedules a full poll, and
-     * the poll picks it up from the unread set exactly as it does today.
-     *
-     * @param {{kind: "thread"|"conversation", id: string|number}} hint
-     * @returns {Promise<{swept: boolean, reason?: "untracked-thread"|"untracked-conversation"}>}
-     *   `swept:false` means the caller should schedule a full poll instead; not an error.
-     */
-    async sweepContainer({ kind, id } = {}) {
-      if (id === undefined || id === null || id === "") throw new Error("sweepContainer: id is required");
-      // Twist ids are integers everywhere else in this pipeline (the poll path reads them
-      // off API responses as numbers, and markThreadRead POSTs them as numbers). A hint
-      // arrives as a string, so it is coerced HERE, at the boundary, rather than leaving a
-      // string to travel into request bodies and cursor keys.
-      const numericId = Number(id);
-      if (!Number.isSafeInteger(numericId) || numericId <= 0) {
-        throw new Error(`sweepContainer: id must be a positive integer id, got ${JSON.stringify(id)}`);
-      }
-      if (kind === "conversation") {
-        if (cursors.isFirstSight("conversations", numericId)) {
-          return { swept: false, reason: "untracked-conversation" };
-        }
-        await sweepConversation({ conversation_id: numericId });
-        return { swept: true };
-      }
-      if (kind === "thread") {
-        if (cursors.isFirstSight("threads", numericId)) return { swept: false, reason: "untracked-thread" };
-        await sweepThread(await threadContainer(numericId));
-        return { swept: true };
-      }
-      throw new Error(`sweepContainer: unknown container kind ${JSON.stringify(kind)}`);
-    },
-
     async pollOnce() {
-      const convs = await client.getUnreadConversations(abortSignal);
-      for (const c of convs) {
-        try { await sweepConversation(c); } catch (err) { log(`conv sweep ${c.conversation_id} failed: ${String(err)}`); }
-      }
-      const threads = (await client.getUnreadThreads(abortSignal)).filter((t) => t.direct_mention);
-      for (const t of threads) {
-        try { await sweepThread(t); } catch (err) { log(`thread sweep ${t.thread_id} failed: ${String(err)}`); }
+      for (const { conversation_id: id } of await client.getUnreadConversations(abortSignal)) {
+        try {
+          await sweepConversation(id);
+        } catch (err) {
+          log(`conversation ${id} was not swept: ${String(err)}`);
+        }
       }
     },
   };

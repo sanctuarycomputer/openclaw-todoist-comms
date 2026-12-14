@@ -400,9 +400,9 @@ export function isSelfAuthored(creatorId, botUserId) {
 }
 
 /**
- * Given fetched items (comments or conversation_messages) and the last-processed
- * cursor, return the new, non-self items in chronological order. Twist orders by
- * monotonically increasing `obj_index` per thread/conversation.
+ * Given fetched conversation_messages and the last-processed cursor, return the new
+ * ones a person wrote, in chronological order: not the bot's own, not a system message,
+ * not a deleted one. Comms numbers them by `obj_index`, rising by one per conversation.
  * @param {Array<{obj_index:number, creator:any}>} items
  * @param {number} cursorObjIndex  last processed obj_index (-Infinity for none)
  * @param {string|number} botUserId
@@ -411,6 +411,7 @@ export function newInboundItems(items, cursorObjIndex, botUserId) {
   return items
     .filter((it) => typeof it.obj_index === "number" && it.obj_index > cursorObjIndex)
     .filter((it) => !isSelfAuthored(it.creator, botUserId))
+    .filter((it) => (it.system_message ?? null) === null && it.deleted !== true)
     .sort((a, b) => a.obj_index - b.obj_index);
 }
 

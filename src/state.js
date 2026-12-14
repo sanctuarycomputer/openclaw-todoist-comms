@@ -82,6 +82,8 @@ export function createCursorStore(filePath, { log } = {}) {
     if (!loaded) throw new Error("comms cursor store used before load()");
   }
 
+  const isCursor = (v) => Number.isInteger(v) && v >= -1;
+
   return {
     load,
     /** @returns {boolean} true if this thread/conv has never been seen. */
@@ -89,16 +91,18 @@ export function createCursorStore(filePath, { log } = {}) {
       ensureLoaded();
       return data[kind][String(id)] === undefined;
     },
+    /** @returns {number|"bad"} -Infinity at first sight; "bad" when the file holds anything but an integer from -1 up. */
     getCursor(kind, id) {
       ensureLoaded();
       const v = data[kind][String(id)];
-      return v === undefined ? -Infinity : v;
+      if (v === undefined) return -Infinity;
+      return isCursor(v) ? v : "bad";
     },
     async setCursor(kind, id, objIndex) {
       ensureLoaded();
       if (!Number.isFinite(objIndex)) return;
       const cur = data[kind][String(id)];
-      if (cur === undefined || objIndex > cur) {
+      if (cur === undefined || (isCursor(cur) && objIndex > cur)) { // a bad one is a person's to fix
         data[kind][String(id)] = objIndex;
         await persist();
       }

@@ -80,3 +80,18 @@ test("a missing cursor file is not an error (fresh install)", async () => {
   assert.equal(store.isFirstSight("threads", 1), true);
   assert.equal(store.getCursor("threads", 1), -Infinity);
 });
+
+test("a cursor that is not an integer from -1 up reads as bad, not as first sight, and is never written over", async () => {
+  for (const bad of ["x", "3", 1.5, null, -2, true, [3]]) {
+    const path = freshPath();
+    writeFileSync(path, JSON.stringify({ threads: {}, conversations: { a: bad, b: -1, c: 0 } }));
+    const store = createCursorStore(path);
+    await store.load(T0);
+    assert.equal(store.isFirstSight("conversations", "a"), false, JSON.stringify(bad));
+    assert.equal(store.getCursor("conversations", "a"), "bad", JSON.stringify(bad));
+    assert.deepEqual([store.getCursor("conversations", "b"), store.getCursor("conversations", "c")], [-1, 0]);
+    await store.setCursor("conversations", "a", 99);
+    await store.setCursor("conversations", "c", 1);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).conversations, { a: bad, b: -1, c: 1 });
+  }
+});

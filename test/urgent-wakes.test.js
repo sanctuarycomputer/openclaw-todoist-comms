@@ -526,26 +526,26 @@ test("twist-plugin-402: Ada notices in a muted DM with no reply write no wake an
   const { createProducer } = await import("../src/producer.js");
   const { createQueueStore } = await import("../src/queue.js");
   const { createCursorStore } = await import("../src/state.js");
+  const { createDms } = await import("../src/dms.js");
+  const { dmWith, fakeComms, idOf, peerOf } = await import("./fake-comms.js");
   const ADA_BOT_USER_ID = 2601; // Ada Bot: flagged `is_agent` by this test's user lookup
+  const SELF = 634870;
   const dir = tmp();
   const env = { OPENCLAW_STATE_DIR: dir };
-  const CONV = P(1349360); // the old producer passes an unread row's id through as the peer
-  const SELF = 634870;
+  const CONV = peerOf(1349360);
   const mutePath = join(dir, "comms-muted.json");
   const entry = { kind: "dm", reason: "spend", mutedAt: "2026-11-10T18:02:00Z", until: null, by: "spend-guard" };
   writeFileSync(mutePath, JSON.stringify({ version: 1, conversations: { [CONV]: entry }, threads: {} }));
   const clock = { t: Date.parse("2026-11-30T15:00:00Z") };
   const logs = [];
+  const log = (m) => logs.push(m);
   const msgs = [];
-  const client = {
-    getUnreadConversations: async () => [{ conversation_id: CONV }],
-    getUnreadThreads: async () => [],
-    getConversationMessages: async (_id, opts = {}) =>
-      opts.fromObjIndex == null ? msgs.slice(-(opts.limit ?? 30)) : msgs.filter((m) => m.obj_index >= opts.fromObjIndex).slice(0, opts.limit ?? 30),
-    getWorkspaceUsers: async () => [{ id: ADA_BOT_USER_ID, is_agent: true }, { id: SELF, is_agent: true }, { id: 427360 }],
-  };
-  const bots = createBotSenders({ client, log: (m) => logs.push(m), now: () => clock.t, env });
-  const mutes = createMuteList({ path: mutePath, log: (m) => logs.push(m), now: () => clock.t });
+  const { client } = fakeComms({
+    conversations: { [idOf(1349360)]: dmWith(ADA_BOT_USER_ID, msgs, { user_ids: [ADA_BOT_USER_ID, SELF] }) },
+    users: [{ id: ADA_BOT_USER_ID, is_agent: true }, { id: SELF, is_agent: true }, { id: 427360, is_agent: false }],
+  });
+  const bots = createBotSenders({ client, log, now: () => clock.t, env });
+  const mutes = createMuteList({ path: mutePath, log, now: () => clock.t });
   const queue = createQueueStore(join(dir, "queue.json"));
   const cursors = createCursorStore(join(dir, "cursors.json"));
   await queue.load();
@@ -553,8 +553,10 @@ test("twist-plugin-402: Ada notices in a muted DM with no reply write no wake an
   // The conversation already has history up to obj_index 9, so every notice below is fresh.
   await cursors.setCursor("conversations", CONV, 9);
   const producer = createProducer({
-    client, queue, cursors, botUserId: SELF, freshSinceTs: 0, now: () => clock.t, log: (m) => logs.push(m),
-    botSenders: bots, mutes,
+    client, queue, cursors, botUserId: SELF, freshSinceTs: 0, now: () => clock.t, log, botSenders: bots, mutes,
+    dms: createDms({ client, botUserId: SELF, log, now: () => clock.t }),
+    admits: () => true, // the config can't be what drops them
+    reports: { report: async () => {} },
   });
   const notices = ["2026-11-30T15:00:00Z", "2026-12-01T14:00:00Z", "2026-12-01T16:00:00Z", "2026-12-03T10:00:00Z"];
   for (const [i, at] of notices.entries()) {

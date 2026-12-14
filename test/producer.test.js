@@ -1,18 +1,19 @@
+// The producer: which conversations are read, what is queued, where the cursor and the read mark go. The real Comms
+// client, DM gate, queue and cursor stores run over test/fake-comms.js.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQueueStore } from "../src/queue.js";
 import { createCursorStore } from "../src/state.js";
 import { createProducer, MAX_PAGES_PER_POLL } from "../src/producer.js";
 import { createBotSenders, MISS_REFRESH_MS } from "../src/bot-senders.js";
-
-// Ada Bot's id. 483 removed its hard deny: it is a bot only when the user lookup flags it.
-const ADA_BOT_USER_ID = 2601;
 import { createMuteList } from "../src/mutes.js";
+import { createDms, ownersOf } from "../src/dms.js";
+import { fakeComms, dmWith, idOf, peerOf, DM, DM_ROWS, OPEN_CHANNEL, PEER, OWNER, BOT, STRANGER } from "./fake-comms.js";
 
-// twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
+// Every temp folder this file makes is removed after its tests, pass or fail.
 const tempDirs = [];
 const tempDir = (prefix) => {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -20,494 +21,396 @@ const tempDir = (prefix) => {
   return dir;
 };
 after(() => {
-  const errors = [];
-  for (const dir of tempDirs) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch (err) {
-      errors.push(err);
-    }
-  }
-  if (errors.length) throw new AggregateError(errors, `twist-plugin-399: ${errors.length} temp folder(s) not removed`);
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
 
-// A peer is 32 lowercase hex characters (contract comms-channel 1.0 §4); P(9) is a short way to write one.
-const P = (n) => `0000000000007000a${String(n).padStart(15, "0")}`;
-const BOT = 634870;
 const NOW_MS = 1_785_900_000_000;
-const FRESH_TS = 1_785_890_000; // seconds; poller "boot minus grace"
+const FRESH_TS = 1_785_890_000; // seconds; the poller's boot minus its grace
 
-// Mirrors the real API's ordering contract: a bare {limit} call returns the NEWEST `limit`
-// items (Twist defaults to order_by=desc); passing fromObjIndex returns the OLDEST `limit`
-// items at/above that index (order_by=asc + from_obj_index).
-function fakeClient(state) {
-  const page = (id, all, opts = {}) => {
-    const limit = opts.limit ?? 30;
-    (state.fetches ??= []).push({ id, limit, fromObjIndex: opts.fromObjIndex ?? null });
-    if (opts.fromObjIndex == null) return all.slice(-limit);
-    return all.filter((it) => (it.obj_index ?? 0) >= opts.fromObjIndex).slice(0, limit);
+const row = (obj_index, over = {}) => ({ id: `m${obj_index}`, obj_index, creator: OWNER, creator_name: "User B", posted_ts: FRESH_TS + 1 + obj_index, content: `text ${obj_index}`, system_message: null, deleted: false, ...over });
+/** Rows from..to, all fresh and from the owner. */
+const run = (from, to, over = {}) => Array.from({ length: to - from + 1 }, (_, i) => row(from + i, over));
+const recorded = (over = {}) => ({ [DM.id]: { getone: DM, rows: DM_ROWS.map((r) => ({ ...r, ...over })) } });
+
+/** `poll()` makes a new producer each time, as monitor.js does for each cycle. */
+async function setup(conversations, { config = { dmPolicy: "allowlist", allowFrom: [String(OWNER)] }, at = {}, cursorFile, users, fail, botSenders, botUserIds, mutes, fastAck, abortSignal, queue, cursors } = {}) {
+  const dir = tempDir("commsp-");
+  const api = fakeComms({ conversations, users, fail });
+  const clock = { t: NOW_MS };
+  const logs = [];
+  const log = (m) => logs.push(m);
+  const now = () => clock.t;
+  const cursorPath = join(dir, "cursors.json");
+  if (cursorFile) writeFileSync(cursorPath, JSON.stringify(cursorFile));
+  queue ??= createQueueStore(join(dir, "queue.json"));
+  if (!cursors) {
+    cursors = createCursorStore(cursorPath);
+    await queue.load();
+    await cursors.load();
+    for (const [peer, i] of Object.entries(at)) await cursors.setCursor("conversations", peer, i);
+  }
+  const acked = [];
+  const reported = [];
+  const owners = ownersOf(config);
+  const deps = {
+    client: api.client, queue, cursors, botUserId: BOT, freshSinceTs: FRESH_TS, now, log, abortSignal, mutes,
+    dms: createDms({ client: api.client, botUserId: String(BOT), log, now }),
+    admits: (senderId) => owners.has(String(senderId)),
+    reports: { report: async (r) => { reported.push({ ...r, cursor: cursors.getCursor("conversations", r.peer) }); } },
+    botSenders: botSenders ?? createBotSenders({ client: api.client, log, now, env: {}, botUserIds }),
+    fastAck: fastAck ?? (async (item) => { acked.push(item.id); }),
   };
   return {
-    getUnreadConversations: async () => ((state.unreadCalls ??= []).push("convs"), state.convs ?? []),
-    getUnreadThreads: async () => ((state.unreadCalls ??= []).push("threads"), state.threads ?? []),
-    getConversationMessages: async (id, opts) => page(id, state.convMsgs?.[id] ?? [], opts),
-    getThreadComments: async (id, opts) => page(id, state.threadComments?.[id] ?? [], opts),
-    getThread: async (id) => {
-      (state.getThreadCalls ??= []).push(id);
-      if (state.getThreadThrows) throw new Error("threads/getone exploded");
-      return state.threadObjs?.[id];
-    },
-    markThreadRead: async (id, idx) => { (state.marked ??= []).push([id, idx]); },
-    getWorkspaceUsers: async () => {
-      (state.userCalls ??= []).push(1);
-      if (state.usersThrow) throw new Error("workspaces/get_users exploded");
-      return state.users ?? [];
-    },
+    dir, api, clock, logs, queue, cursors, acked, reported, deps,
+    poll: () => createProducer(deps).pollOnce(),
+    queued: () => queue.itemsInState("queued").map((i) => i.messageId),
+    cursor: (peer = PEER) => cursors.getCursor("conversations", peer),
   };
 }
-async function build(state, { logs, fastAck, botSenders, mutes } = {}) {
-  const dir = tempDir("twistp-");
-  const queue = createQueueStore(join(dir, "queue.json"));
-  const cursors = createCursorStore(join(dir, "cursors.json"));
-  await queue.load(); await cursors.load();
-  const producer = createProducer({ client: fakeClient(state), queue, cursors, botUserId: BOT, freshSinceTs: FRESH_TS, now: () => NOW_MS, log: (m) => logs?.push(m), fastAck, botSenders, mutes });
-  return { queue, cursors, producer };
-}
-const MENTION = `[Bot](twist-mention://${BOT}) ping`;
-// Ascending run of messages, all fresh and all from a human.
-const msgRun = (from, to) =>
-  Array.from({ length: to - from + 1 }, (_, i) => ({
-    id: 1000 + from + i, obj_index: from + i, creator: 427360, posted_ts: FRESH_TS + from + i, content: `m${from + i}`,
-  }));
 
-test("enqueues fresh conversation messages incl. obj_index 0; excludes self; advances cursor", async () => {
-  const { queue, cursors, producer } = await build({
-    convs: [{ conversation_id: 9 }],
-    convMsgs: { 9: [
-      { id: 501, obj_index: 0, creator: 427360, posted_ts: FRESH_TS + 100, content: "hey bot" },
-      { id: 502, obj_index: 1, creator: BOT, posted_ts: FRESH_TS + 101, content: "self" },
-    ] },
+// ------------------------------------------------------------------- peers
+
+test("peer ids: the queued item's peer is the conversation's hex peer, and its message id the API's", async () => {
+  const s = await setup(recorded());
+  await s.poll();
+  const items = s.queue.itemsInState("queued");
+  assert.deepEqual([...new Set(items.map((i) => i.peerId))], [`conv:${PEER}`]);
+  assert.deepEqual([...new Set(items.map((i) => i.conversationId))], [PEER]);
+  assert.deepEqual(items.map((i) => [i.id, i.messageId]).sort(), DM_ROWS.map((r) => [`conv-msg:${r.id}`, r.id]).sort());
+  assert.deepEqual([items[0].kind, items[0].senderId, items[0].senderName], ["conv", OWNER, "User B"]);
+});
+
+test("peer ids: the cursor file's key is the peer", async () => {
+  const s = await setup(recorded());
+  await s.poll();
+  assert.deepEqual(JSON.parse(readFileSync(join(s.dir, "cursors.json"), "utf8")).conversations, { [PEER]: 2 });
+});
+
+test("peer ids: queue.json and cursors.json never hold the base58 conversation id", async () => {
+  const s = await setup(recorded());
+  await s.poll();
+  const files = readdirSync(s.dir);
+  assert.deepEqual(files.sort(), ["cursors.json", "queue.json"]);
+  assert.deepEqual(files.filter((f) => readFileSync(join(s.dir, f), "utf8").includes(DM.id)), []);
+});
+
+test("a conversation id that isn't base58 is logged and skipped; the next one is still read", async () => {
+  const s = await setup({ "0OIl": dmWith(OWNER, run(0, 0)), ...recorded() });
+  await s.poll();
+  assert.equal(s.logs.filter((l) => /0OIl/.test(l)).length, 1);
+  assert.equal(s.queued().length, 3);
+  assert.deepEqual(s.api.calls.filter((c) => c.query.id === "0OIl" || c.query.conversation_id === "0OIl"), []);
+});
+
+// ------------------------------------------------------------------- which paths, which conversations
+
+test("threads: the producer calls no thread endpoint", async () => {
+  const s = await setup(recorded());
+  await s.poll();
+  assert.deepEqual(s.api.paths().sort(), ["conversation_messages/get", "conversations/get_unread", "conversations/getone", "conversations/mark_read", "workspace_users/get"]);
+});
+
+test("second conversation (titled, not private, the same two people): never read, marked or queued", async () => {
+  const s = await setup({ [OPEN_CHANNEL.id]: { getone: OPEN_CHANNEL, rows: run(0, 2) } });
+  await s.poll();
+  assert.deepEqual([s.api.reads(), s.api.marked(), s.queued()], [[], [], []]);
+});
+
+test("an unread row whose getone fails or answers nothing admits nothing; a failed one is asked again next poll", async () => {
+  const none = await setup({ [DM.id]: { getone: null, rows: DM_ROWS } });
+  await none.poll();
+  assert.deepEqual([none.api.reads(), none.queued(), none.cursor()], [[], [], -Infinity]);
+
+  const s = await setup(recorded(), { at: { [PEER]: 0 }, fail: { "conversations/getone": true } });
+  await s.poll();
+  assert.deepEqual([s.api.reads(), s.queued(), s.cursor(), s.api.marked()], [[], [], 0, []]);
+  s.api.fail = {};
+  await s.poll();
+  assert.equal(s.queued().length, 2);
+  assert.equal(s.cursor(), 2);
+});
+
+test("one conversation that fails does not stop the next", async () => {
+  const s = await setup({ [idOf(1)]: dmWith(OWNER, run(0, 1)), [idOf(2)]: dmWith(OWNER, [row(0, { id: "other" })]) }, {
+    fail: { "conversation_messages/get": ({ query }) => query.conversation_id === idOf(1) },
   });
-  await producer.pollOnce();
-  assert.equal(queue.has("conv-msg:501"), true);
-  assert.equal(queue.has("conv-msg:502"), false);
-  assert.equal(queue.get("conv-msg:501").firstSightBacklog, false);
-  assert.equal(cursors.getCursor("conversations", 9), 1); // advanced past self post too
+  await s.poll();
+  assert.deepEqual(s.queued(), ["other"]);
+});
+
+// ------------------------------------------------------------------- mark read
+
+test("mark read: after a sweep, at the highest index fetched, by the API's id", async () => {
+  const s = await setup(recorded());
+  await s.poll();
+  assert.deepEqual(s.api.marked(), [[DM.id, 2]]);
+});
+
+test("mark read: the bot's own row at the top counts", async () => {
+  const s = await setup({ [DM.id]: { getone: DM, rows: [...DM_ROWS, { ...DM_ROWS[0], id: "own", obj_index: 3, creator: BOT }] } });
+  await s.poll();
+  assert.deepEqual(s.api.marked(), [[DM.id, 3]]);
+  assert.equal(s.queue.has("conv-msg:own"), false);
+});
+
+test("mark read: once per new highest index, and only after the cursor is saved", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, run(0, 44)) }, { at: { [PEER]: 4 } });
+  const set = s.cursors.setCursor;
+  const order = [];
+  s.cursors.setCursor = async (...a) => { await set(...a); order.push(a[2]); };
+  const mark = s.deps.client.markConversationRead;
+  s.deps.client = { ...s.deps.client, markConversationRead: async (...a) => { order.push("mark"); return mark(...a); } };
+  await s.poll();
+  await s.poll();
+  assert.deepEqual(order, [34, 44, "mark"]);
+  s.api.conversations[DM.id].rows.push(row(45));
+  await s.poll();
+  assert.deepEqual(s.api.marked(), [[DM.id, 44], [DM.id, 45]]);
+});
+
+test("mark read: an empty conversation is not marked, and a failed mark is logged", async () => {
+  const empty = await setup({ [DM.id]: dmWith(OWNER, []) });
+  await empty.poll();
+  assert.deepEqual([empty.api.marked(), empty.cursor()], [[], -1]);
+  const s = await setup(recorded(), { fail: { "conversations/mark_read": true } });
+  await s.poll();
+  assert.equal(s.queued().length, 3);
+  assert.equal(s.logs.filter((l) => /mark/.test(l) && /HTTP 500/.test(l)).length, 1);
+});
+
+test("mark read: a later page that fails still leaves the pages before it marked", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, run(0, 44)) }, { at: { [PEER]: -1 }, fail: { "conversation_messages/get": ({ query }) => query.from_obj_index === "30" } });
+  await s.poll();
+  assert.deepEqual([s.cursor(), s.api.marked()], [29, [[DM.id, 29]]]);
+});
+
+// ------------------------------------------------------------------- who and what is queued
+
+test("system messages and deleted rows, and the bot's own, are never queued; the cursor passes them", async () => {
+  const rows = [row(0, { creator: BOT }), row(1, { system_message: { type: "USER_ADDED" } }), row(2, { deleted: true }), row(3, { system_message: "" }), row(4), row(5, { system_message: undefined, deleted: undefined })];
+  const s = await setup({ [DM.id]: dmWith(OWNER, rows) });
+  await s.poll();
+  assert.deepEqual(s.queued(), ["m4", "m5"]);
+  assert.equal(s.cursor(), 5);
+});
+
+test("admission: a DM from a sender not in allowFrom is not queued or acked", async () => {
+  const s = await setup({ [DM.id]: { getone: { ...DM, user_ids: [STRANGER, BOT] }, rows: DM_ROWS.map((r) => ({ ...r, posted_ts: FRESH_TS + 1, creator: STRANGER })) } });
+  await s.poll();
+  assert.deepEqual([s.queued().length, s.acked.length], [0, 0]);
+  const drops = s.logs.filter((l) => l.startsWith("dropped "));
+  assert.equal(drops.length, 1, "one line for the page, not one per message");
+  assert.match(drops[0], /^dropped 3 message\(s\) in conv:\w+ from 1000009: not in allowFrom$/);
+});
+
+test("admission: the cursor passes that stranger's messages, and they are marked read", async () => {
+  const s = await setup({ [DM.id]: { getone: { ...DM, user_ids: [STRANGER, BOT] }, rows: DM_ROWS.map((r) => ({ ...r, creator: STRANGER })) } });
+  await s.poll();
+  assert.deepEqual([s.cursor(), s.api.marked()], [2, [[DM.id, 2]]]);
+});
+
+const owner = [String(OWNER)];
+for (const [what, config, want] of [
+  ["allowlist", { dmPolicy: "allowlist", allowFrom: owner }, ["mine"]],
+  ["open", { dmPolicy: "open", allowFrom: owner }, ["mine"]],
+  ["open with *", { dmPolicy: "open", allowFrom: ["*"] }, []],
+  ["pairing", { dmPolicy: "pairing", allowFrom: owner }, ["mine"]],
+  ["no dmPolicy", { allowFrom: owner }, ["mine"]],
+  ["disabled", { dmPolicy: "disabled", allowFrom: owner }, []],
+  ["an empty allowFrom", { dmPolicy: "allowlist", allowFrom: [] }, []],
+  ['allowFrom ["*"]', { dmPolicy: "allowlist", allowFrom: ["*"] }, []],
+]) {
+  test(`admission by policy: ${what} queues ${want.length ? "the owner only" : "nobody"}`, async () => {
+    const s = await setup({ [idOf(1)]: dmWith(OWNER, [row(0, { id: "mine" })]), [idOf(2)]: dmWith(STRANGER, [row(0, { id: "theirs", creator: STRANGER })]) }, { config });
+    await s.poll();
+    assert.deepEqual([s.queued(), s.acked], [want, want.map((id) => `conv-msg:${id}`)]);
+    assert.deepEqual([s.cursor(peerOf(1)), s.cursor(peerOf(2))], [0, 0]);
+  });
+}
+
+test("admission: a message with no creator, or an odd one, is nobody's, whatever allowFrom holds", async () => {
+  const rows = [undefined, null, "", String(OWNER), 1.5].map((creator, i) => row(i, { creator }));
+  const s = await setup({ [DM.id]: dmWith(OWNER, [...rows, row(5)]) }, { config: { allowFrom: ["undefined", "null", "", "1.5", String(OWNER)] } });
+  await s.poll();
+  assert.deepEqual([s.queued(), s.cursor()], [["m5"], 5]);
+});
+
+// ------------------------------------------------------------------- pages: newest and forward
+
+test("enqueues a fresh message at obj_index 0, not flagged as backlog", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0)]) });
+  await s.poll();
+  assert.equal(s.queue.get("conv-msg:m0").firstSightBacklog, false);
+  assert.equal(s.queue.get("conv-msg:m0").objIndex, 0);
 });
 
 test("first-sight backlog items are enqueued flagged, not dropped", async () => {
-  const { queue, producer } = await build({
-    convs: [{ conversation_id: 9 }],
-    convMsgs: { 9: [{ id: 501, obj_index: 0, creator: 427360, posted_ts: FRESH_TS - 5000, content: "old" }] },
-  });
-  await producer.pollOnce();
-  assert.equal(queue.get("conv-msg:501").firstSightBacklog, true);
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0, { posted_ts: FRESH_TS - 5000 })]) });
+  await s.poll();
+  assert.equal(s.queue.get("conv-msg:m0").firstSightBacklog, true);
 });
 
-test("thread sweep enqueues comments AND synthesizes the opening post on first sight", async () => {
-  const { queue, producer } = await build({
-    threads: [{ thread_id: 7, channel_id: 3, direct_mention: true }],
-    threadObjs: { 7: { id: 7, title: "Budget?", content: "[Bot](twist-mention://634870) thoughts?", creator: 427360, posted_ts: FRESH_TS + 50 } },
-    threadComments: { 7: [{ id: 88, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 60, content: "ping" }] },
-  });
-  await producer.pollOnce();
-  assert.equal(queue.has("thread-post:7"), true);
-  assert.equal(queue.has("thread-comment:88"), true);
-  assert.equal(queue.get("thread-post:7").peerId, "thread:7");
+test("a conversation with no cursor reads the newest page only, and baselines on it", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, [...run(0, 19, { posted_ts: FRESH_TS - 9000 }), ...run(20, 39)]) });
+  await s.poll();
+  assert.deepEqual(s.api.reads(), [null]);
+  assert.equal(s.queued().length, 30);
+  assert.equal(s.queue.get("conv-msg:m10").firstSightBacklog, true);
+  assert.equal(s.queue.get("conv-msg:m39").firstSightBacklog, false);
+  assert.equal(s.cursor(), 39);
+  assert.deepEqual(s.reported, []);
 });
 
-// The reply must notify who the TRIGGER notified (see replyAudience), which means the
-// recipient list has to survive the queue — the agent turn runs long after the poll that
-// read the comment, and nothing refetches it.
-test("queued items carry the recipient list Twist reported for the comment and the opening post", async () => {
-  const { queue, producer } = await build({
-    threads: [{ thread_id: 7, channel_id: 3, direct_mention: true }],
-    threadObjs: { 7: { id: 7, title: "Budget?", content: "[Bot](twist-mention://634870) thoughts?", creator: 427360, posted_ts: FRESH_TS + 50, recipients: [634870, 552266] } },
-    threadComments: { 7: [{ id: 88, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 60, content: "ping", recipients: [634870] }] },
-  });
-  await producer.pollOnce();
-  assert.deepEqual(queue.get("thread-comment:88").recipients, [634870]);
-  assert.deepEqual(queue.get("thread-post:7").recipients, [634870, 552266]);
+test("second poll is a no-op: the cursor bounds the refetch", async () => {
+  const s = await setup(recorded());
+  await s.poll();
+  await s.poll();
+  assert.equal(s.queued().length, 3);
+  assert.deepEqual(s.api.reads(), [null, 3]);
+  assert.deepEqual(s.reported, []);
 });
 
-// An empty `recipients` alongside a group is how Twist records a default-audience comment,
-// so the groups are half of the audience — without them replyAudience cannot tell that
-// shape apart from one addressed to named users alone.
-test("queued items carry the groups Twist notified, not just the named users", async () => {
-  const { queue, producer } = await build({
-    threads: [{ thread_id: 7, channel_id: 3, direct_mention: true }],
-    threadComments: { 7: [{ id: 88, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 60, content: "ping", recipients: [], groups: [1] }] },
-  });
-  await producer.pollOnce();
-  assert.deepEqual(queue.get("thread-comment:88").groups, [1]);
-});
-
-// The queue is a record of what Twist said, not an interpretation of it: EVERYONE is
-// stored verbatim so replyAudience stays the single place that decides what a recipient
-// list means.
-test("a recipients value of EVERYONE is queued verbatim, not flattened away", async () => {
-  const { queue, producer } = await build({
-    threads: [{ thread_id: 7, channel_id: 3, direct_mention: true }],
-    threadComments: { 7: [{ id: 88, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 60, content: "ping", recipients: "EVERYONE" }] },
-  });
-  await producer.pollOnce();
-  assert.equal(queue.get("thread-comment:88").recipients, "EVERYONE");
-});
-
-test("an item Twist gave no recipients for carries null, not a fabricated list", async () => {
-  const { queue, producer } = await build({
-    convs: [{ conversation_id: 9 }],
-    convMsgs: { 9: [{ id: 501, obj_index: 0, creator: 427360, posted_ts: FRESH_TS + 100, content: "hey bot" }] },
-  });
-  await producer.pollOnce();
-  assert.equal(queue.get("conv-msg:501").recipients, null);
-});
-
-test("second poll is a no-op (idempotent), cursor bounds refetch", async () => {
-  const state = {
-    convs: [{ conversation_id: 9 }],
-    convMsgs: { 9: [{ id: 501, obj_index: 0, creator: 427360, posted_ts: FRESH_TS + 100, content: "hey" }] },
-  };
-  const { queue, producer } = await build(state);
-  await producer.pollOnce();
-  await producer.pollOnce();
-  assert.equal(queue.itemsInState("queued").length, 1);
-});
-
-// A burst larger than one fetch window used to be lost forever: the newest-N fetch never
-// saw the older items, but the cursor jumped past them anyway. The producer now pages
-// FORWARD from the cursor, so the cursor only crosses items it actually enqueued.
-test("burst above the cursor is paged forward, not truncated to the newest window", async () => {
-  const state = { convs: [{ conversation_id: 9 }], convMsgs: { 9: msgRun(1, 75) } };
-  const { queue, cursors, producer } = await build(state);
-  await cursors.setCursor("conversations", 9, 30); // not first sight: swept up to obj_index 30
-
-  await producer.pollOnce();
-
-  const enqueued = queue.itemsInState("queued");
-  assert.equal(enqueued.length, 45); // 31..75 — all of them, not just the newest 30
-  assert.deepEqual(enqueued.map((i) => i.objIndex).sort((a, b) => a - b), msgRun(31, 75).map((m) => m.obj_index));
-  assert.equal(cursors.getCursor("conversations", 9), 75);
-  // every fetch was an ascending page anchored at the live cursor + 1
-  assert.deepEqual(state.fetches.map((f) => f.fromObjIndex), [31, 61]);
+test("a burst above the cursor is paged forward, not truncated to the newest window", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, run(0, 75)) }, { at: { [PEER]: 30 } });
+  await s.poll();
+  assert.deepEqual(s.queued(), run(31, 75).map((m) => m.id));
+  assert.equal(s.cursor(), 75);
+  assert.deepEqual(s.api.reads(), [31, 61]);
+  assert.deepEqual(s.reported, []);
 });
 
 test("pagination stops at MAX_PAGES_PER_POLL and the next poll resumes exactly where it stopped", async () => {
-  const total = 30 * MAX_PAGES_PER_POLL + 10; // one poll's worth of pages, plus a remainder
-  const state = { convs: [{ conversation_id: 9 }], convMsgs: { 9: msgRun(1, total) } };
-  const logs = [];
-  const { queue, cursors, producer } = await build(state, { logs });
-  await cursors.setCursor("conversations", 9, 0);
-
-  await producer.pollOnce();
-  assert.equal(queue.itemsInState("queued").length, 30 * MAX_PAGES_PER_POLL);
-  assert.equal(cursors.getCursor("conversations", 9), 30 * MAX_PAGES_PER_POLL); // only over what was fetched
-  assert.match(logs.join("\n"), /page cap/);
-
-  await producer.pollOnce();
-  assert.equal(queue.itemsInState("queued").length, total); // remainder picked up, nothing skipped
-  assert.equal(cursors.getCursor("conversations", 9), total);
+  const cap = 30 * MAX_PAGES_PER_POLL;
+  const s = await setup({ [DM.id]: dmWith(OWNER, run(0, cap + 9)) }, { at: { [PEER]: -1 } });
+  await s.poll();
+  assert.deepEqual([s.queued().length, s.cursor()], [cap, cap - 1]);
+  assert.match(s.logs.join("\n"), /page cap/);
+  await s.poll();
+  assert.deepEqual([s.queued().length, s.cursor()], [cap + 10, cap + 9]);
 });
 
-test("first sight still baselines on the newest window (backlog flags intact)", async () => {
-  const old = msgRun(1, 20).map((m) => ({ ...m, posted_ts: FRESH_TS - 9000 })); // pre-boot backlog
-  const state = { convs: [{ conversation_id: 9 }], convMsgs: { 9: [...old, ...msgRun(21, 40)] } };
-  const { queue, cursors, producer } = await build(state);
+// ------------------------------------------------------------------- pages that don't add up
 
-  await producer.pollOnce();
-
-  assert.deepEqual(state.fetches.map((f) => f.fromObjIndex), [null]); // desc window, no pagination
-  assert.equal(queue.itemsInState("queued").length, 30);             // newest window only
-  assert.equal(queue.has("conv-msg:1011"), true);                    // obj_index 11 (oldest of the window)
-  assert.equal(queue.get("conv-msg:1011").firstSightBacklog, true);  // posted before the grace window
-  assert.equal(queue.get("conv-msg:1040").firstSightBacklog, false); // fresh
-  assert.equal(cursors.getCursor("conversations", 9), 40);
+test("a removed row: the read that fails at the cursor is recovered, the next message queued, the gap reported after the cursor is saved", async () => {
+  const s = await setup({ [DM.id]: { getone: DM, rows: DM_ROWS.filter((r) => r.obj_index !== 1) } }, { at: { [PEER]: 0 } });
+  await s.poll();
+  assert.deepEqual(s.queued(), ["ChyCUp9yBneaJuL6eZhxV"]);
+  assert.deepEqual(s.api.reads(), [1, 2]);
+  assert.deepEqual(s.reported, [{ kind: "gap", peer: PEER, other: OWNER, from: 1, to: 1, cursor: 2 }]);
+  await s.poll();
+  assert.equal(s.reported.length, 1);
 });
 
-// The ⏳ used to be added when the CONSUMER claimed an item, which is queue-depth dependent:
-// a mention behind 15 unprocessed comments waited 15 ticks for any sign of life. The ack is
-// now fired at ingestion — but only ever AFTER the batch is durably persisted.
+test("a removed row inside a page is passed and reported the same way, each gap on its own", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0), row(1), row(4), row(5), row(7)]) }, { at: { [PEER]: 0 } });
+  await s.poll();
+  assert.deepEqual(s.queued(), ["m1", "m4", "m5", "m7"]);
+  assert.deepEqual(s.reported.map((r) => [r.kind, r.from, r.to, r.cursor]), [["gap", 2, 3, 7], ["gap", 6, 6, 7]]);
+});
+
+test("a removed row: a second gap a minute later is reported too", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0), row(2)]) }, { at: { [PEER]: 0 } });
+  await s.poll();
+  s.clock.t += 60_000;
+  s.api.conversations[DM.id].rows.push(row(4));
+  await s.poll();
+  assert.deepEqual(s.reported.map((r) => [r.kind, r.from]), [["gap", 1], ["gap", 3]]);
+  assert.deepEqual(s.queued(), ["m2", "m4"]);
+});
+
+test("a gap is re-read once per page: a second wrong start waits for the next poll, the cursor unmoved", async () => {
+  let start = 3;
+  const s = await setup({ [DM.id]: { ...dmWith(OWNER, []), last: 9, page: () => [row(start++)] } }, { at: { [PEER]: 0 } });
+  await s.poll();
+  assert.deepEqual([s.api.reads(), s.cursor(), s.queued(), s.reported], [[1, 3], 0, [], []]);
+});
+
+test("a stall: an empty page below last_obj_index moves nothing and is reported; one at it is not", async () => {
+  const s = await setup({ [DM.id]: { ...dmWith(OWNER, []), last: 3 } }, { at: { [PEER]: 2 } });
+  await s.poll();
+  assert.deepEqual([s.cursor(), s.queued(), s.api.marked(), s.api.reads()], [2, [], [], [3]]);
+  assert.deepEqual(s.reported, [{ kind: "stall", peer: PEER, other: OWNER, cursor: 2 }]);
+  const fine = await setup({ [DM.id]: { ...dmWith(OWNER, []), last: 2 } }, { at: { [PEER]: 2 } });
+  await fine.poll();
+  assert.deepEqual(fine.reported, []);
+  const unknown = await setup({ [DM.id]: { ...dmWith(OWNER, []), last: "none" } }, { at: { [PEER]: -1 } });
+  await unknown.poll();
+  assert.deepEqual(unknown.reported, [], "no last_obj_index says nothing about newer messages");
+});
+
+for (const [what, rows] of [
+  ["a repeated index", [row(1), row(2), row(2, { id: "again" }), row(3)]],
+  ["a page that starts below the index asked for", [row(0), row(1), row(2)]],
+]) {
+  test(`out of order: ${what} stops the conversation, the cursor unmoved, and is reported`, async () => {
+    const s = await setup({ [DM.id]: { ...dmWith(OWNER, []), last: 3, page: () => rows } }, { at: { [PEER]: 0 } });
+    await s.poll();
+    assert.deepEqual([s.queued(), s.cursor(), s.api.marked()], [[], 0, []]);
+    assert.deepEqual(s.api.reads(), [1], "no re-read backwards");
+    assert.deepEqual(s.reported, [{ kind: "out-of-order", peer: PEER, other: OWNER, cursor: 0 }]);
+  });
+}
+
+for (const bad of ["x", 1.5, null, -2, "3"]) {
+  test(`a cursor of ${JSON.stringify(bad)} sends no request for its conversation, and is logged`, async () => {
+    const s = await setup(recorded(), { cursorFile: { threads: {}, conversations: { [PEER]: bad } } });
+    await s.poll();
+    assert.deepEqual(s.api.paths(), ["conversations/get_unread"]);
+    assert.deepEqual([s.queued(), s.reported], [[], []]);
+    assert.equal(s.logs.filter((l) => l.includes(PEER) && /cursor/.test(l)).length, 1);
+    assert.deepEqual(JSON.parse(readFileSync(join(s.dir, "cursors.json"), "utf8")).conversations, { [PEER]: bad });
+  });
+}
+
+// ------------------------------------------------------------------- fast ack
+
+// The ⏳ is added at ingestion, never before the batch is durably persisted.
 test("fast-ack fires once per newly-enqueued item, after it is persisted", async () => {
   const acked = [];
-  const state = {
-    threads: [{ thread_id: 7, channel_id: 3, direct_mention: true }],
-    threadComments: { 7: [{ id: 88, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 60, content: MENTION }] },
-  };
-  const { producer, queue } = await build(state, { fastAck: async (item) => { acked.push([item.id, queue.has(item.id)]); } });
-  await producer.pollOnce();
-  assert.deepEqual(acked, [["thread-comment:88", true]]); // durable before acknowledged
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0)]) }, { fastAck: async (item) => { acked.push([item.id, readFileSync(join(s.dir, "queue.json"), "utf8").includes(item.id)]); } });
+  await s.poll();
+  assert.deepEqual(acked, [["conv-msg:m0", true]]);
 });
 
 test("fast-ack is never fired for first-sight backlog items", async () => {
-  const acked = [];
-  const { queue, producer } = await build({
-    convs: [{ conversation_id: 9 }],
-    convMsgs: { 9: [
-      { id: 501, obj_index: 0, creator: 427360, posted_ts: FRESH_TS - 5000, content: MENTION },
-      { id: 502, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 10, content: MENTION },
-    ] },
-  }, { fastAck: async (item) => { acked.push(item.id); } });
-  await producer.pollOnce();
-  assert.equal(queue.get("conv-msg:501").firstSightBacklog, true);
-  assert.deepEqual(acked, ["conv-msg:502"]); // the backlog mention is enqueued, never acknowledged
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0, { posted_ts: FRESH_TS - 5000 }), row(1)]) });
+  await s.poll();
+  assert.deepEqual(s.acked, ["conv-msg:m1"]);
 });
 
-// The ack is cosmetic; ingestion is not. A reaction API blip must not cost a message.
 test("a rejecting fast-ack is logged and never derails the sweep", async () => {
-  const logs = [];
-  const { queue, cursors, producer } = await build(
-    { convs: [{ conversation_id: 9 }], convMsgs: { 9: msgRun(1, 3) } },
-    { logs, fastAck: async (item) => { throw new Error(`reactions down for ${item.id}`); } },
-  );
-  await producer.pollOnce();
-  assert.equal(queue.itemsInState("queued").length, 3);   // every item still enqueued
-  assert.equal(cursors.getCursor("conversations", 9), 3); // sweep ran to completion
-  assert.equal(logs.filter((m) => m.includes("fast-ack failed")).length, 3);
+  const s = await setup({ [DM.id]: dmWith(OWNER, run(0, 2)) }, { fastAck: async (item) => { throw new Error(`reactions down for ${item.id}`); } });
+  await s.poll();
+  assert.deepEqual([s.queued().length, s.cursor()], [3, 2]);
+  assert.equal(s.logs.filter((m) => m.includes("fast-ack failed")).length, 3);
 });
 
-test("re-seen items are not re-acked (at most one ack per item, ever)", async () => {
-  const acked = [];
-  const state = { convs: [{ conversation_id: 9 }], convMsgs: { 9: msgRun(1, 2) } };
-  const { cursors, producer } = await build(state, { fastAck: async (item) => { acked.push(item.id); } });
-  await producer.pollOnce();
-  assert.deepEqual(acked, ["conv-msg:1001", "conv-msg:1002"]);
-  // Rewind the cursor so the SAME messages are refetched and re-offered to the queue: the
-  // enqueue is a no-op (dedup by id) and so is the ack.
-  await cursors.setCursor("conversations", 9, 0);
-  await producer.pollOnce();
-  assert.deepEqual(acked, ["conv-msg:1001", "conv-msg:1002"]);
+test("re-seen items are not queued or acked again", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, run(0, 1)) });
+  await s.poll();
+  const rewound = createCursorStore(join(s.dir, "other.json"));
+  await rewound.load();
+  await rewound.setCursor("conversations", PEER, -1);
+  s.deps.cursors = rewound;
+  await s.poll();
+  assert.deepEqual(s.api.reads(), [null, 0]);
+  assert.deepEqual([s.queued().length, s.acked], [2, ["conv-msg:m0", "conv-msg:m1"]]);
 });
 
-test("first-sight thread with no comments does not mark as read", async () => {
-  const state = {
-    threads: [{ thread_id: 7, channel_id: 3, direct_mention: true }],
-    threadObjs: { 7: { id: 7, title: "Empty thread", content: "No comments yet", creator: 427360, posted_ts: FRESH_TS + 50 } },
-    threadComments: { 7: [] },
-  };
-  const { queue, producer } = await build(state);
-  await producer.pollOnce();
-  assert.equal(state.marked, undefined);
-  assert.equal(queue.has("thread-post:7"), true);
-});
-
-// ---------------------------------------------------------------- sweepContainer
-//
-// The targeted entry point webhook hints funnel into. Its whole job is to reuse the poll
-// path's per-container internals verbatim, so these tests mostly assert SAMENESS: the
-// cursor, dedup, fast-ack and mark-read behaviour must be indistinguishable from pollOnce.
-
-test("sweepContainer(conversation) sweeps a TRACKED conversation without touching the unread lists", async () => {
-  const state = {
-    convs: [{ conversation_id: 9 }],
-    convMsgs: { 9: [{ id: 501, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 100, content: "hey bot" }] },
-  };
-  const { queue, cursors, producer } = await build(state);
-  await cursors.setCursor("conversations", 9, 0); // the poll already tracks this conversation
-
-  const outcome = await producer.sweepContainer({ kind: "conversation", id: 9 });
-
-  assert.deepEqual(outcome, { swept: true });
-  assert.equal(queue.has("conv-msg:501"), true);
-  assert.equal(queue.get("conv-msg:501").peerId, "conv:9");
-  assert.equal(cursors.getCursor("conversations", 9), 1);
-  assert.equal(state.unreadCalls, undefined, "a targeted sweep must not fetch the unread lists");
-});
-
-// Conversations are gated for a different reason than threads: pollOnce only ever sweeps
-// conversations off the UNREAD list, so an ungated hint would let whoever holds the URL
-// token name ANY conversation id and have the bot fetch it — an authenticated enumeration
-// primitive. Gating on "already tracked" removes it.
-test("sweepContainer(conversation) does NOT sweep an untracked conversation — no enumeration primitive", async () => {
-  const state = {
-    convMsgs: { 9: msgRun(1, 5) },
-  };
-  const { queue, cursors, producer } = await build(state);
-  assert.equal(cursors.isFirstSight("conversations", 9), true, "precondition: never tracked");
-
-  const outcome = await producer.sweepContainer({ kind: "conversation", id: 9 });
-
-  assert.deepEqual(outcome, { swept: false, reason: "untracked-conversation" });
-  assert.equal(queue.itemsInState("queued").length, 0, "nothing durable was created");
-  assert.equal(state.fetches, undefined, "the conversation was never fetched — nothing is learned about it");
-  assert.equal(cursors.isFirstSight("conversations", 9), true, "and it is still untracked");
-});
-
-test("sweepContainer gate is per-container: a tracked conversation sweeps while an untracked one degrades", async () => {
-  const state = { convMsgs: { 9: msgRun(1, 2), 10: msgRun(1, 2) } };
-  const { queue, cursors, producer } = await build(state);
-  await cursors.setCursor("conversations", 9, 0);
-
-  assert.deepEqual(await producer.sweepContainer({ kind: "conversation", id: 9 }), { swept: true });
-  assert.deepEqual(await producer.sweepContainer({ kind: "conversation", id: 10 }), {
-    swept: false,
-    reason: "untracked-conversation",
-  });
-  assert.deepEqual(
-    queue.itemsInState("queued").map((i) => i.conversationId),
-    [9, 9],
-  );
-});
-
-// The gate that keeps the webhook purely ACCELERATIVE. pollOnce filters unread threads to
-// direct_mention before sweeping, so a thread the bot was never mentioned in is never
-// first-sighted. A hint names whatever container the upstream integration is installed on,
-// so without this gate a workspace-wide integration would first-sight every chattered-in
-// thread and turn all of it into durable queue rows (with 30-day tombstones).
-test("sweepContainer(thread) does NOT sweep an untracked thread — it asks for a full poll instead", async () => {
-  const state = {
-    threadObjs: { 7: { id: 7, channel_id: 3, content: "opening", creator: 427360, posted_ts: FRESH_TS + 50 } },
-    threadComments: { 7: msgRun(1, 5) },
-  };
-  const { queue, cursors, producer } = await build(state);
-  assert.equal(cursors.isFirstSight("threads", 7), true, "precondition: never tracked");
-
-  const outcome = await producer.sweepContainer({ kind: "thread", id: 7 });
-
-  assert.deepEqual(outcome, { swept: false, reason: "untracked-thread" });
-  assert.equal(queue.itemsInState("queued").length, 0, "nothing durable was created");
-  assert.equal(queue.has("thread-post:7"), false);
-  assert.equal(state.fetches, undefined, "no comments were even fetched");
-  assert.equal(state.getThreadCalls, undefined, "no metadata call either");
-  assert.equal(cursors.isFirstSight("threads", 7), true, "and the thread is still untracked");
-});
-
-test("sweepContainer(thread) sweeps a TRACKED thread (a cursor exists), resolving channel_id from the API", async () => {
-  const state = {
-    threadObjs: { 7: { id: 7, channel_id: 3, title: "Budget?" } },
-    threadComments: { 7: [{ id: 88, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 60, content: "ping" }] },
-  };
-  const { queue, cursors, producer } = await build(state);
-  await cursors.setCursor("threads", 7, 0); // the poll already tracks this thread
-
-  const outcome = await producer.sweepContainer({ kind: "thread", id: 7 });
-
-  assert.deepEqual(outcome, { swept: true });
-  assert.equal(queue.get("thread-comment:88").channelId, 3);
-  assert.ok(state.getThreadCalls.includes(7), "channel_id came from an authenticated threads/getone");
-  assert.deepEqual(state.marked, [[7, 1]], "mark-read still runs");
-});
-
-test("sweepContainer(thread) gate is per-thread: a tracked thread sweeps while an untracked one degrades", async () => {
-  const state = {
-    threadObjs: { 7: { id: 7, channel_id: 3 }, 8: { id: 8, channel_id: 3 } },
-    threadComments: { 7: msgRun(1, 2), 8: msgRun(1, 2) },
-  };
-  const { queue, cursors, producer } = await build(state);
-  await cursors.setCursor("threads", 7, 0);
-
-  assert.deepEqual(await producer.sweepContainer({ kind: "thread", id: 7 }), { swept: true });
-  assert.deepEqual(await producer.sweepContainer({ kind: "thread", id: 8 }), {
-    swept: false,
-    reason: "untracked-thread",
-  });
-  assert.deepEqual(
-    queue.itemsInState("queued").map((i) => i.threadId),
-    [7, 7],
-  );
-});
-
-// Hints arrive as strings; the poll path treats Twist ids as numbers (markThreadRead POSTs
-// them). The coercion happens once, at this boundary.
-test("sweepContainer coerces a string id to a number at the boundary", async () => {
-  const state = {
-    convMsgs: { 9: [{ id: 501, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 100, content: "hey" }] },
-    threadObjs: { 7: { id: 7, channel_id: 3 } },
-    threadComments: { 7: [{ id: 88, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 60, content: "ping" }] },
-  };
-  const { queue, cursors, producer } = await build(state);
-  await cursors.setCursor("conversations", 9, 0);
-  await cursors.setCursor("threads", 7, 0);
-
-  await producer.sweepContainer({ kind: "conversation", id: "9" });
-  await producer.sweepContainer({ kind: "thread", id: "7" });
-
-  assert.equal(queue.get("conv-msg:501").conversationId, 9, "a number, not the string \"9\"");
-  assert.equal(queue.get("thread-comment:88").threadId, 7);
-  assert.deepEqual(state.marked, [[7, 1]], "markThreadRead gets a numeric id like the poll path");
-});
-
-test("sweepContainer(thread) pages forward from an existing cursor, same as the poll path", async () => {
-  const state = {
-    threadObjs: { 7: { id: 7, channel_id: 3 } },
-    threadComments: { 7: msgRun(1, 45) },
-  };
-  const { queue, cursors, producer } = await build(state);
-  await cursors.setCursor("threads", 7, 30); // not first sight
-
-  await producer.sweepContainer({ kind: "thread", id: 7 });
-
-  assert.equal(queue.itemsInState("queued").length, 15); // 31..45
-  assert.equal(cursors.getCursor("threads", 7), 45);
-  assert.equal(queue.has("thread-post:7"), false, "no opening post outside first sight");
-});
-
-test("sweepContainer(thread) survives a failed metadata fetch: comments still sweep, channelId is left unset", async () => {
-  const logs = [];
-  const state = {
-    getThreadThrows: true,
-    threadComments: { 7: msgRun(1, 2) },
-  };
-  const { queue, cursors, producer } = await build(state, { logs });
-  await cursors.setCursor("threads", 7, 0);
-
-  await producer.sweepContainer({ kind: "thread", id: 7 });
-
-  assert.equal(queue.itemsInState("queued").length, 2);
-  assert.equal(queue.itemsInState("queued")[0].channelId, undefined);
-  assert.match(logs.join("\n"), /metadata fetch failed/);
-});
-
-test("sweepContainer then pollOnce does not double-enqueue or double-ack", async () => {
-  const acked = [];
-  const state = {
-    convs: [{ conversation_id: 9 }],
-    convMsgs: { 9: msgRun(1, 3) },
-  };
-  const { queue, cursors, producer } = await build(state, { fastAck: async (item) => { acked.push(item.id); } });
-  await cursors.setCursor("conversations", 9, 0);
-
-  await producer.sweepContainer({ kind: "conversation", id: 9 });
-  await producer.pollOnce();
-
-  assert.equal(queue.itemsInState("queued").length, 3);
-  assert.deepEqual(acked, ["conv-msg:1001", "conv-msg:1002", "conv-msg:1003"]);
-});
-
-test("sweepContainer fast-acks newly enqueued items exactly like a poll sweep", async () => {
-  const acked = [];
-  const state = { convMsgs: { 9: msgRun(1, 2) } };
-  const { cursors, producer } = await build(state, { fastAck: async (item) => { acked.push(item.id); } });
-  await cursors.setCursor("conversations", 9, 0);
-  await producer.sweepContainer({ kind: "conversation", id: 9 });
-  assert.deepEqual(acked, ["conv-msg:1001", "conv-msg:1002"]);
-});
-
-test("sweepContainer rejects a container it cannot address instead of sweeping something arbitrary", async () => {
-  const { producer } = await build({});
-  await assert.rejects(() => producer.sweepContainer({ kind: "channel", id: 1 }), /unknown container kind/);
-  await assert.rejects(() => producer.sweepContainer({ kind: "thread" }), /id is required/);
-  await assert.rejects(() => producer.sweepContainer({ kind: "thread", id: "" }), /id is required/);
-  await assert.rejects(() => producer.sweepContainer(), /id is required/);
-  // A non-numeric id can only come from a bug or a forged hint that slipped the extractor;
-  // it must never reach an API query.
-  for (const bad of ["abc", "../../x", "1 OR 1=1", "1.5", "-3", "0", "9".repeat(30), Number.NaN]) {
-    await assert.rejects(
-      () => producer.sweepContainer({ kind: "thread", id: bad }),
-      /must be a positive integer id/,
-      `expected rejection for ${String(bad)}`,
-    );
-  }
+test("the sweep's own signal reaches fastAck, and an abort stops the acks", async () => {
+  const controller = new AbortController();
+  const seen = [];
+  const s = await setup({ [DM.id]: dmWith(OWNER, run(0, 2)) }, { abortSignal: controller.signal, fastAck: async (item, signal) => { seen.push([item.id, signal]); controller.abort(); } });
+  await s.poll();
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0][1], controller.signal);
 });
 
 // ------------------------------------------ cursor/queue durability ordering
 //
-// The invariant producer.js has always claimed: "the cursor advances only after the enqueue
-// batch is durably persisted". Concurrent sweeps (the webhook fast path racing the poll
-// loop) can break it in a way serialized sweeps could not — sweep B dedups to added=0
-// against rows sweep A has inserted in memory but NOT yet fsynced, so B's enqueueAll skips
-// its persist entirely and B's cursor write (a much smaller, much faster file) can commit
-// first. A crash in that window loses those messages silently: they sit below the cursor,
-// so nothing ever refetches them.
+// The cursor advances only after the enqueue batch is durably persisted, also when two sweeps overlap: sweep B finds
+// every row already in memory and adds nothing, and its cursor write (a small, fast file) must still wait for A's
+// queue write. A crash in between would lose those messages: below the cursor, nothing refetches them.
 
 /** Queue store with the real one's semantics and a persist we can hold open. */
 function gatedQueue() {
@@ -516,10 +419,7 @@ function gatedQueue() {
   let writeChain = Promise.resolve();
   let lastPersist = Promise.resolve();
   return {
-    persistsOpened: 0,
-    openAll() {
-      for (const release of gates.splice(0)) release();
-    },
+    openAll() { for (const release of gates.splice(0)) release(); },
     has: (id) => items.has(id),
     count: () => items.size,
     async enqueueAll(list) {
@@ -541,264 +441,127 @@ function gatedQueue() {
   };
 }
 
-const settleMicrotasks = async () => {
-  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+const settle = async () => {
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
 };
 
 test("a cursor cannot commit while another sweep's queue write is still in flight", async () => {
-  const state = { convMsgs: { 9: msgRun(1, 3) } };
   const queue = gatedQueue();
-  const cursorWrites = [];
-  const cursors = {
-    isFirstSight: () => false, // tracked, so the hint gate lets the sweep through
-    getCursor: () => 0,
-    setCursor: async (kind, id, idx) => cursorWrites.push(`${kind}:${id}=${idx}`),
-  };
-  const producer = createProducer({
-    client: fakeClient(state), queue, cursors, botUserId: BOT,
-    freshSinceTs: FRESH_TS, now: () => NOW_MS, log: () => {},
-  });
-
-  // Sweep A enqueues the batch and blocks on its (artificially slow) persist.
-  const sweepA = producer.sweepContainer({ kind: "conversation", id: 9 });
-  await settleMicrotasks();
+  const writes = [];
+  const cursors = { isFirstSight: () => false, getCursor: () => -1, setCursor: async (kind, id, idx) => { writes.push(`${kind}:${id}=${idx}`); } };
+  const s = await setup({ [DM.id]: dmWith(OWNER, run(0, 2)) }, { queue, cursors });
+  const a = s.poll();
+  await settle();
   assert.equal(queue.count(), 3, "A has the rows in memory");
-  assert.deepEqual(cursorWrites, [], "and has not moved the cursor — its persist is pending");
-
-  // Sweep B sees every id already present, so it adds nothing and has no persist of its own.
-  const sweepB = producer.sweepContainer({ kind: "conversation", id: 9 });
-  await settleMicrotasks();
-
-  assert.deepEqual(
-    cursorWrites,
-    [],
-    "B must NOT advance the cursor past rows that are only in A's memory — that is the crash window that loses messages",
-  );
-
+  assert.deepEqual(writes, [], "and has not moved the cursor: its persist is pending");
+  const b = s.poll();
+  await settle();
+  assert.deepEqual(s.api.reads(), [0, 0], "B has read the page too");
+  assert.deepEqual(writes, [], "B must not advance the cursor past rows that are only in A's memory");
   queue.openAll();
-  await Promise.all([sweepA, sweepB]);
-  assert.ok(cursorWrites.length > 0, "once the queue write lands, the cursor is free to move");
+  await Promise.all([a, b]);
+  assert.ok(writes.includes(`conversations:${PEER}=2`), "once the queue write lands, the cursor moves");
 });
 
-test("a failed queue persist aborts the sweep instead of advancing the cursor over it", async () => {
-  const state = { convMsgs: { 9: msgRun(1, 2) } };
-  const cursorWrites = [];
-  const queue = {
-    has: () => false,
-    enqueueAll: async () => 2,
-    whenPersisted: () => Promise.reject(new Error("ENOSPC")),
-  };
-  const producer = createProducer({
-    client: fakeClient(state), queue,
-    cursors: { isFirstSight: () => false, getCursor: () => 0, setCursor: async (...a) => cursorWrites.push(a) },
-    botUserId: BOT, freshSinceTs: FRESH_TS, now: () => NOW_MS, log: () => {},
-  });
-
-  await assert.rejects(() => producer.sweepContainer({ kind: "conversation", id: 9 }), /ENOSPC/);
-  assert.deepEqual(cursorWrites, [], "a cursor must never move past a write that failed");
-});
-
-test("the sweep's own signal reaches fastAck, so a hung reaction is cancellable", async () => {
-  const state = { convMsgs: { 9: msgRun(1, 1) } };
-  const controller = new AbortController();
-  const seen = [];
-  const { queue, cursors } = await build(state, {});
-  await cursors.setCursor("conversations", 9, 0);
-  const producer = createProducer({
-    client: fakeClient(state), queue, cursors, botUserId: BOT,
-    freshSinceTs: FRESH_TS, now: () => NOW_MS, log: () => {},
-    abortSignal: controller.signal,
-    fastAck: async (item, signal) => seen.push([item.id, signal]),
-  });
-
-  await producer.sweepContainer({ kind: "conversation", id: 9 });
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0][1], controller.signal, "fastAck receives the sweep's signal, not undefined");
+test("a failed queue persist aborts the sweep: no cursor, no mark, no report", async () => {
+  const writes = [];
+  const queue = { has: () => false, enqueueAll: async () => 2, whenPersisted: () => Promise.reject(new Error("ENOSPC")) };
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0), row(2)]) }, { queue, cursors: { isFirstSight: () => false, getCursor: () => -1, setCursor: async (...a) => { writes.push(a); } } });
+  await s.poll();
+  assert.deepEqual([writes, s.api.marked(), s.reported], [[], [], []]);
+  assert.match(s.logs.join("\n"), /ENOSPC/);
 });
 
 // ------------------------------------------------------------------- bot senders
 
-// 2026-10-02 → 11-10: Ada Bot auto-replied to every message in its DM with the bot, the bot
-// answered every Ada message, and the pair traded ~748k messages. A bot's post must never
-// become a queue item, and the cursor must still move past it so it is not refetched.
-const HUMAN = 427360;
-const BOT_USER = 55501;
-const withBots = (state, logs) => {
-  const client = fakeClient(state);
-  return createBotSenders({ client, log: (m) => logs?.push(m), now: () => NOW_MS, env: {} });
-};
+// 2026-10-02 to 11-10, on Twist: Ada Bot auto-replied to every message in its DM with the bot, the bot answered every
+// Ada message, and the pair traded ~748k messages. A bot's post must never become a queue item, and the cursor must
+// still move past it. Every case below puts the bots in allowFrom, so only the bot guard can drop them.
+const AGENT = 1000007;
+const USERS = [{ id: OWNER, is_agent: false }, { id: AGENT, is_agent: true }, { id: STRANGER, is_agent: false }];
+const EVERYONE = { allowFrom: [OWNER, AGENT, STRANGER] };
 
 test("bot senders: a bot's DM messages are dropped, the human's dispatched, cursor advances past both", async () => {
-  const logs = [];
-  const state = {
-    users: [{ id: HUMAN, is_agent: false }, { id: BOT_USER, is_agent: true }],
-    convs: [{ conversation_id: 9 }],
-    convMsgs: { 9: [
-      { id: 501, obj_index: 0, creator: BOT_USER, creator_name: "Some Bot", posted_ts: FRESH_TS + 100, content: "beep" },
-      { id: 502, obj_index: 1, creator: HUMAN, posted_ts: FRESH_TS + 101, content: "hey bot" },
-      { id: 503, obj_index: 2, creator: BOT_USER, posted_ts: FRESH_TS + 102, content: "beep again" },
-    ] },
-  };
-  const acked = [];
-  const { queue, cursors, producer } = await build(state, { logs, botSenders: withBots(state, logs), fastAck: async (it) => acked.push(it.id) });
-  await producer.pollOnce();
-  assert.equal(queue.has("conv-msg:501"), false);
-  assert.equal(queue.has("conv-msg:503"), false);
-  assert.equal(queue.has("conv-msg:502"), true);
-  assert.deepEqual(acked, ["conv-msg:502"]); // a dropped item is never ⏳-acked either
-  assert.equal(cursors.getCursor("conversations", 9), 2);
-  // One line per bot per minute, carrying the count it stands for — a flood can't spam.
-  const drops = logs.filter((l) => l.startsWith("dropped "));
-  assert.equal(drops.length, 1);
-  assert.match(drops[0], /conv-msg:501 from bot Some Bot \(55501\)/);
-});
-
-test("bot senders: no sender is denied by id when the user lookup fails: 2601 is queued like a human", async () => {
-  const logs = [];
-  const state = {
-    usersThrow: true,
-    convs: [{ conversation_id: 1349360 }],
-    convMsgs: { 1349360: [
-      { id: 601, obj_index: 0, creator: ADA_BOT_USER_ID, creator_name: "Ada Bot", posted_ts: FRESH_TS + 100, content: "Sorry, I don't know the answer" },
-      { id: 602, obj_index: 1, creator: HUMAN, posted_ts: FRESH_TS + 101, content: "hi" },
-    ] },
-  };
-  const { queue, cursors, producer } = await build(state, { logs, botSenders: withBots(state, logs) });
-  await producer.pollOnce();
-  assert.equal(queue.has("conv-msg:601"), true); // no hard-denied id: a failed lookup fails OPEN for every sender
-  assert.equal(queue.has("conv-msg:602"), true);
-  assert.equal(cursors.getCursor("conversations", 1349360), 1);
-  assert.ok(logs.some((l) => l.startsWith("bot-sender lookup failed")));
-});
-
-test("bot senders: thread comments and a bot-authored opening post are dropped too; the read marker still moves", async () => {
-  const state = {
-    users: [{ id: HUMAN, is_agent: false }, { id: BOT_USER, is_agent: true }],
-    threads: [{ thread_id: 7, channel_id: 3, direct_mention: true }],
-    threadObjs: { 7: { id: 7, title: "Billing", content: MENTION, creator: BOT_USER, posted_ts: FRESH_TS + 50 } },
-    threadComments: { 7: [
-      { id: 88, obj_index: 1, creator: BOT_USER, posted_ts: FRESH_TS + 60, content: MENTION },
-      { id: 89, obj_index: 2, creator: HUMAN, posted_ts: FRESH_TS + 61, content: MENTION },
-    ] },
-  };
-  const { queue, cursors, producer } = await build(state, { botSenders: withBots(state) });
-  await producer.pollOnce();
-  assert.equal(queue.has("thread-post:7"), false);
-  assert.equal(queue.has("thread-comment:88"), false);
-  assert.equal(queue.has("thread-comment:89"), true);
-  assert.equal(cursors.getCursor("threads", 7), 2);
-  assert.deepEqual(state.marked, [[7, 2]]);
-});
-
-test("bot senders: forward pages drop bots and the cursor walks the whole page; lookups are cached", async () => {
-  const state = {
-    users: [{ id: HUMAN, is_agent: false }, { id: ADA_BOT_USER_ID, is_agent: true }],
-    convs: [{ conversation_id: 9 }],
-    convMsgs: { 9: msgRun(1, 40).map((m) => (m.obj_index % 2 ? { ...m, creator: ADA_BOT_USER_ID } : m)) },
-  };
-  const { queue, cursors, producer } = await build(state, { botSenders: withBots(state) });
-  await cursors.setCursor("conversations", 9, 0);
-  await producer.pollOnce();
-  await producer.pollOnce();
-  assert.equal(queue.itemsInState("queued").length, 20);
-  assert.ok(queue.itemsInState("queued").every((i) => i.senderId === HUMAN));
-  assert.equal(cursors.getCursor("conversations", 9), 40);
-  assert.equal(state.userCalls.length, 1); // one users fetch, not one per page or poll
+  const bot = { creator: AGENT, creator_name: "Some Bot" };
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0, bot), row(1), row(2, bot)]) }, { users: USERS, config: EVERYONE });
+  await s.poll();
+  assert.deepEqual([s.queued(), s.acked, s.cursor()], [["m1"], ["conv-msg:m1"], 2]);
+  const drops = s.logs.filter((l) => l.startsWith("dropped "));
+  assert.equal(drops.length, 1, "one line per bot per minute");
+  assert.match(drops[0], /conv-msg:m0 from bot Some Bot \(1000007\)/);
 });
 
 test("bots: an id in botUserIds is dropped before enqueue, beside an is_agent sender, even when the lookup fails", async () => {
-  const LISTED = 55502;
-  for (const usersThrow of [false, true]) {
-    const state = {
-      usersThrow,
-      users: [{ id: HUMAN, is_agent: false }, { id: LISTED, is_agent: false }, { id: BOT_USER, is_agent: true }],
-      convs: [{ conversation_id: 9 }],
-      convMsgs: { 9: [LISTED, BOT_USER, HUMAN].map((creator, i) => ({ id: 510 + i, obj_index: i, creator, posted_ts: FRESH_TS + 100 + i, content: "hi" })) },
-    };
-    const botSenders = createBotSenders({ client: fakeClient(state), log: () => {}, now: () => NOW_MS, env: {}, botUserIds: [String(LISTED)] });
-    const { queue, producer } = await build(state, { botSenders });
-    await producer.pollOnce();
+  for (const down of [false, true]) {
+    const s = await setup({ [DM.id]: dmWith(OWNER, [row(0, { creator: STRANGER }), row(1, { creator: AGENT }), row(2)]) }, {
+      users: USERS, config: EVERYONE, botUserIds: [String(STRANGER)], fail: { "workspace_users/get": down },
+    });
+    await s.poll();
     // With the lookup down an unlisted agent reads as a person; the listed id is still a bot.
-    assert.deepEqual(queue.itemsInState("queued").map((i) => i.senderId), usersThrow ? [BOT_USER, HUMAN] : [HUMAN]);
+    assert.deepEqual(s.queued(), down ? ["m1", "m2"] : ["m2"]);
+    assert.equal(s.cursor(), 2);
   }
 });
 
-test("bot senders: allowBots answers every flagged bot, 2601 included", async () => {
-  const state = { users: [{ id: BOT_USER, is_agent: true }, { id: ADA_BOT_USER_ID, is_agent: true }] };
-  const bots = createBotSenders({ client: fakeClient(state), log: () => {}, now: () => NOW_MS, allowBots: true, env: {} });
-  await bots.prime([BOT_USER, ADA_BOT_USER_ID]);
-  assert.equal(bots.isBot(BOT_USER), false);
-  assert.equal(bots.isBot(ADA_BOT_USER_ID), false);
-  assert.equal(state.userCalls, undefined); // no lookup needed when bots are allowed
+test("bot senders: forward pages drop bots and the cursor walks the whole page; lookups are cached", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, run(0, 40).map((m) => (m.obj_index % 2 ? { ...m, creator: AGENT } : m))) }, { users: USERS, config: EVERYONE, at: { [PEER]: 0 } });
+  await s.poll();
+  await s.poll();
+  assert.equal(s.queued().length, 20);
+  assert.ok(s.queue.itemsInState("queued").every((i) => i.senderId === OWNER));
+  assert.equal(s.cursor(), 40);
+  assert.equal(s.api.calls.filter((c) => c.path === "workspace_users/get").length, 1);
+});
+
+test("bot senders: allowBots answers every flagged bot, with no lookup", async () => {
+  const api = fakeComms({ users: USERS });
+  const bots = createBotSenders({ client: api.client, log: () => {}, now: () => NOW_MS, allowBots: true, env: {} });
+  await bots.prime([AGENT]);
+  assert.equal(bots.isBot(AGENT), false);
+  assert.deepEqual(api.calls, []);
 });
 
 test("bot senders: a failed lookup is retried after MISS_REFRESH_MS, not every poll, and then recognizes bots", async () => {
   const clock = { t: NOW_MS };
-  const state = { usersThrow: true, users: [{ id: BOT_USER, is_agent: true }] };
-  const bots = createBotSenders({ client: fakeClient(state), log: () => {}, now: () => clock.t, env: {} });
-  await bots.prime([BOT_USER]);
-  await bots.prime([BOT_USER]);
-  assert.equal(state.userCalls.length, 1);
-  assert.equal(bots.isBot(BOT_USER), false); // unknown while the lookup is down: fail open
-  state.usersThrow = false;
+  const api = fakeComms({ users: USERS, fail: { "workspace_users/get": true } });
+  const bots = createBotSenders({ client: api.client, log: () => {}, now: () => clock.t, env: {} });
+  await bots.prime([AGENT]);
+  await bots.prime([AGENT]);
+  assert.equal(api.calls.length, 1);
+  assert.equal(bots.isBot(AGENT), false, "unknown while the lookup is down: fail open");
+  api.fail = {};
   clock.t += MISS_REFRESH_MS;
-  await bots.prime([BOT_USER]);
-  assert.equal(state.userCalls.length, 2);
-  assert.equal(bots.isBot(BOT_USER), true);
-  await bots.prime([BOT_USER]); // known now: cached until the TTL
-  assert.equal(state.userCalls.length, 2);
+  await bots.prime([AGENT]);
+  assert.equal(bots.isBot(AGENT), true);
+  await bots.prime([AGENT]);
+  assert.equal(api.calls.length, 2, "known now: cached until the TTL");
 });
 
 // ------------------------------------------------------------------- mute list
 
-// A muted conversation or thread is dropped exactly where bot senders are: never queued,
-// never acked, and the cursor still walks past it so the next poll does not refetch it.
-test("mute list: a muted conversation and thread are dropped, the cursor advances, other peers still enqueue", async () => {
-  const dir = tempDir("twistm-");
-  const path = join(dir, "comms-muted.json");
+test("mute list: a muted conversation's messages are dropped, the cursor advances, other peers still enqueue", async () => {
+  const path = join(tempDir("commsm-"), "comms-muted.json");
   const entry = { kind: "dm", reason: "spend", mutedAt: "2026-11-10T00:00:00Z", until: null, by: "spend-guard" };
-  writeFileSync(path, JSON.stringify({ version: 1, conversations: { [P(9)]: entry }, threads: { [P(7)]: { ...entry, kind: "thread" } } }));
+  writeFileSync(path, JSON.stringify({ version: 1, conversations: { [peerOf(9)]: entry }, threads: {} }));
   const logs = [];
   const mutes = createMuteList({ path, log: (m) => logs.push(m), now: () => NOW_MS });
-  const state = {
-    convs: [{ conversation_id: P(9) }, { conversation_id: P(10) }],
-    convMsgs: {
-      [P(9)]: [
-        { id: 701, obj_index: 0, creator: 427360, creator_name: "Loopy", posted_ts: FRESH_TS + 1, content: "again" },
-        { id: 702, obj_index: 1, creator: 427360, creator_name: "Loopy", posted_ts: FRESH_TS + 2, content: "again" },
-      ],
-      [P(10)]: [{ id: 801, obj_index: 0, creator: 427361, posted_ts: FRESH_TS + 3, content: "hi" }],
-    },
-    threads: [{ thread_id: P(7), channel_id: 3, direct_mention: true }],
-    threadObjs: { [P(7)]: { id: P(7), title: "t", content: MENTION, creator: 427360, posted_ts: FRESH_TS } },
-    threadComments: { [P(7)]: [{ id: 90, obj_index: 1, creator: 427360, posted_ts: FRESH_TS + 4, content: MENTION }] },
-  };
-  const acked = [];
-  const { queue, cursors, producer } = await build(state, { logs, mutes, fastAck: async (it) => acked.push(it.id) });
-  await producer.pollOnce();
-  assert.equal(queue.has("conv-msg:701"), false);
-  assert.equal(queue.has("conv-msg:702"), false);
-  assert.equal(queue.has("thread-comment:90"), false);
-  assert.equal(queue.has(`thread-post:${P(7)}`), false);
-  assert.equal(queue.has("conv-msg:801"), true);
-  assert.deepEqual(acked, ["conv-msg:801"]);
-  assert.equal(cursors.getCursor("conversations", P(9)), 1);
-  assert.equal(cursors.getCursor("threads", P(7)), 1);
-  // Rate-limited: one line for the muted conversation (+1 counted), one for the thread.
+  const s = await setup({ [idOf(9)]: dmWith(OWNER, run(0, 1)), [idOf(10)]: dmWith(OWNER, [row(0, { id: "other" })]) }, { mutes });
+  await s.poll();
+  assert.deepEqual([s.queued(), s.acked], [["other"], ["conv-msg:other"]]);
+  assert.equal(s.cursor(peerOf(9)), 1);
   const drops = logs.filter((l) => l.startsWith("dropped "));
-  assert.equal(drops.length, 2);
-  assert.match(drops[0], /conv-msg:701 in muted conv:0000000000007000a0{14}9 \(by spend-guard/);
+  assert.equal(drops.length, 1, "rate-limited: one line, the second drop counted");
+  assert.ok(drops[0].startsWith(`dropped conv-msg:m0 in muted conv:${peerOf(9)} (by spend-guard`), drops[0]);
 });
 
 test("mutes: 482's sample: the muted peer's message is not queued, the expired one's is", async () => {
-  const path = join(tempDir("twistm-"), "comms-muted.json");
+  const path = join(tempDir("commsm-"), "comms-muted.json");
   writeFileSync(path, readFileSync(new URL("./fixtures/contract/comms-muted.sample.json", import.meta.url)));
+  const { fromPeer } = await import("../comms-api/ids.js");
   const [live, expired] = ["0000000000007000a0000000000000fc", "0000000000007000a0000000000000fd"];
   const mutes = createMuteList({ path, log: () => {}, now: () => Date.parse("2026-12-11T13:00:00Z") });
-  const msg = (id) => [{ id, obj_index: 0, creator: HUMAN, posted_ts: FRESH_TS + 1, content: "hi" }];
-  const state = { convs: [{ conversation_id: live }, { conversation_id: expired }], convMsgs: { [live]: msg(901), [expired]: msg(902) } };
-  const { queue, cursors, producer } = await build(state, { mutes });
-  await producer.pollOnce();
-  assert.deepEqual(queue.itemsInState("queued").map((i) => i.id), ["conv-msg:902"]);
-  assert.equal(cursors.getCursor("conversations", live), 0, "the cursor passes the dropped message");
+  const s = await setup({ [fromPeer(live)]: dmWith(OWNER, [row(0, { id: "muted" })]), [fromPeer(expired)]: dmWith(OWNER, [row(0, { id: "expired" })]) }, { mutes });
+  await s.poll();
+  assert.deepEqual(s.queued(), ["expired"]);
+  assert.equal(s.cursor(live), 0, "the cursor passes the dropped message");
 });

@@ -2,7 +2,7 @@
 // callers convert peers with ./ids.js. The token goes in the Authorization header and nowhere else: never in an error,
 // a URL or a returned object.
 // Reading messages from an index expects a message at that index, or none after it. If Comms ever removes a row
-// outright, every read from that index throws a CommsError until the caller moves its cursor past it.
+// outright, every read from that index throws a CommsError whose `firstObjIndex` says where the page did start.
 import { isPostId } from "./ids.js";
 
 const BASE = "https://comms.todoist.com/api/v1.0";
@@ -195,7 +195,9 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
       const page = sortedPage(path, rows, fromObjIndex === null);
       // Nothing at or after the cursor is an empty page. A page that starts anywhere else has skipped messages.
       if (fromObjIndex !== null && page.length > 0 && page[0].obj_index !== fromObjIndex) {
-        throw new CommsError(path, { status: 200, error_string: `asked from obj_index ${fromObjIndex}, the page starts at ${page[0].obj_index}` });
+        const firstObjIndex = page[0].obj_index;
+        const err = new CommsError(path, { status: 200, error_string: `asked from obj_index ${fromObjIndex}, the page starts at ${firstObjIndex}` });
+        throw Object.assign(err, { firstObjIndex }); // where the caller can read on from
       }
       return page;
     },

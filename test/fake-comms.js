@@ -1,0 +1,64 @@
+// The Comms API in memory, behind the real client (comms-api/client.js): pages are cut and listed as 481 recorded
+// them, and a path the plugin has no business calling throws. Not a test file.
+import { readFileSync } from "node:fs";
+import { createCommsClient } from "../comms-api/client.js";
+import { fromPeer, toPeer } from "../comms-api/ids.js";
+
+const body = (name) => JSON.parse(readFileSync(new URL(`../comms-api/fixtures/${name}.json`, import.meta.url), "utf8")).response.body;
+export const DM = body("getone");
+export const DM_ROWS = body("desc");
+export const OPEN_CHANNEL = body("open-channel")[0];
+export const PEER = toPeer(DM.id);
+export const OWNER = 1000003;
+export const BOT = 1000001;
+export const STRANGER = 1000009;
+
+/** Another conversation, by a small number: its hex peer and the base58 id the API gives it. */
+export const peerOf = (n) => `0000000000007000a${String(n).padStart(15, "0")}`;
+export const idOf = (n) => fromPeer(peerOf(n));
+
+/** A DM between the bot and `other`, with these rows. */
+export const dmWith = (other, rows, over = {}) => ({ rows, getone: { private: true, title: null, user_ids: [other, BOT], ...over } });
+
+/**
+ * @param {Record<string, {rows: object[], getone: object|null|undefined, last?: number, page?: (query: object) => object[]}>} conversations
+ *   by base58 id, every one of them unread. `last` overrides last_obj_index; `page` overrides a messages answer.
+ * @param {Record<string, true|((call: object) => boolean)>} fail paths that answer HTTP 500
+ */
+export function fakeComms({ conversations = {}, users = [{ id: OWNER, full_name: "User B", is_agent: false }, { id: BOT, full_name: "User A", is_agent: true }, { id: STRANGER, full_name: "User C", is_agent: false }], fail = {} } = {}) {
+  const api = { conversations, users, fail, calls: [], signals: [] };
+  const answers = {
+    "conversations/get_unread": () => ({ data: Object.keys(api.conversations).map((id) => ({ conversation_id: id, obj_index: 0, direct_mention: false })), version: 1 }),
+    "conversations/getone": ({ query }) => {
+      const c = api.conversations[query.id];
+      if (!c?.getone) return null;
+      return { id: query.id, last_obj_index: c.last ?? Math.max(-1, ...c.rows.map((r) => r.obj_index)), ...c.getone };
+    },
+    "conversation_messages/get": ({ query }) => {
+      const c = api.conversations[query.conversation_id];
+      if (c.page) return c.page(query);
+      const rows = [...c.rows].sort((a, b) => a.obj_index - b.obj_index);
+      const limit = Number(query.limit);
+      if (query.order_by === "DESC") return rows.slice(-limit);
+      return rows.filter((r) => r.obj_index >= Number(query.from_obj_index)).slice(0, limit).reverse();
+    },
+    "conversations/mark_read": () => null,
+    "workspace_users/get": () => api.users,
+  };
+  const fetchImpl = async (url, init) => {
+    const u = new URL(url);
+    const path = u.pathname.replace("/api/v1.0/", "");
+    const call = { path, query: Object.fromEntries(u.searchParams), body: init.body ? JSON.parse(init.body) : null };
+    api.calls.push(call);
+    if (!answers[path]) throw new Error(`fake Comms: ${path} is not a path this plugin calls`);
+    const f = api.fail[path];
+    if (typeof f === "function" ? f(call) : f) return new Response(JSON.stringify({ error_string: "down" }), { status: 500 });
+    return new Response(JSON.stringify(answers[path](call)), { status: 200 });
+  };
+  api.client = createCommsClient({ token: "fake", workspaceId: 1000002, fetchImpl });
+  api.paths = () => [...new Set(api.calls.map((c) => c.path))];
+  /** The messages reads: the index each asked from, null for the newest page. */
+  api.reads = () => api.calls.filter((c) => c.path === "conversation_messages/get").map((c) => (c.query.order_by === "DESC" ? null : Number(c.query.from_obj_index)));
+  api.marked = () => api.calls.filter((c) => c.path === "conversations/mark_read").map((c) => [c.body.id, c.body.obj_index]);
+  return api;
+}

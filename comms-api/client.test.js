@@ -172,7 +172,7 @@ test("M7 a page that doesn't start at its cursor throws, and an empty one is emp
   await assert.rejects(read([{ obj_index: 1 }], 0), { name: "CommsError", error_string: /asked from obj_index 0/ });
   for (const start of [5, 4, 2]) {
     for (const listed of bothWays([{ obj_index: start }, { obj_index: start + 1 }])) {
-      await assert.rejects(read(listed), { name: "CommsError", status: 200, error_string: `asked from obj_index 3, the page starts at ${start}` });
+      await assert.rejects(read(listed), { name: "CommsError", status: 200, error_string: `asked from obj_index 3, the page starts at ${start}`, firstObjIndex: start });
     }
   }
 });

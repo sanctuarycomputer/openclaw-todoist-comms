@@ -312,7 +312,7 @@ test("bots: a sender the last lookup didn't name asks again after 10 minutes; a 
   await s.bots.prime([1000003, "1000003", 1000009]);
   assert.equal(s.state.lookups, 1);
   s.state.users = [...s.state.users, { id: 7, is_agent: true }];
-  await s.bots.prime([7]);
+  await s.bots.prime([1000009, 7]); // a listed one beside it does not stop the asking
   assert.equal(s.state.lookups, 2);
   assert.equal(s.bots.isBot(7), true, "a bot that joined since");
   s.state.t += USERS_TTL_MS;
