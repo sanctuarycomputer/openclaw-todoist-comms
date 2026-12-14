@@ -158,9 +158,9 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
 
   // Best-effort reaction: never let a reaction failure (network blip, sync throw from a
   // misbehaving injected `react`, etc.) block the transition/reply/alert that must follow it.
-  async function safeReact(item, verb, emoji) {
+  async function safeReact(item, verb, emoji, signal) {
     try {
-      await react(item, verb, emoji);
+      await react(item, verb, emoji, ...(signal === undefined ? [] : [signal]));
     } catch (err) {
       log(`reaction ${verb}:${emoji} failed for ${item.id}: ${String(err)}`);
     }
@@ -369,10 +369,11 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
         const answered = await probe(item).catch((err) => { log(`probe failed for ${item.id}: ${String(err)}`); return false; });
         // The original claim added ⏳; that reaction cycle never completed normally, so
         // clear it here regardless of outcome (otherwise it leaks forever on the done
-        // branch, or gets double-added when the requeued item is retried).
-        await safeReact(item, "remove", "⏳");
+        // branch, or gets double-added when the requeued item is retried). With no signal (null): recovery runs once per
+        // process, so a stop must not leave the ⏳ on a message it found answered.
+        await safeReact(item, "remove", "⏳", null);
         if (answered) {
-          await safeReact(item, "add", "✅");
+          await safeReact(item, "add", "✅", null);
           await queue.transition(item.id, { state: "done" }, now());
           log(`boot recovery: ${item.id} -> done (reply found)`);
           continue;

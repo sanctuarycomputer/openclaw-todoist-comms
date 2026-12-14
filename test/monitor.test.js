@@ -329,19 +329,22 @@ test("monitor: an account stopped before the channel starts asks Comms nothing, 
   assert.deepEqual([next.state(item.id).state, next.turns, next.api.posts()], ["done", [], []]);
 });
 
-test("monitor: an account stopped during recovery is not polled, and recovery still finds the reply", { skip }, async (t) => {
+test("monitor: an account stopped during recovery is not polled, and recovery still finds the reply and ticks it off", { skip }, async (t) => {
   const { item, ...dm } = answeredOrphan();
   const account = new AbortController();
+  // The stop lands while recovery asks whether the conversation is still the owner's DM, its first request.
   const stopped = await start(t, {
     ...dm, abortSignal: account.signal,
-    over: { "conversation_messages/get": async () => {
+    over: { "conversations/getone": async ({ query }) => {
       account.abort();
       await new Promise(setImmediate);
-      return dm.conversations[DM.id].rows;
+      return { id: query.id, last_obj_index: 1, ...dm.conversations[DM.id].getone };
     } },
   });
   assert.deepEqual([stopped.state(item.id).state, polling(stopped)], ["done", false]);
   assert.equal(stopped.api.paths().includes("conversations/get_unread"), false);
+  assert.deepEqual(stopped.api.reactions(), [["remove", "⏳", item.messageId], ["add", "✅", item.messageId]]);
+  assert.deepEqual(stopped.api.calls.filter((c) => c.path.startsWith("reactions/")).map((c) => c.signal?.aborted ?? false), [false, false]);
 });
 
 test("monitor: the account's stop ends the polling, as stop() does", { skip }, async (t) => {
