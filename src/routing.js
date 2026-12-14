@@ -313,11 +313,11 @@ export function firstSightCursor(items, fallbackObjIndex, freshSinceTs) {
 }
 
 /**
- * Build the OpenCLAW routing peer for the envelope/session-key builder.
- * Session-key shapes (per channel-routing docs):
- *   dm       → direct  : agent:<id>:todoist-comms:dm:<convId>      (persistent, option A)
- *   groupdm  → group   : agent:<id>:todoist-comms:group:conv:<id>  (respond on mention)
- *   thread   → group   : agent:<id>:todoist-comms:group:thread:<id> (separate per thread)
+ * Build the OpenCLAW routing peer for the envelope/session-key builder. Milestone 1 builds only the first
+ * (contract comms-channel 1.0 §5); the group shapes are for milestone 2. `<peer>` is the 32-hex peer.
+ *   dm       → direct  : agent:<id>:todoist-comms:direct:dm:<peer>  (persistent, option A)
+ *   groupdm  → group   : agent:<id>:todoist-comms:group:conv:<peer>
+ *   thread   → group   : agent:<id>:todoist-comms:group:thread:<id>
  * @param {{ kind:"dm"|"groupdm"|"thread", conversationId?:string|number, threadId?:string|number }} p
  * @returns {{ peerKind:"direct"|"group", peerId:string, isGroup:boolean }}
  */

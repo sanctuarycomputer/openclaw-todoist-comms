@@ -156,8 +156,9 @@ export function createLoopBreaker({ mutes, notify, config = DEFAULT_LOOP_BREAKER
   }
 
   /**
-   * Send the Critical, then leave Stacksbot's Urgent runner a wake (signal 8) naming it, so the
-   * runner adopts this DM as the incident's thread instead of sending its own. The lever is
+   * Send the Critical, then leave Stacksbot's Urgent runner a wake (signal 8) naming it. The wake
+   * says no DM was posted (dm_posted false: the Critical is a Comms post, not the runner's DM), so
+   * the runner sends its own. The lever is
    * what this trip did: mute-conversation only when it wrote the mute to the file (the runner's
    * undo removes that entry); otherwise propose, nothing to undo. Nothing in the wake path can
    * change the trip's outcome: a fault there is logged and dropped.

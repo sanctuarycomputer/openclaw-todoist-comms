@@ -76,13 +76,22 @@ test("483 I5: the runtime entry, the channel object and the config section carry
   assert.match(text("src/config.js"), /export const SECTION_KEY = "todoist-comms";/);
 });
 
+// Comments that start a line. One after code stays in, so a "//" inside a string can't hide the rest of its line; such
+// a comment that names a banned thing fails a check, which is the safe side.
+const COMMENTS = /^\s*\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm;
+
 test("483 I8: config.js reads exactly the five Comms env vars", () => {
   // Read as text, so that a sixth read fails however it is written: every `process` and `env` in the code is listed, and
   // every `envName` handed to resolveSecret's one dynamic read.
-  const config = text("src/config.js").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+  const config = text("src/config.js").replace(COMMENTS, "");
   const reads = [...config.matchAll(/\bprocess\b[^\s,);]*|(?<!process\.)\benv\b/g)].map((m) => m[0]);
   assert.deepEqual(reads.sort(), ["process.env.COMMS_BOT_USER_ID", "process.env.COMMS_DEFAULT_TO", "process.env.COMMS_POLL_INTERVAL_MS", "process.env.COMMS_WORKSPACE_ID", "process.env[envName]"]);
-  assert.deepEqual([...config.matchAll(/envName: [^,}]+/g)].map((m) => m[0].trim()), ['envName: "TODOIST_API_TOKEN"']);
+  // Every line that names envName, however it is written: a shorthand, a default or a quoted key would add a line.
+  assert.deepEqual(config.split("\n").filter((l) => /envName/.test(l)).map((l) => l.trim()), [
+    "function resolveSecret({ value, file, envName }) {",
+    "return firstNonEmpty(process.env[envName]);",
+    'const token = resolveSecret({ value: section.token, file: section.tokenFile, envName: "TODOIST_API_TOKEN" });',
+  ]);
 });
 
 test("483 I8b: clearing the channel's config clears every key its schema has, but enabled and tokenFile", () => {
@@ -161,7 +170,7 @@ test("483 W2: monitor.js and channel.js name no webhook and register no HTTP rou
 test("483 W2c: of openclaw's runtime, monitor.js uses its config and its logging, and nothing else", () => {
   // A list of what is allowed, so a new use is a choice someone makes here: a webhook, a tool or a session reached through
   // the runtime fails whatever it is called.
-  const source = text("src/monitor.js").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+  const source = text("src/monitor.js").replace(COMMENTS, "");
   const uses = [...source.matchAll(/\bcore\b(?!")(\??\.\w+|[^\n]*)/g)].map((m) => m[1]);
   assert.deepEqual([...new Set(uses)].sort(), [" = getCommsRuntime();", ".config", ".logging"]);
   assert.equal(source.match(/getCommsRuntime\b/g).length, 2, "imported once and called once");
