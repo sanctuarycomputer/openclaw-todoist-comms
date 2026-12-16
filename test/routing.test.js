@@ -456,3 +456,38 @@ test("isCronMetaRecap: header-less 'already delivered' recaps are recognised, re
   ];
   for (const k of keep) assert.equal(isCronMetaRecap(k), false, String(k).slice(0, 40));
 });
+
+// 507: a message with no text and no file is never answered, so it never gets the ⏳ that promises an answer. One with
+// a file is a DM like any other.
+test("507: fastAckDecision never puts ⏳ on an empty message; a file-only DM is decided like text", () => {
+  const NOW = 1_785_900_000_000;
+  const decide = (over) => fastAckDecision(
+    { kind: "conv", content: "any news?", postedTs: NOW / 1000 - 60, firstSightBacklog: false, attachmentCount: 0, ...over },
+    { botUserId: BOT, nowMs: NOW, replayHorizonMs: 24 * 3600 * 1000 },
+  );
+  assert.equal(decide({}), "peer-kind");                                       // text
+  assert.equal(decide({ content: "", attachmentCount: 1 }), "peer-kind");     // a file, no text
+  assert.equal(decide({ content: "see this", attachmentCount: 2 }), "peer-kind"); // text and files
+  assert.equal(decide({ content: "" }), "none");                              // neither
+  assert.equal(decide({ content: " \n ", attachmentCount: undefined }), "none"); // queued before 507: no count reads 0
+});
+
+test("507: isEmptyMessage: no text after cleaning and no file; an odd count is no file", async () => {
+  const { isEmptyMessage } = await import("../src/routing.js");
+  assert.equal(typeof isEmptyMessage, "function", "isEmptyMessage is exported");
+  const empty = (over) => isEmptyMessage({ content: "", attachmentCount: 0, ...over });
+  assert.equal(empty({}), true);
+  assert.equal(empty({ content: "  \t\n" }), true);
+  assert.equal(empty({ content: undefined, attachmentCount: undefined }), true);
+  for (const attachmentCount of [-1, 1.5, "2", null, Number.NaN]) assert.equal(empty({ attachmentCount }), true, String(attachmentCount));
+  assert.equal(empty({ attachmentCount: 1 }), false);
+  assert.equal(empty({ content: "x" }), false);
+  assert.equal(empty({ content: `[Bot](comms-mention://${BOT})` }), false); // a mention alone cleans to "@Bot": text
+  assert.equal(isEmptyMessage(undefined), true);
+  // Content that is not text is no text, and never a throw (task-3 TC1): this runs for every queued item each tick.
+  for (const content of [5, {}, ["x"], true]) {
+    assert.equal(empty({ content }), true, JSON.stringify(content));
+    assert.equal(contentMentionsBot(content, BOT), false, JSON.stringify(content));
+  }
+  assert.equal(empty({ content: 5, attachmentCount: 1 }), false);
+});

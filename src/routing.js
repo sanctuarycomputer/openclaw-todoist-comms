@@ -54,7 +54,7 @@ export function classifyConversation(participantCount) {
  * fetched message bodies.
  */
 export function contentMentionsBot(content, botUserId) {
-  if (!content) return false;
+  if (typeof content !== "string" || !content) return false; // not text: no mention, and never a throw
   return content.includes(mentionMarker(botUserId));
 }
 
@@ -153,6 +153,17 @@ export function isBareCronFailureAlert(text) {
 }
 
 /**
+ * A message with nothing to answer (comms-plugin-507): no text once trimmed and its mention markup cleaned, and no
+ * file attached. A count that is not a positive integer is no file, and so is a missing one (an item queued before
+ * the count was stored). It is never acked and is skipped as `empty`, so nothing shows it as answered. Content that is
+ * not a string is no text: this runs for every queued item at the top of each tick, so it must never throw.
+ */
+export function isEmptyMessage(item) {
+  const text = typeof item?.content === "string" ? item.content : "";
+  return !cleanCommsMarkup(text.trim()) && !(Number.isInteger(item?.attachmentCount) && item.attachmentCount > 0);
+}
+
+/**
  * The synchronous half of the fast-ack rule: should this freshly-enqueued item get the ⏳
  * that tells a human "seen", and can that be decided without a network lookup?
  *
@@ -161,8 +172,9 @@ export function isBareCronFailureAlert(text) {
  * - "peer-kind" → depends on whether the conversation is a 1:1 DM (open, so acked) or a group
  *                 DM (mention-only, so not) — the caller must await its peer classification.
  *
- * The two "none" cases are both forms of "we are not going to answer this, so do not claim we
- * will": first-sight backlog, and anything past the replay horizon. The horizon matters most:
+ * The "none" cases are all forms of "we are not going to answer this, so do not claim we
+ * will": first-sight backlog, anything past the replay horizon, and an empty message (no text,
+ * no file: the consumer skips it as `empty`). The horizon matters most:
  * paging forward from a stale cursor after a long outage can enqueue hundreds of items the
  * consumer will immediately condemn as `stale`, and in a 1:1 DM (no mention needed) that would
  * otherwise be one sequential reaction call each, run in front of the consumer's tick.
@@ -170,6 +182,7 @@ export function isBareCronFailureAlert(text) {
 export function fastAckDecision(item, { botUserId, nowMs, replayHorizonMs }) {
   if (item.firstSightBacklog) return "none";
   if (nowMs - (item.postedTs ?? 0) * 1000 > replayHorizonMs) return "none"; // postedTs is seconds
+  if (isEmptyMessage(item)) return "none";
   if (contentMentionsBot(item.content, botUserId)) return "ack";
   return item.kind === "conv" ? "peer-kind" : "none"; // threads are mention-only
 }

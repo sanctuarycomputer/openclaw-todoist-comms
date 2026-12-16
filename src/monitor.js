@@ -160,6 +160,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     senderId: item.senderId,
     senderName: item.senderName,
     text: item.content,
+    attachmentCount: item.attachmentCount,
     timestamp: item.postedTs ? item.postedTs * 1000 : now(),
     directMention: contentMentionsBot(item.content, botUserId),
     transcript,
@@ -214,7 +215,8 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
    * per tick, so a message behind others would wait that long for it.
    *
    * Only messages the bot would actually answer get one — an ack we don't honor is worse than none. The producer
-   * queues only such messages from a DM, so what is left to check is the age: paging forward from a stale cursor
+   * queues only such messages from a DM, so what is left to check is the age (and, comms-plugin-507, that the message
+   * has text or a file: an empty one is skipped, so it gets none): paging forward from a stale cursor
    * after a long outage can enqueue hundreds of items the consumer will immediately condemn as `stale`, and a reaction
    * call each, in front of consumer.tick(), would be both a lie and a self-inflicted stall.
    *

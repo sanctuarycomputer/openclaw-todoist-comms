@@ -10,7 +10,7 @@ import { resolveInboundRouteEnvelopeBuilderWithRuntime } from "openclaw/plugin-s
 import { getCommsRuntime } from "./runtime.js";
 import { resolveRequireMention } from "./config.js";
 import { contentMentionsBot, cleanCommsMarkup, stripIncompleteTurnFallback } from "./routing.js";
-import { buildInboundBodies } from "./agent-body.js";
+import { buildInboundBodies, fileOnlyBody } from "./agent-body.js";
 
 const CHANNEL_ID = "todoist-comms";
 
@@ -33,7 +33,7 @@ const commsIngressIdentity = defineStableChannelIngressIdentity({
  * handleCommsInbound.
  *
  * @param {object} p
- * @param {object} p.message normalized: {messageId,kind,conversationId,threadId,groupId,peerKind,peerId,isGroup,senderId,senderName,text,timestamp,directMention}
+ * @param {object} p.message normalized: {messageId,kind,conversationId,threadId,groupId,peerKind,peerId,isGroup,senderId,senderName,text,attachmentCount,timestamp,directMention}
  * @param {object} p.account resolved Comms account
  * @param {object} p.cfg     live OpenCLAW config
  * @returns {Promise<{admit: boolean, admission: string, commandAuthorized: boolean}>}
@@ -84,7 +84,7 @@ export async function admissionVerdict({ message, account, cfg }) {
 
 /**
  * @param {object} p
- * @param {object} p.message normalized: {messageId,kind,conversationId,threadId,groupId,peerKind,peerId,isGroup,senderId,senderName,text,timestamp,directMention}
+ * @param {object} p.message normalized: {messageId,kind,conversationId,threadId,groupId,peerKind,peerId,isGroup,senderId,senderName,text,attachmentCount,timestamp,directMention}
  * @param {object} p.account resolved Comms account
  * @param {object} p.cfg     live OpenCLAW config
  * @param {object} p.runtime logger-backed runtime
@@ -101,8 +101,11 @@ export async function admissionVerdict({ message, account, cfg }) {
  */
 export async function handleCommsInbound({ message, account, cfg, runtime, reply, statusSink, verdict, onDelivery }) {
   const core = getCommsRuntime();
-  const rawBody = cleanCommsMarkup((message.text ?? "").trim());
-  if (!rawBody) return;
+  // A message with no text but files is answered with the fixed note; one with neither is not dispatched.
+  const cleaned = cleanCommsMarkup((message.text ?? "").trim());
+  const files = Number.isInteger(message.attachmentCount) && message.attachmentCount > 0 ? message.attachmentCount : 0;
+  if (!cleaned && !files) return;
+  const rawBody = cleaned || fileOnlyBody(files);
   statusSink?.({ lastInboundAt: message.timestamp });
 
   if (!verdict) verdict = await admissionVerdict({ message, account, cfg });
