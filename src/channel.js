@@ -1,11 +1,9 @@
 // The Todoist Comms ChannelPlugin object (forked from openclaw-twist), shared by the runtime entry (index.js) and the
 // lightweight setup entry (setup-entry.js).
 import { createChatChannelPlugin } from "openclaw/plugin-sdk/channel-core";
-import {
-  runStoppablePassiveMonitor,
-  resolveLoggerBackedRuntime,
-} from "openclaw/plugin-sdk/extension-shared";
-import { createAccountStatusSink } from "openclaw/plugin-sdk/channel-lifecycle";
+import { resolveLoggerBackedRuntime } from "openclaw/plugin-sdk/extension-shared";
+import { createAccountStatusSink } from "openclaw/plugin-sdk/channel-outbound";
+import { runStoppableMonitor } from "./stoppable-monitor.js";
 import { getCommsRuntime } from "./runtime.js";
 import { commsConfigAdapter, resolveCommsAccount, resolveRequireMention } from "./config.js";
 import { commsOutbound } from "./outbound.js";
@@ -41,7 +39,7 @@ async function startCommsAccount(ctx) {
   const cursors = createCursorStore(CURSORS_FILE, { log: (m) => ctx.log?.info?.(`[${ctx.accountId}] todoist-comms: ${m}`) });
   await cursors.load(Date.now());
   ctx.log?.info?.(`[${ctx.accountId}] starting Todoist Comms poller (workspace ${account.workspaceId})`);
-  await runStoppablePassiveMonitor({
+  await runStoppableMonitor({
     abortSignal: ctx.abortSignal,
     start: async () =>
       monitorCommsProvider({
