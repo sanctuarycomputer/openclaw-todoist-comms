@@ -43,6 +43,15 @@ export function buildAgentBody({ contextBlock, fromLabel, rawBody }) {
 }
 
 /**
+ * A Comms DM with no text and at least one file reaches the agent as this fixed note. The
+ * count is its only variable: no file name, link or id, since no tool the agent has reads
+ * Comms files.
+ */
+export function fileOnlyBody(count) {
+  return `[This message has no text, only ${count} attached file${count === 1 ? "" : "s"}. Files sent in Todoist Comms do not reach you, so ask what is in ${count === 1 ? "it" : "them"} if you need to know.]`;
+}
+
+/**
  * The four body fields of the inbound context payload, with the contract spelled out:
  *   Body          — the channel envelope (what gets stored / shown as the message)
  *   BodyForAgent  — the composed text the MODEL reads (context + new message)
