@@ -14,6 +14,9 @@ import { PAGE_SIZE, readForward, readNewest } from "./pages.js";
 // over pages that were fetched and enqueued, so the next poll resumes exactly where this one stopped.
 export const MAX_PAGES_PER_POLL = 10;
 
+// Link previews share the attachments list; only files count. A number only, so queue.json never holds a file name or link.
+const fileCount = (attachments) => (Array.isArray(attachments) ? attachments.filter((a) => typeof a?.file_name === "string" && a.file_size != null).length : 0);
+
 /**
  * @param {object} deps
  * @param {ReturnType<typeof import("./dms.js").createDms>} deps.dms the DM gate: nothing else is read
@@ -109,7 +112,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
       kind: "conv", peerId: `conv:${peer}`, conversationId: peer,
       messageId: raw.id, objIndex: raw.obj_index,
       senderId: raw.creator, senderName: raw.creator_name ?? String(raw.creator),
-      content: raw.content ?? "", postedTs: raw.posted_ts ?? 0,
+      content: raw.content ?? "", attachmentCount: fileCount(raw.attachments), postedTs: raw.posted_ts ?? 0,
       firstSightBacklog: isBacklog(firstSight, raw.posted_ts),
       state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: now(),
     });

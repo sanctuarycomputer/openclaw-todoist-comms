@@ -160,6 +160,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     senderId: item.senderId,
     senderName: item.senderName,
     text: item.content,
+    attachmentCount: item.attachmentCount,
     timestamp: item.postedTs ? item.postedTs * 1000 : now(),
     directMention: contentMentionsBot(item.content, botUserId),
     transcript,
