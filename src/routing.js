@@ -54,7 +54,7 @@ export function classifyConversation(participantCount) {
  * fetched message bodies.
  */
 export function contentMentionsBot(content, botUserId) {
-  if (!content) return false;
+  if (typeof content !== "string" || !content) return false; // not text: no mention, and never a throw
   return content.includes(mentionMarker(botUserId));
 }
 
@@ -155,10 +155,12 @@ export function isBareCronFailureAlert(text) {
 /**
  * A message with nothing to answer (comms-plugin-507): no text once trimmed and its mention markup cleaned, and no
  * file attached. A count that is not a positive integer is no file, and so is a missing one (an item queued before
- * the count was stored). It is never acked and is skipped as `empty`, so nothing shows it as answered.
+ * the count was stored). It is never acked and is skipped as `empty`, so nothing shows it as answered. Content that is
+ * not a string is no text: this runs for every queued item at the top of each tick, so it must never throw.
  */
 export function isEmptyMessage(item) {
-  return !cleanCommsMarkup((item?.content ?? "").trim()) && !(Number.isInteger(item?.attachmentCount) && item.attachmentCount > 0);
+  const text = typeof item?.content === "string" ? item.content : "";
+  return !cleanCommsMarkup(text.trim()) &&!(Number.isInteger(item?.attachmentCount) && item.attachmentCount > 0);
 }
 
 /**

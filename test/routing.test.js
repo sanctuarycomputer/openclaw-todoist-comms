@@ -484,4 +484,10 @@ test("507: isEmptyMessage: no text after cleaning and no file; an odd count is n
   assert.equal(empty({ content: "x" }), false);
   assert.equal(empty({ content: `[Bot](comms-mention://${BOT})` }), false); // a mention alone cleans to "@Bot": text
   assert.equal(isEmptyMessage(undefined), true);
+  // Content that is not text is no text, and never a throw (task-3 TC1): this runs for every queued item each tick.
+  for (const content of [5, {}, ["x"], true]) {
+    assert.equal(empty({ content }), true, JSON.stringify(content));
+    assert.equal(contentMentionsBot(content, BOT), false, JSON.stringify(content));
+  }
+  assert.equal(empty({ content: 5, attachmentCount: 1 }), false);
 });

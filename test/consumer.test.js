@@ -776,6 +776,18 @@ test("507: an empty message is never counted by the loop breaker: no turn runs f
   assert.deepEqual(asked, []);
 });
 
+// task-3 TC1: the empty check runs for every queued item at the top of each tick, so an item whose content is not
+// text must not stop the tick: it is set aside, and the next peer's message is still answered.
+test("507: a queued item whose content is not text is skipped as empty and stops no one else's turn", async () => {
+  const { queue, consumer, calls } = await harness({
+    classifyPeer: async () => "dm",
+    items: [baseItem("conv-msg:odd", { content: 5, attachmentCount: 0, peerId: "conv:odd" }), baseItem("conv-msg:ok", { content: DM_TEXT, attachmentCount: 0, peerId: "conv:ok" })],
+  });
+  await drain(consumer);
+  assert.equal(queue.get("conv-msg:odd").reason, "empty");
+  assert.deepEqual(calls.turns, ["conv-msg:ok"]);
+});
+
 // A skip whose write fails is tried again next tick (drainSyncSkippable bails on a store that can't persist). However
 // often it is tried, an empty item gets no reaction added; one queued before 507 only ever has its ⏳ removed.
 test("507: a retried empty skip adds no reaction", async () => {

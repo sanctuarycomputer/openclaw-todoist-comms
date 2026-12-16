@@ -88,9 +88,9 @@ export function isPermanentError(err) {
  * turn budget slot each. Per-peer serialization means one claimed item blocks its peer for
  * the whole tick, so a cold thread carrying 15 unanswerable comments used to take 15 ticks
  * to walk past them — and the @mention behind them waited every one of those ticks. These
- * three checks are exactly the ones that can be decided from the item alone.
+ * checks are exactly the ones that can be decided from the item alone.
  *
- * Conversation items are deliberately NOT decided here beyond backlog/stale: the mention
+ * Conversation items are deliberately NOT decided here beyond backlog/stale/empty: the mention
  * requirement depends on whether the conversation is a 1:1 DM (open) or a group DM
  * (mention-only), and that is an awaited lookup.
  *
@@ -145,7 +145,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
     }
   };
 
-  /** Queued items someone is actually waiting on: not backlog, stale or unmentioned (those are only set aside). */
+  /** Queued items someone is actually waiting on: not backlog, stale, unmentioned or empty (those are only set aside). */
   const waitingItems = () => queue.itemsInState("queued").filter((i) => !syncSkipReason(i, now(), botUserId, isBotSender, isMuted));
 
   async function storageFailed(err, item) {
