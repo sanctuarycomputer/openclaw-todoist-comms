@@ -160,7 +160,7 @@ export function isBareCronFailureAlert(text) {
  */
 export function isEmptyMessage(item) {
   const text = typeof item?.content === "string" ? item.content : "";
-  return !cleanCommsMarkup(text.trim()) &&!(Number.isInteger(item?.attachmentCount) && item.attachmentCount > 0);
+  return !cleanCommsMarkup(text.trim()) && !(Number.isInteger(item?.attachmentCount) && item.attachmentCount > 0);
 }
 
 /**
