@@ -725,10 +725,10 @@ test("507: file-only and empty messages are dropped for a bot, a stranger or a m
   const fileRow = (i, over = {}) => row(i, { content: "", attachments: [file()], ...over });
   const emptyRow = (i, over = {}) => row(i, { content: " ", attachments: [], ...over });
 
-  // A bot's, beside the owner's.
-  const bots = await setup({ [DM.id]: dmWith(OWNER, [fileRow(0, { creator: AGENT }), emptyRow(1, { creator: AGENT }), fileRow(2), emptyRow(3)]) }, { users: USERS, config: EVERYONE, at: { [PEER]: -1 } });
+  // A bot's, in a DM with the bot, which allowFrom names: only the bot rule drops them.
+  const bots = await setup({ [DM.id]: dmWith(AGENT, [fileRow(0, { creator: AGENT }), emptyRow(1, { creator: AGENT })]) }, { users: USERS, config: EVERYONE, at: { [PEER]: -1 } });
   await bots.poll();
-  assert.deepEqual(bots.queued(), ["m2", "m3"]);
+  assert.deepEqual([bots.queued(), bots.acked], [[], []]);
 
   // A stranger's, in a DM with the stranger.
   const strangers = await setup({ [DM.id]: { getone: { ...DM, user_ids: [STRANGER, BOT] }, rows: [fileRow(0, { creator: STRANGER }), emptyRow(1, { creator: STRANGER })] } }, { at: { [PEER]: -1 } });
