@@ -696,7 +696,7 @@ test("two polls at once over one gap report it once", async () => {
 
 // ------------------------------------------------- 507: how many files a message carries
 
-// The API's documented attachment (Twist v3's, which Comms' message rows mirror; spec S12): a file has a string
+// The API's documented attachment (Twist v3's, which Comms' message rows mirror; spec S17): a file has a string
 // file_name and a file_size. A link preview has neither; it shares the `attachments` list.
 const FILE_NAME = "quarterly-plan.pdf";
 const FILE_URL = "https://files.example.invalid/f/quarterly-plan.pdf";
@@ -711,6 +711,9 @@ test("507: the queue item keeps how many files the message has, never a file nam
     [{ attachments: "x" }, 0], // not a list
     [{ attachments: [preview] }, 0], // a link preview is not a file
     [{ attachments: [preview, file(), { file_name: FILE_NAME }, { file_size: 3 }, { file_name: 7, file_size: 3 }, null, "f"] }, 1],
+    [{ attachments: [file({ file_size: 0 })] }, 1], // an empty file is still a file
+    [{ attachments: [file({ file_size: null })] }, 0], // a size of null is no size
+    [{ attachments: [file({ upload_state: "failed" })] }, 1], // the sender attached it, whatever the upload did
   ];
   const s = await setup({ [DM.id]: dmWith(OWNER, cases.map(([over], i) => row(i, { content: "", ...over }))) }, { at: { [PEER]: -1 } });
   await s.poll();

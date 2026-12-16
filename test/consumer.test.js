@@ -710,11 +710,14 @@ test("507: an empty item queued before 507 is skipped as empty and loses the ⏳
       old("conv-msg:acked"),
       old("conv-msg:backlog", { firstSightBacklog: true }),
       old("conv-msg:born-stale", { postedTs: SEC - 25 * 3600 }),
+      // Acked when it was queued, fresh, a day ago; now past the horizon, so skipped as stale, not empty: its ⏳ goes too.
+      old("conv-msg:acked-then-stale", { postedTs: SEC - 25 * 3600 - 60, enqueuedAt: T0 - 25 * 3600 * 1000 }),
     ],
   });
   await drain(consumer);
   assert.equal(queue.get("conv-msg:acked").reason, "empty");
-  assert.deepEqual(calls.reacts, [["conv-msg:acked", "remove", "⏳"]]);
+  assert.equal(queue.get("conv-msg:acked-then-stale").reason, "stale");
+  assert.deepEqual(calls.reacts.sort(), [["conv-msg:acked", "remove", "⏳"], ["conv-msg:acked-then-stale", "remove", "⏳"]]);
 });
 
 test("507: an empty skip is logged like every skip", async () => {
@@ -732,13 +735,15 @@ test("507: a file-only DM message starts a turn and ends ✅ like text", async (
   assert.deepEqual(calls.reacts.map((r) => `${r[1]}:${r[2]}`), ["add:⏳", "remove:⏳", "add:✅"]);
 });
 
-test("507: syncSkipReason keeps bot-sender, muted, backlog and stale ahead of empty", () => {
+test("507: syncSkipReason keeps bot-sender, muted, backlog, stale and no-mention ahead of empty", () => {
   const at = (item, bot = false, muted = false) => syncSkipReason(item, T0, BOT, () => bot, () => muted);
   assert.equal(at(empty("e")), "empty");
   assert.equal(at(empty("e"), true), "bot-sender");
   assert.equal(at(empty("e"), false, true), "muted");
   assert.equal(at(empty("e", { firstSightBacklog: true })), "backlog");
   assert.equal(at(empty("e", { postedTs: SEC - 25 * 3600 })), "stale");
+  // Milestone 1 queues no thread items, but the thread rule keeps its place ahead of empty.
+  assert.equal(at(empty("e", { kind: "thread" })), "no-mention");
   assert.equal(at(fileOnly("f")), null);
   assert.equal(at(baseItem("t", { content: DM_TEXT, attachmentCount: 0 })), null);
 });
