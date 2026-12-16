@@ -7,14 +7,14 @@ import module from "node:module";
 const canHook = typeof module.registerHooks === "function";
 export const skip = canHook ? false : "needs node:module registerHooks (Node >=22.15)";
 
-const STUBS = {
+// Only names every OpenClaw version in test/fixtures/plugin-sdk-exports.json exports (sdk-exports.test.js checks them).
+export const STUBS = {
   "openclaw/plugin-sdk/channel-core": `
     export const createChatChannelPlugin = (x) => x;`,
   "openclaw/plugin-sdk/extension-shared": `
-    export const runStoppablePassiveMonitor = ({ start }) => start();
-    export const resolveLoggerBackedRuntime = (runtime) => runtime;`,
-  "openclaw/plugin-sdk/channel-lifecycle": `
-    export const createAccountStatusSink = ({ setStatus }) => setStatus;`,
+    export const resolveLoggerBackedRuntime = (runtime, logger) => runtime ?? { fallbackFor: logger };`,
+  "openclaw/plugin-sdk/channel-outbound": `
+    export const createAccountStatusSink = ({ accountId, setStatus }) => (s) => { setStatus({ accountId, ...s }); };`,
   "openclaw/plugin-sdk/channel-ingress-runtime": `
     export function createChannelIngressResolver() { throw new Error("stub: admission is passed in"); }
     export const defineStableChannelIngressIdentity = (x) => x;`,
@@ -38,7 +38,8 @@ const STUBS = {
     export const createTopLevelChannelConfigAdapter = (o) => o;`,
 };
 
-/** @param {Record<string, string>} [overrides] module source by specifier, in place of a stub above. False when it can't. */
+/** @param {Record<string, string>} [overrides] module source by specifier, in place of a stub above, or of a
+ *   module of the plugin's own, by the specifier it is imported with ("./monitor.js"). False when it can't. */
 export function stubSdk(overrides = {}) {
   if (!canHook) return false;
   const stubs = { ...STUBS, ...overrides };
