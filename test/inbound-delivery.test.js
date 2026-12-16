@@ -107,4 +107,7 @@ test("507: a DM with no text and no file is not dispatched (a missing or odd cou
 test("507: a message with text and a file keeps its text as the body, unchanged", { skip }, async () => {
   const { captured } = await runDm({ message: { text: "see the attached", attachmentCount: 1 } });
   assert.deepEqual(bodiesOf(captured), { Body: "see the attached", BodyForAgent: "see the attached", RawBody: "see the attached", CommandBody: "see the attached" });
+  // Still trimmed and cleaned as text always was (task-2 TB1).
+  const padded = await runDm({ message: { text: "  [Bot](comms-mention://1) see the attached \n", attachmentCount: 1 } });
+  assert.deepEqual(bodiesOf(padded.captured), { Body: "@Bot see the attached", BodyForAgent: "@Bot see the attached", RawBody: "@Bot see the attached", CommandBody: "@Bot see the attached" });
 });
