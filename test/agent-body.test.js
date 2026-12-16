@@ -59,3 +59,18 @@ test("buildInboundBodies: without context every body is the raw message", () => 
   });
   assert.deepEqual(bodies, { Body: "yo", BodyForAgent: "yo", RawBody: "yo", CommandBody: "yo" });
 });
+
+// 507: a Comms DM with no text and at least one file reaches the agent as a fixed note. The count is its only
+// variable: no file name, link or anything the sender wrote. A namespace read, so the file's other tests run while
+// the function is missing.
+test("507: fileOnlyBody says in fixed words that the message has no text and how many files it has", async () => {
+  const { fileOnlyBody } = await import("../src/agent-body.js");
+  assert.equal(
+    fileOnlyBody(1),
+    "[This message has no text, only 1 attached file. Files sent in Todoist Comms do not reach you, so ask what is in it if you need to know.]",
+  );
+  assert.equal(
+    fileOnlyBody(3),
+    "[This message has no text, only 3 attached files. Files sent in Todoist Comms do not reach you, so ask what is in them if you need to know.]",
+  );
+});

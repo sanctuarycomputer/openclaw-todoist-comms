@@ -693,3 +693,64 @@ test("two polls at once over one gap report it once", async () => {
   await Promise.all([s.poll(), s.poll()]);
   assert.deepEqual([s.reported.length, s.queued(), s.cursor()], [1, ["m2"], 2]);
 });
+
+// ------------------------------------------------- 507: how many files a message carries
+
+// The API's documented attachment (Twist v3's, which Comms' message rows mirror; spec S12): a file has a string
+// file_name and a file_size. A link preview has neither; it shares the `attachments` list.
+const FILE_NAME = "quarterly-plan.pdf";
+const FILE_URL = "https://files.example.invalid/f/quarterly-plan.pdf";
+const file = (over = {}) => ({ attachment_id: "a1", title: FILE_NAME, url: FILE_URL, url_type: "file", file_name: FILE_NAME, file_size: 21_000, underlying_type: "application/pdf", upload_state: "uploaded", ...over });
+const preview = { attachment_id: "a2", title: "A page", description: "about it", url: "https://example.invalid/page", url_type: "website", favicon: "https://example.invalid/i.ico", image: "https://example.invalid/i.png", image_width: 10, image_height: 10 };
+
+test("507: the queue item keeps how many files the message has, never a file name or link", async () => {
+  const cases = [
+    [{ attachments: [file(), file({ attachment_id: "a3" })] }, 2],
+    [{}, 0], // no field
+    [{ attachments: null }, 0],
+    [{ attachments: "x" }, 0], // not a list
+    [{ attachments: [preview] }, 0], // a link preview is not a file
+    [{ attachments: [preview, file(), { file_name: FILE_NAME }, { file_size: 3 }, { file_name: 7, file_size: 3 }, null, "f"] }, 1],
+  ];
+  const s = await setup({ [DM.id]: dmWith(OWNER, cases.map(([over], i) => row(i, { content: "", ...over }))) }, { at: { [PEER]: -1 } });
+  await s.poll();
+  const items = s.queue.itemsInState("queued");
+  assert.deepEqual(items.map((i) => [i.messageId, i.attachmentCount]), cases.map(([, n], i) => [`m${i}`, n]));
+  const stored = readFileSync(join(s.dir, "queue.json"), "utf8");
+  assert.equal(stored.includes(FILE_NAME), false, "no file name in queue.json");
+  assert.equal(stored.includes("example.invalid"), false, "no link in queue.json");
+});
+
+test("507: file-only and empty messages are dropped for a bot, a stranger or a muted peer, and deduped, as text is", async () => {
+  const fileRow = (i, over = {}) => row(i, { content: "", attachments: [file()], ...over });
+  const emptyRow = (i, over = {}) => row(i, { content: " ", attachments: [], ...over });
+
+  // A bot's, beside the owner's.
+  const bots = await setup({ [DM.id]: dmWith(OWNER, [fileRow(0, { creator: AGENT }), emptyRow(1, { creator: AGENT }), fileRow(2), emptyRow(3)]) }, { users: USERS, config: EVERYONE, at: { [PEER]: -1 } });
+  await bots.poll();
+  assert.deepEqual(bots.queued(), ["m2", "m3"]);
+
+  // A stranger's, in a DM with the stranger.
+  const strangers = await setup({ [DM.id]: { getone: { ...DM, user_ids: [STRANGER, BOT] }, rows: [fileRow(0, { creator: STRANGER }), emptyRow(1, { creator: STRANGER })] } }, { at: { [PEER]: -1 } });
+  await strangers.poll();
+  assert.deepEqual([strangers.queued(), strangers.acked], [[], []]);
+
+  // A muted peer's.
+  const path = join(tempDir("commsm-"), "comms-muted.json");
+  writeFileSync(path, JSON.stringify({ version: 1, conversations: { [PEER]: { kind: "dm", reason: "spend", mutedAt: "2026-11-10T00:00:00Z", until: null, by: "spend-guard" } }, threads: {} }));
+  const mutes = createMuteList({ path, log: () => {}, now: () => NOW_MS });
+  const muted = await setup({ [DM.id]: dmWith(OWNER, [fileRow(0), emptyRow(1)]) }, { mutes, at: { [PEER]: -1 } });
+  await muted.poll();
+  assert.deepEqual(muted.queued(), []);
+
+  // Fetched again from a cursor that never moved: neither is queued or acked twice.
+  const s = await setup({ [DM.id]: dmWith(OWNER, [fileRow(0), emptyRow(1)]) }, { at: { [PEER]: -1 } });
+  await s.poll();
+  const rewound = createCursorStore(join(s.dir, "other.json"));
+  await rewound.load();
+  await rewound.setCursor("conversations", PEER, -1);
+  s.deps.cursors = rewound;
+  await s.poll();
+  assert.deepEqual(s.api.reads(), [0, 0]);
+  assert.deepEqual([s.queued(), s.acked], [["m0", "m1"], ["conv-msg:m0", "conv-msg:m1"]]);
+});

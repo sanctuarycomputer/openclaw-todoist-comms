@@ -41,14 +41,14 @@ function baseItem(id, over = {}) {
     firstSightBacklog: false, state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: T0, ...over,
   };
 }
-async function harness({ items = [], clock = { t: T0 }, runTurn, probe, classifyPeer, admission, queue: sharedQueue, inFlight, calls: sharedCalls, isBotSender, isMuted, loopBreaker } = {}) {
+async function harness({ items = [], clock = { t: T0 }, runTurn, probe, classifyPeer, admission, queue: sharedQueue, inFlight, calls: sharedCalls, isBotSender, isMuted, loopBreaker, log = () => {} } = {}) {
   const dir = tempDir("twistc-");
   const queue = sharedQueue ?? createQueueStore(join(dir, "queue.json"));
   if (!sharedQueue) await queue.load();
   await queue.enqueueAll(items, clock.t);
   const calls = sharedCalls ?? { turns: [], reacts: [], alerts: [], replies: [] };
   const consumer = createConsumer({
-    queue, botUserId: BOT, now: () => clock.t, log: () => {},
+    queue, botUserId: BOT, now: () => clock.t, log,
     ...(inFlight ? { inFlight } : {}),
     ...(isBotSender ? { isBotSender } : {}),
     ...(isMuted ? { isMuted } : {}),
@@ -679,4 +679,115 @@ test("loop breaker: never asked about an item another policy already skips", asy
   });
   await drain(consumer);
   assert.deepEqual(asked, []);
+});
+
+// ------------------------------------------------- 507: no text, with or without a file
+
+const DM_TEXT = "any news?";
+const empty = (id, over = {}) => baseItem(id, { content: "", attachmentCount: 0, peerId: `conv:${id}`, ...over });
+const fileOnly = (id, over = {}) => baseItem(id, { content: "", attachmentCount: 1, peerId: `conv:${id}`, ...over });
+
+test("507: an empty DM message (no text, no file) is skipped as empty, with no turn and no reaction", async () => {
+  const { queue, consumer, calls } = await harness({
+    classifyPeer: async () => "dm",
+    items: [empty("conv-msg:1"), empty("conv-msg:2", { content: " \n\t" })],
+  });
+  await drain(consumer);
+  assert.deepEqual(calls.turns, []);
+  assert.deepEqual([queue.get("conv-msg:1").state, queue.get("conv-msg:1").reason], ["skipped", "empty"]);
+  assert.deepEqual([queue.get("conv-msg:2").state, queue.get("conv-msg:2").reason], ["skipped", "empty"]);
+  assert.deepEqual(calls.reacts, []);
+});
+
+// Queued before 507: no attachmentCount, which reads as no file. Such an item was fast-acked under the old rule (every
+// fresh 1:1 DM message got ⏳), so its empty skip takes that ⏳ off; one that was never acked (backlog, or already past
+// the horizon when it was queued) costs no call.
+test("507: an empty item queued before 507 is skipped as empty and loses the ⏳ the old rule gave it, and only that", async () => {
+  const old = (id, over) => baseItem(id, { content: "", peerId: `conv:${id}`, ...over });
+  const { queue, consumer, calls } = await harness({
+    classifyPeer: async () => "dm",
+    items: [
+      old("conv-msg:acked"),
+      old("conv-msg:backlog", { firstSightBacklog: true }),
+      old("conv-msg:born-stale", { postedTs: SEC - 25 * 3600 }),
+    ],
+  });
+  await drain(consumer);
+  assert.equal(queue.get("conv-msg:acked").reason, "empty");
+  assert.deepEqual(calls.reacts, [["conv-msg:acked", "remove", "⏳"]]);
+});
+
+test("507: an empty skip is logged like every skip", async () => {
+  const lines = [];
+  const { consumer } = await harness({ classifyPeer: async () => "dm", log: (m) => lines.push(m), items: [empty("conv-msg:1")] });
+  await drain(consumer);
+  assert.ok(lines.includes("skip conv-msg:1 (conv:conv-msg:1): empty"), lines.join("\n"));
+});
+
+test("507: a file-only DM message starts a turn and ends ✅ like text", async () => {
+  const { queue, consumer, calls } = await harness({ classifyPeer: async () => "dm", items: [fileOnly("conv-msg:1")] });
+  await drain(consumer);
+  assert.deepEqual(calls.turns, ["conv-msg:1"]);
+  assert.equal(queue.get("conv-msg:1").state, "done");
+  assert.deepEqual(calls.reacts.map((r) => `${r[1]}:${r[2]}`), ["add:⏳", "remove:⏳", "add:✅"]);
+});
+
+test("507: syncSkipReason keeps bot-sender, muted, backlog and stale ahead of empty", () => {
+  const at = (item, bot = false, muted = false) => syncSkipReason(item, T0, BOT, () => bot, () => muted);
+  assert.equal(at(empty("e")), "empty");
+  assert.equal(at(empty("e"), true), "bot-sender");
+  assert.equal(at(empty("e"), false, true), "muted");
+  assert.equal(at(empty("e", { firstSightBacklog: true })), "backlog");
+  assert.equal(at(empty("e", { postedTs: SEC - 25 * 3600 })), "stale");
+  assert.equal(at(fileOnly("f")), null);
+  assert.equal(at(baseItem("t", { content: DM_TEXT, attachmentCount: 0 })), null);
+});
+
+test("507: sender checks, mutes and the loop breaker apply to a file-only message as to text", async () => {
+  const asked = [];
+  const { queue, consumer, calls } = await harness({
+    classifyPeer: async () => "dm",
+    isBotSender: (item) => item.id === "conv-msg:bot",
+    isMuted: (item) => item.id === "conv-msg:muted",
+    admission: async (item) => (item.id === "conv-msg:stranger" ? { admit: false, admission: "not-in-allowFrom", commandAuthorized: false } : { admit: true, admission: "dispatch", commandAuthorized: false }),
+    loopBreaker: { admit: async (item) => { asked.push(item.id); return item.id !== "conv-msg:looping"; } },
+    items: ["bot", "muted", "stranger", "looping", "ok"].map((n) => fileOnly(`conv-msg:${n}`)),
+  });
+  await drain(consumer);
+  const reason = (n) => queue.get(`conv-msg:${n}`).reason;
+  assert.deepEqual([reason("bot"), reason("muted"), reason("stranger"), reason("looping")], ["bot-sender", "muted", "admission:not-in-allowFrom", "muted"]);
+  assert.deepEqual(calls.turns, ["conv-msg:ok"]);
+  assert.deepEqual(asked.sort(), ["conv-msg:looping", "conv-msg:ok"], "the breaker is asked about each file-only turn, as about text");
+});
+
+test("507: an empty message is never counted by the loop breaker: no turn runs for it", async () => {
+  const asked = [];
+  const { consumer } = await harness({
+    classifyPeer: async () => "dm",
+    loopBreaker: { admit: async (item) => { asked.push(item.id); return true; } },
+    items: [empty("conv-msg:1")],
+  });
+  await drain(consumer);
+  assert.deepEqual(asked, []);
+});
+
+// A skip whose write fails is tried again next tick (drainSyncSkippable bails on a store that can't persist). However
+// often it is tried, an empty item gets no reaction added; one queued before 507 only ever has its ⏳ removed.
+test("507: a retried empty skip adds no reaction", async () => {
+  const { queue, consumer, calls } = await harness({
+    classifyPeer: async () => "dm",
+    items: [empty("conv-msg:new"), baseItem("conv-msg:old", { content: "", peerId: "conv:old" })],
+  });
+  const real = queue.transition.bind(queue);
+  let failures = 2;
+  queue.transition = async (...a) => {
+    if (failures > 0) { failures--; throw new Error("ENOSPC: no space left on device"); }
+    return real(...a);
+  };
+  for (let i = 0; i < 4; i++) await drain(consumer);
+  queue.transition = real;
+  assert.deepEqual([queue.get("conv-msg:new").reason, queue.get("conv-msg:old").reason], ["empty", "empty"]);
+  assert.deepEqual(calls.turns, []);
+  assert.deepEqual(calls.reacts.filter((r) => r[1] !== "remove" || r[0] !== "conv-msg:old" || r[2] !== "⏳"), []);
+  assert.ok(calls.reacts.length >= 1, "the old item's ⏳ is removed");
 });
