@@ -20,6 +20,7 @@ const FAKES = {
       const t = globalThis.__comms516;
       t.monitorCalls.push(opts);
       t.loadsAtMonitorStart.push(t.cursorLoads.length);
+      if (t.startError) throw t.startError;
       return { stop: () => { t.stops++; } };
     }`,
   "./state.js": `
@@ -93,6 +94,24 @@ test("516: with no setStatus the monitor gets no status sink", { skip }, async (
   assert.equal(seen.monitorCalls[0].statusSink, undefined);
   ac.abort();
   await within(run, "the channel run after abort");
+});
+
+test("516: the monitor gets the runtime the gateway gave the account", { skip }, async () => {
+  const runtime = { log: () => {} };
+  const { ctx, ac } = ctxFor({ runtime });
+  const run = start(ctx);
+  await tick();
+  await tick();
+  assert.equal(seen.monitorCalls[0].runtime, runtime);
+  ac.abort();
+  await within(run, "the channel run after abort");
+});
+
+test("516: a monitor that fails to start fails the account with its error", { skip }, async () => {
+  const err = new Error("no workspace");
+  seen.startError = err;
+  await assert.rejects(within(start(ctxFor().ctx), "the account whose monitor failed"), (e) => e === err);
+  assert.equal(seen.stops, 0);
 });
 
 test("516: an unconfigured account is refused before the monitor starts", { skip }, async (t) => {

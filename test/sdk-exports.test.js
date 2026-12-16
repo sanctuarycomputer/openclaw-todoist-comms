@@ -56,6 +56,12 @@ test("516: the scan finds the plugin's SDK imports, in the entry files and src",
   assert.ok(!seen.some((s) => s.startsWith("test/")), "tests are left out");
 });
 
+test("516: channel.js takes createAccountStatusSink from plugin-sdk/channel-outbound, and only resolveLoggerBackedRuntime from extension-shared", () => {
+  const from = Object.fromEntries(scanSdkImports(ROOT).filter((i) => i.file === "src/channel.js").map((i) => [i.specifier, i.names]));
+  assert.deepEqual(from["openclaw/plugin-sdk/channel-outbound"], ["createAccountStatusSink"]);
+  assert.deepEqual(from["openclaw/plugin-sdk/extension-shared"], ["resolveLoggerBackedRuntime"]);
+});
+
 for (const version of VERSIONS)
   test(`516: every plugin-sdk name the plugin imports is exported by OpenClaw ${version}`, () => {
     assert.deepEqual(missing(scanSdkImports(ROOT), version), []);
@@ -70,7 +76,9 @@ for (const version of VERSIONS)
       key: exportKey(specifier),
       names: [...source.matchAll(/\bexport (?:const|function) (\w+)/g)].map((m) => m[1]),
     }));
-    assert.ok(offered.length > 0 && offered.every((o) => o.names.length > 0), "every stub offers a name");
+    assert.ok(offered.length > 0);
+    // Every `export` in a stub is one read above, so one written another way can't go unchecked.
+    for (const { specifier, names } of offered) assert.equal(STUBS[specifier].match(/\bexport\b/g)?.length, names.length, `${specifier}: an export this test can't read`);
     assert.deepEqual(missing(offered, version), []);
   });
 
