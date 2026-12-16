@@ -1,6 +1,6 @@
 // State-machine orchestration. All effects are injected; nothing here touches
 // the network or the SDK directly, so the whole delivery guarantee is testable.
-import { contentMentionsBot, fastAckDecision } from "./routing.js";
+import { contentMentionsBot, fastAckDecision, isEmptyMessage } from "./routing.js";
 import { createRateLimiter, emitFailure, failureCause } from "./failure-line.js";
 
 export const BACKOFF_MS = [30_000, 120_000, 600_000, 3_600_000, 3_600_000];
@@ -97,6 +97,9 @@ export function isPermanentError(err) {
  * `bot-sender` comes first: the producer already drops bot posts, so this only catches what
  * was queued before it did (or by a producer without the guard). `muted` is the same for a
  * peer in the mute list (mutes.js): items queued before the mute landed.
+ *
+ * `empty` comes last: a message with no text and no file (routing.js isEmptyMessage) has nothing to answer, so it is
+ * set aside with no turn and no ✅, after every reason that would have set it aside anyway.
  */
 export function syncSkipReason(item, nowMs, botUserId, isBotSender = () => false, isMuted = () => false) {
   if (isBotSender(item)) return "bot-sender";
@@ -105,6 +108,7 @@ export function syncSkipReason(item, nowMs, botUserId, isBotSender = () => false
   // postedTs is in seconds.
   if (nowMs - (item.postedTs ?? 0) * 1000 > REPLAY_HORIZON_MS) return "stale";
   if (item.kind !== "conv" && !contentMentionsBot(item.content, botUserId)) return "no-mention";
+  if (isEmptyMessage(item)) return "empty";
   return null;
 }
 
@@ -212,7 +216,11 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
     // moment the ack decision was made, and it matters: an item that was already past the
     // replay horizon when it arrived was never acked, so after a long outage a mass `stale`
     // drain issues zero futile reaction calls instead of one per item.
-    const decision = fastAckDecision(item, {
+    // An item queued before comms-plugin-507 has no attachmentCount. It was acked under the old rule, which never
+    // looked at emptiness, so the rule is asked about it as it saw it then: a count of 1 makes isEmptyMessage false,
+    // and backlog, the horizon and the peer kind decide as they did. For an item with text this changes nothing.
+    const asQueued = item.attachmentCount === undefined ? { ...item, attachmentCount: 1 } : item;
+    const decision = fastAckDecision(asQueued, {
       botUserId,
       nowMs: item.enqueuedAt ?? now(),
       replayHorizonMs: REPLAY_HORIZON_MS,
