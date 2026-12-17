@@ -557,3 +557,17 @@ test("510: openclaw's gate reads allowFrom entries as the plugin does: trimmed, 
   const { normalizeEntry } = inbound.commsIngressIdentity;
   assert.deepEqual([` ${OWNER} `, `todoist-comms:${OWNER}`, ` todoist-comms: ${OWNER}`, "*", "  ", "todoist-comms:", "todoist-comms:*"].map(normalizeEntry), ["1000003", "1000003", "1000003", null, null, null, null]);
 });
+
+test("510: recovery goes by the index kept at the turn's start, not the item's own, so an earlier reply above the item is not taken for this one's", { skip }, async (t) => {
+  // Two messages waited; the reply to row 0 landed at 2, above row 1, before row 1's turn started (its kept index is 2),
+  // and Comms's clock is a minute ahead. Above the item's own index it would read as this turn's reply.
+  const earlier = row(2, { creator: BOT, content: "the answer to row 0", posted_ts: NOW / 1000 - 31 + 60 });
+  const item = queued({ id: `conv-msg:${idOf(101)}`, messageId: idOf(101), objIndex: 1, content: "text 1", state: "processing", claimedAt: NOW - 30_000, attempts: 1, turnStart: { claimedAt: NOW - 30_000, objIndex: 2 } });
+  const s = await start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1), earlier]) }, at: { [PEER]: 2 },
+    files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } },
+  });
+  await until("settled", () => s.state(item.id)?.state === "done");
+  assert.equal(s.logs.filter((l) => l.includes(`boot recovery: ${item.id} -> requeued`)).length, 1);
+  assert.deepEqual(s.turns.map((c) => c.MessageSid), [idOf(101)]);
+});
