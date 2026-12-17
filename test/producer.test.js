@@ -959,3 +959,9 @@ test("510: after a fired signal, conversations the gate kept as not DMs are not 
   await s.poll();
   assert.deepEqual(s.logs.slice(logged), [`poll stopped by shutdown (${SHUTDOWN}): 2 conversation sweeps left`]);
 });
+
+test("510: an empty unread DM at cursor -1 costs no fresh ask: a cursor there can't be past the end", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, []) }, { at: { [PEER]: -1 } });
+  await s.poll();
+  assert.deepEqual([getones(s).length, s.cursor(), s.logs], [1, -1, []]);
+});
