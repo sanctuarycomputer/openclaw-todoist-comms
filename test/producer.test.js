@@ -788,6 +788,13 @@ test("510: a creator in allowFrom dropped as not the DM's member is logged as th
   await s.poll();
   assert.deepEqual(s.queued(), ["m1"]);
   assert.deepEqual(s.logs.filter((l) => l.startsWith("dropped ")), [`dropped 1 message(s) in conv:${PEER} from 1000009: not the DM's member`]);
+  // Both kinds on one page: a line each, the member rule's first; a creator that isn't an integer is not the member.
+  const both = await setup({ [DM.id]: dmWith(OWNER, [row(0, { creator: STRANGER }), row(1, { creator: "1000003" }), row(2)]) }, { config: { allowFrom: [STRANGER] }, at: { [PEER]: -1 } });
+  await both.poll();
+  assert.deepEqual(both.logs.filter((l) => l.startsWith("dropped ")), [
+    `dropped 2 message(s) in conv:${PEER} from 1000009, 1000003: not the DM's member`,
+    `dropped 1 message(s) in conv:${PEER} from 1000003: not in allowFrom`,
+  ]);
 });
 
 test("510: with two ids in allowFrom, one writing in the other's DM is not queued (the member rule, not a looser one)", async () => {
@@ -801,7 +808,7 @@ test("510: with two ids in allowFrom, one writing in the other's DM is not queue
 });
 
 test("510: allowFrom entries are trimmed and a todoist-comms: prefix stripped, so the owner's message is queued", async () => {
-  for (const entry of [` ${OWNER} `, `todoist-comms:${OWNER}`, ` todoist-comms: ${OWNER} `, `Todoist-Comms:${OWNER}`]) {
+  for (const entry of [` ${OWNER} `, `todoist-comms:${OWNER}`, ` todoist-comms: ${OWNER} `]) {
     const s = await setup({ [DM.id]: dmWith(OWNER, [row(0)]) }, { config: { allowFrom: [entry] }, at: { [PEER]: -1 } });
     await s.poll();
     assert.deepEqual(s.queued(), ["m0"], JSON.stringify(entry));
@@ -900,4 +907,12 @@ test("510: a real failure that lands as the signal fires keeps its own line besi
   assert.match(s.logs[0], new RegExp(`^conversation conv:${peerOf(1)} was not swept: CommsError`));
   assert.equal(s.logs[1], `poll stopped by shutdown (${SHUTDOWN}): 4 conversation sweeps left`);
   assert.deepEqual(getones(s), [idOf(1)]);
+});
+
+test("510: an allowFrom entry that differs only in case still names nobody: nothing is case-folded (contract 1.0 §4)", async () => {
+  for (const entry of [`Todoist-Comms:${OWNER}`, `TODOIST-COMMS:${OWNER}`]) {
+    const s = await setup({ [DM.id]: dmWith(OWNER, [row(0)]) }, { config: { allowFrom: [entry] }, at: { [PEER]: -1 } });
+    await s.poll();
+    assert.deepEqual(s.queued(), [], entry);
+  }
 });

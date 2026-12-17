@@ -419,10 +419,16 @@ test("monitor: it posts nothing itself: every post is one of posters.js's, hande
 const settle = () => new Promise((r) => setTimeout(r, 200)); // many polls' worth at 10 ms
 
 test("510: a botUserId that is an integer but not the bot's own is caught at start, logged once, and nothing is read", { skip }, async (t) => {
-  // The owner's own id there would pass every message of theirs over as the bot's and mark it read.
-  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, config: { botUserId: String(OWNER) } });
+  // The owner's own id there would pass every message of theirs over as the bot's and mark it read, and recovery would
+  // take the owner's later message for the bot's reply and close an interrupted turn unanswered.
+  const item = queued({ state: "processing", claimedAt: NOW - 30_000, attempts: 1 });
+  const s = await start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1, { posted_ts: NOW / 1000 - 10 })]) }, config: { botUserId: String(OWNER) },
+    files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } },
+  });
   await settle();
   assert.deepEqual(s.api.marked(), [], "nothing is marked read");
+  assert.equal(s.state(item.id).state, "processing", "recovery has not run, so it closed nothing");
   assert.deepEqual(s.api.paths(), ["users/get_session_user"], "nothing but the bot's own user is asked for");
   assert.deepEqual(s.logs.filter((l) => l.includes("not the bot's own")), [
     `[todoist-comms] botUserId 1000003 in the config is not the bot's own id (Comms says the token is user 1000001): nothing is read or answered until the config names the bot`,
@@ -430,16 +436,34 @@ test("510: a botUserId that is an integer but not the bot's own is caught at sta
   assert.equal(s.api.calls.length, 1, "asked once");
 });
 
-test("510: the bot's own id that Comms can't give at start is asked again before anything is read, and the failure logged once", { skip }, async (t) => {
+test("510: the bot's own id that Comms can't give at start is asked again before anything is read, each failed ask logged", { skip }, async (t) => {
+  // First an error, then an answer whose id is no integer, then the bot.
   let tries = 0;
   const s = await start(t, {
     conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 },
-    fail: { "users/get_session_user": () => ++tries <= 2 },
+    over: { "users/get_session_user": () => (++tries === 1 ? new Response(JSON.stringify({ error_string: "down" }), { status: 500 }) : { id: tries === 2 ? "bot" : BOT, is_agent: true }) },
   });
   const id = `conv-msg:${idOf(101)}`;
   await until("done", () => s.state(id)?.state === "done");
   assert.deepEqual(s.api.calls.slice(0, 3).map((c) => c.path), ["users/get_session_user", "users/get_session_user", "users/get_session_user"]);
-  assert.equal(s.logs.filter((l) => l.includes("could not read the bot's own user from Comms")).length, 1);
+  const failed = s.logs.filter((l) => l.includes("asking Comms for the bot's own user failed"));
+  assert.equal(failed.length, 2, s.logs.join("\n"));
+  assert.match(failed[1], /the answer has no user id/);
+});
+
+test("510: a stop while the bot's own id is being asked for ends the wait, and nothing is read or recovered", { skip }, async (t) => {
+  const item = queued({ state: "processing", claimedAt: NOW - 30_000, attempts: 1 });
+  const ac = new AbortController();
+  const started = start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, abortSignal: ac.signal,
+    fail: { "users/get_session_user": true }, files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } },
+  });
+  await settle();
+  ac.abort();
+  const s = await started;
+  await settle();
+  assert.deepEqual(s.api.paths(), ["users/get_session_user"]);
+  assert.equal(s.state(item.id).state, "processing");
 });
 
 test("510: a queued message skipped at claim time as not a DM logs which field decided it, and no message text", { skip }, async (t) => {
@@ -461,11 +485,23 @@ test("510: with two ids in allowFrom, a queued message from one in the other's D
 });
 
 test("510: a turn keeps the DM's last index as it starts, beside its claim", { skip }, async (t) => {
-  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 } });
-  const id = `conv-msg:${idOf(101)}`;
-  await until("done", () => s.state(id)?.state === "done");
-  const { turnStart, claimedAt } = s.state(id);
-  assert.deepEqual(turnStart, { claimedAt, objIndex: 1 });
+  // Two messages wait: the first turn starts with the second above it, and the second with the first's reply above it.
+  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1), row(2)]) }, at: { [PEER]: 0 } });
+  const ids = [101, 102].map((n) => `conv-msg:${idOf(n)}`);
+  await until("done", () => ids.every((id) => s.state(id)?.state === "done"));
+  assert.deepEqual(ids.map((id) => s.state(id).turnStart), ids.map((id, i) => ({ claimedAt: s.state(id).claimedAt, objIndex: [2, 3][i] })));
+});
+
+test("510: an index kept at an earlier claim is not used: recovery then goes by the clock, as before", { skip }, async (t) => {
+  // An earlier attempt's post (index 1, before this claim) is above the index that attempt kept (0).
+  const earlier = row(1, { creator: BOT, content: "a partial answer", posted_ts: NOW / 1000 - 60 });
+  const item = queued({ state: "processing", claimedAt: NOW - 30_000, attempts: 2, turnStart: { claimedAt: NOW - 90_000, objIndex: 0 } });
+  const s = await start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0), earlier]) }, at: { [PEER]: 1 },
+    files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } },
+  });
+  await until("settled", () => s.state(item.id)?.state === "done");
+  assert.equal(s.logs.filter((l) => l.includes(`boot recovery: ${item.id} -> requeued`)).length, 1);
 });
 
 test("510: recovery goes by that index, so a reply to the message before is not taken for this one's when Comms runs ahead", { skip }, async (t) => {
@@ -485,5 +521,5 @@ test("510: openclaw's gate reads allowFrom entries as the plugin does: trimmed, 
   const inbound = await import("../src/inbound.js");
   assert.equal(typeof inbound.commsIngressIdentity?.normalizeEntry, "function");
   const { normalizeEntry } = inbound.commsIngressIdentity;
-  assert.deepEqual([` ${OWNER} `, `todoist-comms:${OWNER}`, ` Todoist-Comms: ${OWNER}`, "*", "  ", "todoist-comms:"].map(normalizeEntry), ["1000003", "1000003", "1000003", null, null, null]);
+  assert.deepEqual([` ${OWNER} `, `todoist-comms:${OWNER}`, ` todoist-comms: ${OWNER}`, "*", "  ", "todoist-comms:", "todoist-comms:*"].map(normalizeEntry), ["1000003", "1000003", "1000003", null, null, null, null]);
 });

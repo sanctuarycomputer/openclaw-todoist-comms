@@ -200,10 +200,10 @@ test("startNotes: what in the config means someone gets no answer, a line each",
 // ------------------------------------------------------------------- comms-plugin-510
 
 test("510: allowFrom entries are trimmed and a todoist-comms: prefix stripped, in ownersOf and postableTo alike", () => {
-  const allowFrom = [` ${OWNER} `, `todoist-comms:${THIRD}`, " Todoist-Comms: 7 ", "todoist-comms:", "  ", "*"];
+  const allowFrom = [` ${OWNER} `, `todoist-comms:${THIRD}`, " todoist-comms: 7 ", "todoist-comms:", "  ", "*"];
   assert.deepEqual([...ownersOf({ allowFrom })], ["1000003", "1000009", "7", "*"]);
   assert.deepEqual([...postableTo({ allowFrom })], ["1000003", "1000009", "7", "*"]);
-  assert.deepEqual([...ownersOf({ allowFrom: [OWNER, "slack:1000003"] })], ["1000003", "slack:1000003"], "another channel's prefix is kept, so it names nobody");
+  assert.deepEqual([...ownersOf({ allowFrom: [OWNER, "slack:1000003", "Todoist-Comms:9"] })], ["1000003", "slack:1000003", "Todoist-Comms:9"], "another prefix, or this one in other letters, is kept: nothing is case-folded (contract 1.0 §4)");
 });
 
 test("510: when no usable entry is left in allowFrom, the start log says the bot answers nobody", () => {
