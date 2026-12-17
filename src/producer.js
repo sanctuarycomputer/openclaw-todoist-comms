@@ -31,6 +31,8 @@ const fileCount = (attachments) => (Array.isArray(attachments) ? attachments.fil
  */
 export function createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal, dms, admits, reports, botSenders, mutes, fastAck = async () => {} }) {
   const isBacklog = (firstSight, postedTs) => firstSight && !(typeof postedTs === "number" && postedTs >= freshSinceTs);
+  /** A call cut off by this poll's own signal: the client rejects it with the signal's reason (comms-api/client.js). */
+  const isCutOff = (err) => abortSignal?.aborted === true && err === abortSignal.reason;
 
   /**
    * Drop what is never answered. The cursor still moves over it (advanceCursor reads the raw page). `member` is the
@@ -39,15 +41,20 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
   async function answerable(items, member) {
     if (!items.length) return items;
     await botSenders.prime(items.map((it) => it.senderId), abortSignal);
-    const strangers = [];
+    const notMember = [];
+    const notAllowed = [];
     const kept = items.filter((it) => {
       if (botSenders.isBot(it.senderId)) {
         botSenders.noteDropped(it);
         return false;
       }
       // A creator that is not the API's integer is nobody, whatever strings allowFrom holds.
-      if (!Number.isInteger(it.senderId) || it.senderId !== member || !admits(it.senderId)) {
-        strangers.push(it.senderId);
+      if (!Number.isInteger(it.senderId) || it.senderId !== member) {
+        notMember.push(it.senderId);
+        return false;
+      }
+      if (!admits(it.senderId)) {
+        notAllowed.push(it.senderId);
         return false;
       }
       if (mutes?.isMuted(it.peerId)) {
@@ -56,7 +63,10 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
       }
       return true;
     });
-    if (strangers.length) log(`dropped ${strangers.length} message(s) in ${items[0].peerId} from ${[...new Set(strangers)].join(", ")}: not in allowFrom`);
+    // One line per rule, so an id in allowFrom dropped by the member rule is never read as missing from allowFrom.
+    for (const [ids, why] of [[notMember, "not the DM's member"], [notAllowed, "not in allowFrom"]]) {
+      if (ids.length) log(`dropped ${ids.length} message(s) in ${items[0].peerId} from ${[...new Set(ids)].join(", ")}: ${why}`);
+    }
     return kept;
   }
 
@@ -86,7 +96,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
       try {
         await fastAck(item, abortSignal);
       } catch (err) {
-        log(`fast-ack failed for ${item.id}: ${String(err)}`);
+        if (!isCutOff(err)) log(`fast-ack failed for ${item.id}: ${String(err)}`); // a cut-off is the poll's stop line's
       }
     }
   }
@@ -143,6 +153,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         if (rows.length === 0) {
           // lastObjIndex is older than this page, so a message that landed in between can't look like a stall.
           if (lastObjIndex !== null && lastObjIndex > at) await reports.report({ kind: "stall", peer, other });
+          else if (at >= 0 && (lastObjIndex === null || lastObjIndex < at)) await setBackPastEnd();
           return;
         }
         at = await take(rows, at, gaps);
@@ -151,11 +162,26 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
       log(`conv:${peer} hit the ${MAX_PAGES_PER_POLL}-page cap at cursor ${at}: resuming next poll`);
     }
 
+    /**
+     * A cursor past the conversation's last message (a hand edit, a file from another conversation) would skip every
+     * message up to it without a word. The gate's kept index may be up to 10 minutes old, so Comms is asked afresh
+     * (that answer is not kept) and only its own last index, below the cursor, sets the cursor back. A message at or
+     * below that index that the bad cursor skipped is not read: nothing tells which were. A cursor at -1 is never past
+     * the end, so an empty unread DM costs no ask.
+     */
+    async function setBackPastEnd() {
+      const last = (await client.getConversation(conversationId, abortSignal))?.last_obj_index;
+      // resetCursor moves it only to an integer from -1 up and below the cursor it holds, so it is the one test here.
+      if (!(await cursors.resetCursor("conversations", peer, last))) return;
+      log(`conv:${peer}: its cursor ${at} is past the conversation's last message (${last}): set back to ${last}`);
+      at = last;
+    }
+
     async function markRead(index) {
       try {
         await client.markConversationRead(conversationId, index, abortSignal);
       } catch (err) {
-        log(`conv:${peer} could not be marked read at ${index}: ${String(err)}`);
+        if (!isCutOff(err)) log(`conv:${peer} could not be marked read at ${index}: ${String(err)}`); // the stop line's
       }
     }
 
@@ -168,16 +194,52 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
     }
   }
 
-  return {
-    async pollOnce() {
-      for (const row of await client.getUnreadConversations(abortSignal)) {
-        const id = row?.conversation_id;
-        try {
-          await sweepConversation(id);
-        } catch (err) {
-          log(`conversation ${named(id)} was not swept: ${String(err)}`);
-        }
+  /**
+   * The poll's one line once its signal has fired: shutdown, or the cycle's own timeout, never one taken for the
+   * other. A timeout rejects with its reason, so the cycle is still seen as failed; a shutdown resolves.
+   */
+  function stopPoll(left) {
+    const reason = abortSignal.reason;
+    const timedOut = reason?.name === "TimeoutError";
+    log(`${timedOut ? "poll stopped, it timed out" : "poll stopped by shutdown"} (${String(reason)}): ${left}`);
+    if (timedOut) throw reason;
+  }
+
+  /**
+   * Sweep each unread conversation until the signal fires. A sweep may reach no Comms call (a conversation the gate
+   * keeps as not a DM) or swallow its cut-off (mark-read, fast-ack), so the signal is checked before each one.
+   * @returns {Promise<number>} the sweeps cut off or never started: 0 when none was
+   */
+  async function sweepEach(rows) {
+    for (let i = 0; i < rows.length; i++) {
+      if (abortSignal?.aborted) return rows.length - i;
+      const id = rows[i]?.conversation_id;
+      try {
+        await sweepConversation(id);
+      } catch (err) {
+        if (isCutOff(err)) return rows.length - i;
+        log(`conversation ${named(id)} was not swept: ${String(err)}`);
       }
+    }
+    return 0;
+  }
+
+  return {
+    /**
+     * One sweep of the unread conversations. Once the signal has fired, no further sweep starts, no gap is posted
+     * again, the cut sweep moves no cursor past what it had queued, and the whole poll logs one line (stopPoll). The
+     * unread list needs no check of its own: the client rejects any call after the signal with its reason.
+     */
+    async pollOnce() {
+      let rows;
+      try {
+        rows = await client.getUnreadConversations(abortSignal);
+      } catch (err) {
+        if (isCutOff(err)) return stopPoll("unread conversations not read");
+        throw err;
+      }
+      const left = await sweepEach(rows);
+      if (abortSignal?.aborted) return stopPoll(`${left} conversation ${left === 1 ? "sweep" : "sweeps"} left`);
       await reports.retryGaps();
     },
   };

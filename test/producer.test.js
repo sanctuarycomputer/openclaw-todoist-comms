@@ -501,16 +501,17 @@ test("a failed queue persist aborts the sweep: no cursor, no mark, no report", a
 
 // 2026-10-02 to 11-10, on Twist: Ada Bot auto-replied to every message in its DM with the bot, the bot answered every
 // Ada message, and the pair traded ~748k messages. A bot's post must never become a queue item, and the cursor must
-// still move past it. Every case below puts the bots in allowFrom, so only the bot guard can drop them.
+// still move past it. Every case below puts the bots in allowFrom and each bot's rows in a DM of the bot's own, so the
+// member rule passes them and only the bot guard can drop them (comms-plugin-510).
 const AGENT = 1000007;
 const USERS = [{ id: OWNER, is_agent: false }, { id: AGENT, is_agent: true }, { id: STRANGER, is_agent: false }];
 const EVERYONE = { allowFrom: [OWNER, AGENT, STRANGER] };
 
 test("bot senders: a bot's DM messages are dropped, the human's dispatched, cursor advances past both", async () => {
   const bot = { creator: AGENT, creator_name: "Some Bot" };
-  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0, bot), row(1), row(2, bot)]) }, { users: USERS, config: EVERYONE });
+  const s = await setup({ [idOf(1)]: dmWith(AGENT, [row(0, bot), row(2, bot)]), [idOf(2)]: dmWith(OWNER, [row(1)]) }, { users: USERS, config: EVERYONE });
   await s.poll();
-  assert.deepEqual([s.queued(), s.acked, s.cursor()], [["m1"], ["conv-msg:m1"], 2]);
+  assert.deepEqual([s.queued(), s.acked, s.cursor(peerOf(1)), s.cursor(peerOf(2))], [["m1"], ["conv-msg:m1"], 2, 1]);
   const drops = s.logs.filter((l) => l.startsWith("dropped "));
   assert.equal(drops.length, 1, "one line per bot per minute");
   assert.match(drops[0], /conv-msg:m0 from bot Some Bot \(1000007\)/);
@@ -530,12 +531,12 @@ test("bots: an id in botUserIds is dropped before enqueue, beside an is_agent se
 });
 
 test("bot senders: forward pages drop bots and the cursor walks the whole page; lookups are cached", async () => {
-  const s = await setup({ [DM.id]: dmWith(OWNER, run(0, 40).map((m) => (m.obj_index % 2 ? { ...m, creator: AGENT } : m))) }, { users: USERS, config: EVERYONE, at: { [PEER]: 0 } });
+  const s = await setup({ [idOf(1)]: dmWith(AGENT, run(0, 40, { creator: AGENT }).map((m) => ({ ...m, id: `a${m.obj_index}` }))), [idOf(2)]: dmWith(OWNER, run(0, 20)) }, { users: USERS, config: EVERYONE, at: { [peerOf(1)]: 0, [peerOf(2)]: 0 } });
   await s.poll();
   await s.poll();
   assert.equal(s.queued().length, 20);
   assert.ok(s.queue.itemsInState("queued").every((i) => i.senderId === OWNER));
-  assert.equal(s.cursor(), 40);
+  assert.deepEqual([s.cursor(peerOf(1)), s.cursor(peerOf(2))], [40, 20]);
   assert.equal(s.api.calls.filter((c) => c.path === "workspace_users/get").length, 1);
 });
 
@@ -756,4 +757,205 @@ test("507: file-only and empty messages are dropped for a bot, a stranger or a m
   await s.poll();
   assert.deepEqual(s.api.reads(), [0, 0]);
   assert.deepEqual([s.queued(), s.acked], [["m0", "m1"], ["conv-msg:m0", "conv-msg:m1"]]);
+});
+
+// ------------------------------------------------------------------- comms-plugin-510
+
+test("510: a cursor above the conversation's last message is set back to it, with one log line, and new messages are read", async () => {
+  for (const above of [50, 1e21]) {
+    const s = await setup({ [DM.id]: dmWith(OWNER, run(0, 1)) }, { at: { [PEER]: above } });
+    await s.poll();
+    assert.equal(s.cursor(), 1, String(above));
+    assert.deepEqual(s.logs, [`conv:${PEER}: its cursor ${above} is past the conversation's last message (1): set back to 1`]);
+    s.api.conversations[DM.id].rows.push(row(2));
+    await s.poll();
+    await s.poll();
+    assert.deepEqual([s.queued(), s.cursor(), s.logs.length], [["m2"], 2, 1]);
+  }
+});
+
+test("510: a cursor above a last index kept from an earlier look is not set back while Comms still has it", async () => {
+  // The gate keeps getone's answer for 10 minutes; the cursor moves on meanwhile. Comms is asked afresh before any reset.
+  let asked = 0;
+  const s = await setup({ [DM.id]: dmWith(OWNER, run(0, 5)) }, { at: { [PEER]: 5 } });
+  s.api.over = { "conversations/getone": (call) => ({ id: call.query.id, ...s.api.conversations[call.query.id].getone, last_obj_index: asked++ === 0 ? 3 : 5 }) };
+  await s.poll();
+  assert.deepEqual([s.cursor(), s.logs], [5, []]);
+});
+
+test("510: a creator in allowFrom dropped as not the DM's member is logged as that, not as 'not in allowFrom'", async () => {
+  const s = await setup({ [DM.id]: dmWith(OWNER, [row(0, { id: "theirs", creator: STRANGER }), row(1)]) }, { config: { allowFrom: [OWNER, STRANGER] }, at: { [PEER]: -1 } });
+  await s.poll();
+  assert.deepEqual(s.queued(), ["m1"]);
+  assert.deepEqual(s.logs.filter((l) => l.startsWith("dropped ")), [`dropped 1 message(s) in conv:${PEER} from 1000009: not the DM's member`]);
+  // Both kinds on one page: a line each, the member rule's first; a creator that isn't an integer is not the member.
+  const both = await setup({ [DM.id]: dmWith(OWNER, [row(0, { creator: STRANGER }), row(1, { creator: "1000003" }), row(2)]) }, { config: { allowFrom: [STRANGER] }, at: { [PEER]: -1 } });
+  await both.poll();
+  assert.deepEqual(both.logs.filter((l) => l.startsWith("dropped ")), [
+    `dropped 2 message(s) in conv:${PEER} from 1000009, 1000003: not the DM's member`,
+    `dropped 1 message(s) in conv:${PEER} from 1000003: not in allowFrom`,
+  ]);
+});
+
+test("510: with two ids in allowFrom, one writing in the other's DM is not queued (the member rule, not a looser one)", async () => {
+  // A looser rule (any allowFrom creator in an allowed person's DM) would queue "theirs"; they differ only here.
+  const s = await setup({ [idOf(1)]: dmWith(OWNER, [row(0, { id: "theirs", creator: STRANGER }), row(1, { id: "mine" })]), [idOf(2)]: dmWith(STRANGER, [row(0, { id: "own", creator: STRANGER })]) }, {
+    config: { allowFrom: [String(OWNER), String(STRANGER)] }, at: { [peerOf(1)]: -1, [peerOf(2)]: -1 },
+  });
+  await s.poll();
+  assert.deepEqual(s.queued().sort(), ["mine", "own"]);
+  assert.deepEqual([s.cursor(peerOf(1)), s.cursor(peerOf(2))], [1, 0]);
+});
+
+test("510: allowFrom entries are trimmed and a todoist-comms: prefix stripped, so the owner's message is queued", async () => {
+  for (const entry of [` ${OWNER} `, `todoist-comms:${OWNER}`, ` todoist-comms: ${OWNER} `]) {
+    const s = await setup({ [DM.id]: dmWith(OWNER, [row(0)]) }, { config: { allowFrom: [entry] }, at: { [PEER]: -1 } });
+    await s.poll();
+    assert.deepEqual(s.queued(), ["m0"], JSON.stringify(entry));
+  }
+});
+
+// The signal fires in one call; the fake then rejects that call with the signal's own reason, as a real fetch does.
+const SHUTDOWN = "AbortError: This operation was aborted";
+const TIMEOUT = "TimeoutError: The operation was aborted due to timeout";
+const timeoutReason = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+const five = () => Object.fromEntries([1, 2, 3, 4, 5].map((n) => [idOf(n), dmWith(OWNER, [row(0, { id: `c${n}` })])]));
+const getones = (s) => s.api.calls.filter((c) => c.path === "conversations/getone").map((c) => c.query.id);
+
+async function cutOff({ conversations = five(), at, where, reason, fastAck, fail } = {}) {
+  const ac = new AbortController();
+  const s = await setup(conversations, { abortSignal: ac.signal, at, fastAck, fail });
+  const fire = () => ac.abort(reason);
+  s.api.over = { ...where(fire, s) };
+  let gapsRetried = 0;
+  s.deps.reports = { ...s.deps.reports, retryGaps: async () => { gapsRetried++; } };
+  let outcome;
+  try {
+    await s.poll();
+    outcome = "resolved";
+  } catch (err) {
+    outcome = err;
+  }
+  return { ...s, ac, outcome, gapsRetried: () => gapsRetried };
+}
+
+test("510: a shutdown mid-conversations starts no further sweep and logs one line for the whole poll", async () => {
+  const s = await cutOff({
+    where: (fire, s) => ({ "conversations/getone": (call) => { if (call.query.id === idOf(2)) fire(); return { id: call.query.id, last_obj_index: 0, ...s.api.conversations[call.query.id].getone }; } }),
+  });
+  assert.deepEqual(s.logs, [`poll stopped by shutdown (${SHUTDOWN}): 4 conversation sweeps left`]);
+  assert.deepEqual(getones(s), [idOf(1), idOf(2)]);
+  assert.equal(s.outcome, "resolved");
+  assert.deepEqual(s.queued(), ["c1"]);
+  // No cursor for the sweep cut off or the ones never started: the next process reads them.
+  assert.deepEqual([2, 3, 4, 5].map((n) => s.cursor(peerOf(n))), [-Infinity, -Infinity, -Infinity, -Infinity]);
+  assert.equal(s.gapsRetried(), 0, "no gap is posted again once the signal has fired");
+});
+
+test("510: a poll that runs out of time says TimeoutError, never shutdown, and still rejects", async () => {
+  const reason = timeoutReason();
+  const s = await cutOff({
+    reason,
+    where: (fire, s) => ({ "conversations/getone": (call) => { if (call.query.id === idOf(2)) fire(); return { id: call.query.id, last_obj_index: 0, ...s.api.conversations[call.query.id].getone }; } }),
+  });
+  assert.deepEqual(s.logs, [`poll stopped, it timed out (${TIMEOUT}): 4 conversation sweeps left`]);
+  assert.equal(s.outcome, reason);
+  assert.deepEqual(getones(s), [idOf(1), idOf(2)]);
+});
+
+test("510: a signal that fires before or during the unread list ends the poll with one line, shutdown or timeout", async () => {
+  for (const timedOut of [false, true]) {
+    const reason = timedOut ? timeoutReason() : undefined;
+    const head = timedOut ? `poll stopped, it timed out (${TIMEOUT})` : `poll stopped by shutdown (${SHUTDOWN})`;
+    const before = await cutOff({ reason, where: (fire) => (fire(), {}) });
+    assert.deepEqual([before.logs, before.api.calls.length], [[`${head}: unread conversations not read`], 0], `before, timed out ${timedOut}`);
+    const during = await cutOff({ reason, where: (fire) => ({ "conversations/get_unread": () => (fire(), { data: [], version: 1 }) }) });
+    assert.deepEqual([during.logs, getones(during)], [[`${head}: unread conversations not read`], []], `during, timed out ${timedOut}`);
+    for (const s of [before, during]) assert.equal(s.outcome, timedOut ? reason : "resolved");
+  }
+});
+
+test("510: a mark-read cut off adds no line of its own; that sweep is finished, so it is not counted as left", async () => {
+  const s = await cutOff({ conversations: Object.fromEntries([1, 2].map((n) => [idOf(n), dmWith(OWNER, [row(0, { id: `c${n}` })])])), where: (fire) => ({ "conversations/mark_read": () => (fire(), { status: "ok" }) }) });
+  assert.deepEqual(s.logs, [`poll stopped by shutdown (${SHUTDOWN}): 1 conversation sweep left`]);
+  assert.deepEqual([s.queued(), s.cursor(peerOf(1))], [["c1"], 0]);
+});
+
+test("510: a fast-ack cut off adds no line of its own, and its message is already queued", async () => {
+  let fire;
+  const s = await cutOff({
+    conversations: Object.fromEntries([1, 2].map((n) => [idOf(n), dmWith(OWNER, [row(0, { id: `c${n}` })])])),
+    fastAck: async (_item, signal) => { fire(); signal.throwIfAborted(); },
+    where: (f) => ((fire = f), {}),
+  });
+  assert.deepEqual(s.logs, [`poll stopped by shutdown (${SHUTDOWN}): 1 conversation sweep left`]);
+  assert.deepEqual([s.queued(), s.cursor(peerOf(1))], [["c1"], 0]);
+});
+
+test("510: a real failure that lands as the signal fires keeps its own line beside the stop line", async () => {
+  const s = await cutOff({
+    where: (fire) => ({ "conversation_messages/get": (call) => {
+      if (call.query.conversation_id !== idOf(1)) return [row(0)];
+      // The answer arrives first; the signal fires while its body is read, so the call fails for its own reason.
+      const res = new Response(JSON.stringify({ error_string: "gone wrong" }), { status: 500 });
+      const text = res.text.bind(res);
+      res.text = async () => (fire(), text());
+      return res;
+    } }),
+  });
+  assert.equal(s.logs.length, 2, s.logs.join("\n"));
+  assert.match(s.logs[0], new RegExp(`^conversation conv:${peerOf(1)} was not swept: CommsError`));
+  assert.equal(s.logs[1], `poll stopped by shutdown (${SHUTDOWN}): 4 conversation sweeps left`);
+  assert.deepEqual(getones(s), [idOf(1)]);
+});
+
+test("510: an allowFrom entry that differs only in case still names nobody: nothing is case-folded (contract 1.0 §4)", async () => {
+  for (const entry of [`Todoist-Comms:${OWNER}`, `TODOIST-COMMS:${OWNER}`]) {
+    const s = await setup({ [DM.id]: dmWith(OWNER, [row(0)]) }, { config: { allowFrom: [entry] }, at: { [PEER]: -1 } });
+    await s.poll();
+    assert.deepEqual(s.queued(), [], entry);
+  }
+});
+
+test("510: a cursor above a DM Comms now says is empty (last index -1, which the gate keeps as null) is set back to -1", async () => {
+  // At 0 only the null rule resets it: a last index of null is not below 0 by any number.
+  for (const above of [0, 5]) {
+    const s = await setup({ [DM.id]: dmWith(OWNER, []) }, { at: { [PEER]: above } });
+    await s.poll();
+    assert.equal(s.cursor(), -1, String(above));
+    assert.deepEqual(s.logs, [`conv:${PEER}: its cursor ${above} is past the conversation's last message (-1): set back to -1`]);
+    s.api.conversations[DM.id].rows.push(row(0));
+    await s.poll();
+    assert.deepEqual([s.queued(), s.cursor()], [["m0"], 0]);
+  }
+});
+
+test("510: a signal that fires in the last conversation's mark-read still ends the poll with its one line, and no gap is retried", async () => {
+  for (const timedOut of [false, true]) {
+    const reason = timedOut ? timeoutReason() : undefined;
+    const head = timedOut ? `poll stopped, it timed out (${TIMEOUT})` : `poll stopped by shutdown (${SHUTDOWN})`;
+    const s = await cutOff({
+      reason,
+      conversations: Object.fromEntries([1, 2].map((n) => [idOf(n), dmWith(OWNER, [row(0, { id: `c${n}` })])])),
+      where: (fire) => ({ "conversations/mark_read": (call) => (call.body.id === idOf(2) && fire(), { status: "ok" }) }),
+    });
+    assert.deepEqual(s.logs, [`${head}: 0 conversation sweeps left`], `timed out ${timedOut}`);
+    assert.deepEqual(s.queued().sort(), ["c1", "c2"]);
+    assert.equal(s.gapsRetried(), 0);
+    assert.equal(s.outcome, timedOut ? reason : "resolved");
+  }
+});
+
+test("510: after a fired signal, conversations the gate kept as not DMs are not swept and the stop line counts them", async () => {
+  // The gate keeps its "not a DM" for those two, so their sweeps would call Comms for nothing and could not see the stop.
+  const conversations = { [idOf(1)]: dmWith(OWNER, [row(0, { id: "c1" })]), [idOf(2)]: dmWith(OWNER, [], { title: "a team" }), [idOf(3)]: dmWith(OWNER, [], { private: false }) };
+  const s = await setup(conversations, { at: { [peerOf(1)]: -1 } });
+  await s.poll();
+  const ac = new AbortController();
+  s.deps.abortSignal = ac.signal;
+  s.api.conversations[idOf(1)].rows.push(row(1, { id: "c1b" }));
+  s.api.over = { "conversations/mark_read": () => (ac.abort(), { status: "ok" }) };
+  const logged = s.logs.length;
+  await s.poll();
+  assert.deepEqual(s.logs.slice(logged), [`poll stopped by shutdown (${SHUTDOWN}): 2 conversation sweeps left`]);
 });

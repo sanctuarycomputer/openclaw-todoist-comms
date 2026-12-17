@@ -126,3 +126,56 @@ test("setCursor: three at once on one cursor go one after another; one that fail
   assert.deepEqual(all.map((r) => r.status), ["fulfilled", "rejected", "rejected"]);
   assert.equal(store.getCursor("conversations", "p"), 3);
 });
+
+test("510: a cursors file whose conversations field is not a plain object is treated as empty, with one log line, and saves work", async () => {
+  for (const conversations of ["x", 5, [3], true]) {
+    const path = freshPath();
+    writeFileSync(path, JSON.stringify({ threads: {}, conversations }));
+    const logs = [];
+    const store = createCursorStore(path, { log: (m) => logs.push(m) });
+    await store.load(T0);
+    assert.equal(logs.length, 1, JSON.stringify(conversations));
+    assert.match(logs[0], /conversations/);
+    assert.equal(store.isFirstSight("conversations", "p"), true);
+    assert.equal(await store.setCursor("conversations", "p", 3), true);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).conversations, { p: 3 });
+    // A restart reads what was saved.
+    const again = createCursorStore(path);
+    await again.load(T0 + 1);
+    assert.equal(again.getCursor("conversations", "p"), 3);
+  }
+});
+
+test("510: a missing or null conversations field is still an empty one, with no log line", async () => {
+  for (const body of [{ threads: {} }, { threads: {}, conversations: null }]) {
+    const path = freshPath();
+    writeFileSync(path, JSON.stringify(body));
+    const logs = [];
+    const store = createCursorStore(path, { log: (m) => logs.push(m) });
+    await store.load(T0);
+    assert.deepEqual(logs, []);
+    assert.equal(await store.setCursor("conversations", "p", 3), true);
+  }
+});
+
+test("510: resetCursor moves a cursor down only, only to an integer from -1 up, and never a bad one", async () => {
+  const path = freshPath();
+  const store = createCursorStore(path);
+  await store.load(T0);
+  await store.setCursor("conversations", "p", 5);
+  // Up or level would skip a message never queued; a value that is no cursor would be saved as one.
+  for (const to of [6, 5, undefined, null, "3", 1.5, -2, NaN]) {
+    assert.equal(await store.resetCursor("conversations", "p", to), false, String(to));
+    assert.equal(store.getCursor("conversations", "p"), 5, String(to));
+  }
+  assert.equal(await store.resetCursor("conversations", "q", 0), false, "no cursor yet: nothing to set back");
+  assert.equal(await store.resetCursor("conversations", "p", -1), true);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).conversations, { p: -1 });
+  // A bad cursor in the file is a person's to fix.
+  const bad = freshPath();
+  writeFileSync(bad, JSON.stringify({ threads: {}, conversations: { p: "x" } }));
+  const held = createCursorStore(bad);
+  await held.load(T0);
+  assert.equal(await held.resetCursor("conversations", "p", 0), false);
+  assert.equal(JSON.parse(readFileSync(bad, "utf8")).conversations.p, "x");
+});

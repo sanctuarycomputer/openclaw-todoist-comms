@@ -201,3 +201,20 @@ test("replyLanded: only a bot message after the claim, not recorded, not an aler
   };
   for (const [what, [posts, opts]] of Object.entries(not)) assert.equal(landed(posts, opts), false, what);
 });
+
+test("510: replyLanded with the DM's last index at the turn's start goes by obj_index, so clock skew can't fool it", () => {
+  const BOT = 1000001;
+  const ownPosts = { readable: true, has: () => false };
+  const post = (obj_index, posted_ts) => ({ id: `p${obj_index}`, obj_index, creator: BOT, posted_ts, content: "answer", system_message: null, deleted: false });
+  const landed = (posts, after) => replyLanded(posts, { claimedAt: T0, after, botUserId: String(BOT), ownPosts });
+  // Comms runs a minute ahead of the box: the reply to the message before, posted before the claim, reads as after it.
+  assert.equal(landed([post(5, T0 / 1000 + 60)], 5), false, "at or below the index: posted before this turn began");
+  // Comms runs a minute behind: this turn's own reply reads as before the claim.
+  assert.equal(landed([post(6, T0 / 1000 - 60)], 5), true, "above the index: this turn's");
+  assert.equal(landed([{ ...post(6, T0 / 1000 + 1), obj_index: undefined }], 5), false, "a post with no index is not counted");
+  assert.equal(landed([{ ...post(6, T0 / 1000 + 1), creator: 1000003 }], 5), false, "the owner's is not");
+  assert.equal(replyLanded([post(6, T0 / 1000 + 1)], { claimedAt: T0, after: 5, botUserId: String(BOT), ownPosts: { readable: true, has: () => true } }), false, "a listed one is not");
+  // Without an index (a turn that crashed before it was kept, or an item from before 510) the clock rule stands.
+  assert.equal(landed([post(5, T0 / 1000 + 60)], undefined), true);
+  assert.equal(landed([post(6, T0 / 1000 - 60)], undefined), false);
+});

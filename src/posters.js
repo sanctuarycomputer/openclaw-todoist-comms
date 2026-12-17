@@ -63,6 +63,12 @@ export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo
      * Boot recovery: was this item answered before the process died? Throws when that can't be read, and the item is then
      * answered again. Recovery runs once per process, so a stop doesn't cut its reads short.
      */
-    probe: async (item) => replyLanded(await recent(item.conversationId), { claimedAt: item.claimedAt, botUserId, ownPosts }),
+    probe: async (item) => replyLanded(await recent(item.conversationId), {
+      claimedAt: item.claimedAt,
+      // Only the index kept for this claim: one from an earlier attempt sits below that attempt's own posts.
+      after: item.turnStart && item.turnStart.claimedAt === item.claimedAt ? item.turnStart.objIndex : undefined,
+      botUserId,
+      ownPosts,
+    }),
   };
 }

@@ -192,7 +192,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
     const kind = item.kind === "conv" ? await classifyPeer(item) : "thread";
     if (kind !== "dm" && !contentMentionsBot(item.content, botUserId)) return { skip: "no-mention", kind };
     const adm = await admission(item);
-    if (!adm.admit) return { skip: `admission:${adm.admission}`, kind };
+    if (!adm.admit) return { skip: `admission:${adm.admission}`, kind, detail: adm.detail };
     return { commandAuthorized: adm.commandAuthorized, kind };
   }
 
@@ -277,7 +277,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
         if (verdict.skip) {
           // Every silently-dropped message is a support ticket waiting to happen: log the
           // reason (backlog / no-mention / admission:<verdict>) for ALL skips, not just denials.
-          log(`skip ${item.id} (${item.peerId}): ${verdict.skip}`);
+          log(`skip ${item.id} (${item.peerId}): ${verdict.skip}${verdict.detail ? ` (${verdict.detail})` : ""}`);
           if (wasFastAcked(item, verdict.kind)) await safeReact(item, "remove", "⏳");
           await queue.transition(item.id, { state: "skipped", reason: verdict.skip }, now());
           return;

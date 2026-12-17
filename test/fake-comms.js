@@ -31,7 +31,7 @@ export const dmWith = (other, rows, over = {}) => ({ rows, getone: { private: tr
  * @param {Record<string, (call: object) => any>} over paths answered by this instead: a body, a whole Response, or a promise of either
  */
 export function fakeComms({ conversations = {}, over = {}, now = Date.now, users = [{ id: OWNER, full_name: "User B", is_agent: false }, { id: BOT, full_name: "User A", is_agent: true }, { id: STRANGER, full_name: "User C", is_agent: false }], fail = {} } = {}) {
-  const api = { conversations, users, fail, over, calls: [] };
+  const api = { conversations, users, fail, over, calls: [], sessionUser: BOT };
   const answers = {
     "conversations/get_unread": () => ({ data: Object.keys(api.conversations).map((id) => ({ conversation_id: id, obj_index: 0, direct_mention: false })), version: 1 }),
     "conversations/getone": ({ query }) => {
@@ -63,6 +63,8 @@ export function fakeComms({ conversations = {}, over = {}, now = Date.now, users
     "reactions/add": ({ body: { message_id, reaction } }) => ({ reactions: { [reaction]: [BOT] }, version: 1, message_id }),
     "reactions/remove": ({ body: { message_id } }) => ({ reactions: {}, version: 2, message_id }),
     "workspace_users/get": () => api.users,
+    // The token's own user: the bot, unless a case says otherwise (comms-plugin-510).
+    "users/get_session_user": () => ({ id: api.sessionUser, full_name: "User A", is_agent: true }),
   };
   const fetchImpl = async (url, init) => {
     const u = new URL(url);
