@@ -97,13 +97,19 @@ export function createOwnPosts({ path: anyPath, now, log }) {
 }
 
 /**
- * Is a reply of the bot's among these messages, sent since the turn was claimed? Comms times are whole seconds, so a post
- * in the claim's own second may be the answer to the message before, and is not counted.
+ * Is a reply of the bot's among these messages, sent since the turn started?
+ * With `after`, the conversation's last message index as the turn started (kept for this claim), a reply is a post above
+ * it: Comms's own order, which no clock can skew. That leans on Comms showing a post to a read made after the post
+ * returned, the same thing this check needs to find a reply at all. Without it, a post counts when Comms's time for it
+ * is past the box's time of the claim: two clocks that must agree, and a Comms clock ahead takes the answer to the
+ * message before for this one's. Comms times are whole seconds, so a post in the claim's own second may be the answer
+ * to the message before, and is not counted.
  * A post in the list is not one, nor is an alert, known by its header even when its id couldn't be saved. When the list
  * couldn't be read nothing is: a possible second answer beats a lost one.
  */
-export function replyLanded(posts, { claimedAt, botUserId, ownPosts }) {
+export function replyLanded(posts, { claimedAt, after, botUserId, ownPosts }) {
   const since = (claimedAt ?? 0) / 1000;
+  const sinceTurn = Number.isInteger(after) ? (p) => Number.isInteger(p.obj_index) && p.obj_index > after : (p) => p.posted_ts > since;
   return ownPosts.readable && posts.some((p) =>
-    isSelfAuthored(p.creator, botUserId) && p.posted_ts > since && isMessage(p) && !ownPosts.has(p.id) && !String(p.content ?? "").startsWith(ALERT_HEADER));
+    isSelfAuthored(p.creator, botUserId) && sinceTurn(p) && isMessage(p) && !ownPosts.has(p.id) && !String(p.content ?? "").startsWith(ALERT_HEADER));
 }

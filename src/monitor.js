@@ -16,7 +16,7 @@ import { contentMentionsBot, routingPeer, buildTranscript, turnDeliveryVerdict, 
 import { admissionVerdict, handleCommsInbound } from "./inbound.js";
 import { createQueueStore } from "./queue.js";
 import { createProducer } from "./producer.js";
-import { createDms, ownersOf, postableTo, startNotes } from "./dms.js";
+import { botIdOf, createDms, ownersOf, postableTo, startNotes } from "./dms.js";
 import { createDmReports } from "./dm-reports.js";
 import { createOwnPosts } from "./own-posts.js";
 import { createPosters } from "./posters.js";
@@ -142,8 +142,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
    * gets its own turn, in order, with its own prior context. Already-answered earlier items
    * are fine to include (they come from the same fresh fetch and are what the human sees).
    */
-  async function transcriptBefore(item) {
-    const rows = await readNewest(client, fromPeer(item.conversationId), abortSignal);
+  function transcriptBefore(item, rows) {
     return buildTranscript(rows.filter((row) => row.obj_index < item.objIndex), item.messageId);
   }
 
@@ -183,7 +182,12 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   };
 
   const runTurn = async (item, { commandAuthorized }) => {
-    const message = toNormalizedMessage(item, await transcriptBefore(item));
+    const rows = await readNewest(client, fromPeer(item.conversationId), abortSignal);
+    // The DM's last index as the turn starts, kept with this claim before the turn runs: recovery then tells this turn's
+    // reply from an earlier one by Comms's own order (posters.js probe). A failed write fails the turn before it runs.
+    const objIndex = Math.max(item.objIndex, ...rows.map((r) => r.obj_index).filter(Number.isInteger));
+    await queue.transition(item.id, { turnStart: { claimedAt: item.claimedAt, objIndex } }, now());
+    const message = toNormalizedMessage(item, transcriptBefore(item, rows));
     log(`dispatching ${message.kind} ${message.peerId} from ${message.senderName}`);
     // A turn whose ONLY output was openclaw's incomplete_turn placeholder produced no
     // answer. Delivery already dropped the placeholder (see handleCommsInbound), so the
@@ -345,6 +349,32 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   if (abortSignal?.aborted) {
     shutdown();
     return { stop: shutdown };
+  }
+  // A botUserId that is an integer but not the token's own user would pass the owner's messages over as the bot's and
+  // mark them read, and recovery would take the owner's later message for the bot's reply. So Comms is asked who the
+  // token is before recovery or any read, and asked again at the poll interval until it answers or the account stops.
+  // (One that isn't an integer reads nothing already: startNotes says so.)
+  if (botIdOf(botUserId) !== null) {
+    let own = null;
+    while (own === null) {
+      try {
+        own = botIdOf((await client.getSessionUser(lifecycle.signal)).id);
+        if (own === null) throw new Error("the answer has no user id");
+      } catch (err) {
+        if (stopped) return { stop: shutdown }; // a stop, also one that cut this ask off, is no failure and ends the wait
+        log(`asking Comms for the bot's own user failed (${String(err)}): nothing is read until it answers; asking again in ${account.pollIntervalMs}ms`);
+        await new Promise((resolve) => {
+          const onStop = () => (clearTimeout(wait), resolve());
+          const wait = setTimeout(() => (lifecycle.signal.removeEventListener("abort", onStop), resolve()), account.pollIntervalMs);
+          lifecycle.signal.addEventListener("abort", onStop, { once: true });
+        });
+        if (stopped) return { stop: shutdown };
+      }
+    }
+    if (own !== botIdOf(botUserId)) {
+      log(`botUserId ${botUserId} in the config is not the bot's own id (Comms says the token is user ${own}): nothing is read or answered until the config names the bot`);
+      return { stop: shutdown };
+    }
   }
   if (!queueEntry.recovery) {
     queueEntry.recovery = consumer.recoverOrphans().catch((err) => {

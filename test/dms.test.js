@@ -210,7 +210,7 @@ test("510: allowFrom entries are trimmed and a todoist-comms: prefix stripped, i
 test("510: when no usable entry is left in allowFrom, the start log says the bot answers nobody", () => {
   const NOBODY = "allowFrom names nobody the bot can answer (no entry is a Comms user id): the bot answers nobody";
   const notes = (config) => startNotes({ config: { dmPolicy: "allowlist", ...config }, botUserId: String(BOT) });
-  for (const allowFrom of [undefined, null, [], ["*"], ["  "], ["todoist-comms:"], ["todoist-comms:*"], ["abc", "1e6", "-3"], "1000003"]) {
+  for (const allowFrom of [undefined, null, [], ["*"], ["  "], ["todoist-comms:"], ["todoist-comms:*"], ["abc", "1e6", "-3", "01000003"], "1000003"]) {
     assert.deepEqual(notes({ allowFrom }), [NOBODY], JSON.stringify(allowFrom));
   }
   for (const allowFrom of [[OWNER], [" 1000003 "], ["*", "todoist-comms:1000003"]]) assert.deepEqual(notes({ allowFrom }), [], JSON.stringify(allowFrom));

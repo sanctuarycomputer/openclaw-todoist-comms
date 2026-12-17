@@ -451,19 +451,53 @@ test("510: the bot's own id that Comms can't give at start is asked again before
   assert.match(failed[1], /the answer has no user id/);
 });
 
+/** `p`, or a failed case after `ms`: a wait the stop doesn't end shows as red, not as a hang. */
+const within = (p, ms, what) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error(`not within ${ms} ms: ${what}`)), ms).unref())]);
+
 test("510: a stop while the bot's own id is being asked for ends the wait, and nothing is read or recovered", { skip }, async (t) => {
+  // The ask fails once before the stop; the next would come only a minute later, so only the stop can end the wait.
   const item = queued({ state: "processing", claimedAt: NOW - 30_000, attempts: 1 });
   const ac = new AbortController();
   const started = start(t, {
-    conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, abortSignal: ac.signal,
+    conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, abortSignal: ac.signal, config: { pollIntervalMs: 60_000 },
     fail: { "users/get_session_user": true }, files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } },
   });
   await settle();
   ac.abort();
-  const s = await started;
+  const s = await within(started, 2000, "the start after a stop");
   await settle();
   assert.deepEqual(s.api.paths(), ["users/get_session_user"]);
   assert.equal(s.state(item.id).state, "processing");
+  assert.equal(s.logs.filter((l) => l.includes("asking Comms for the bot's own user failed")).length, 1, "the one ask that failed before the stop");
+});
+
+test("510: a stop that lands while the bot's id is being asked logs no failed line and ends at once", { skip }, async (t) => {
+  const item = queued({ state: "processing", claimedAt: NOW - 30_000, attempts: 1 });
+  const ac = new AbortController();
+  // The stop fires while the ask is in flight; the fake then rejects the ask with the signal's reason, as fetch does.
+  const started = start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, abortSignal: ac.signal, config: { pollIntervalMs: 60_000 },
+    over: { "users/get_session_user": () => (ac.abort(), { id: BOT, is_agent: true }) }, files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } },
+  });
+  const s = await within(started, 2000, "the start after a stop in flight");
+  await settle();
+  assert.deepEqual(s.api.paths(), ["users/get_session_user"]);
+  assert.equal(s.state(item.id).state, "processing");
+  assert.deepEqual(s.logs.filter((l) => l.includes("failed")), [], "a stop is no failure");
+});
+
+test("510: the turn's start index is on file before the turn runs", { skip }, async (t) => {
+  // Kept after the turn, a crash mid-turn would leave recovery nothing but the clocks.
+  const dir = mkdtempSync(join(tmpdir(), "commsm-"));
+  tempDirs.push(dir);
+  const id = `conv-msg:${idOf(101)}`;
+  const during = [];
+  const s = await start(t, {
+    dir, conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 },
+    answer: (deliver) => (during.push(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")).items[id]?.turnStart), deliver("hello")),
+  });
+  await until("done", () => s.state(id)?.state === "done");
+  assert.deepEqual(during, [{ claimedAt: s.state(id).claimedAt, objIndex: 1 }]);
 });
 
 test("510: a queued message skipped at claim time as not a DM logs which field decided it, and no message text", { skip }, async (t) => {

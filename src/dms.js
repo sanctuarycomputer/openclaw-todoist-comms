@@ -30,8 +30,8 @@ export function botIdOf(botUserId) {
 const PREFIX = "todoist-comms:";
 
 /**
- * An `allowFrom` entry as openclaw's own gate reads it (inbound.js uses this too): trimmed, a leading `todoist-comms:`
- * removed, trimmed again; empty is nothing. Exactly that prefix, never case-folded, and the id is compared as
+ * An `allowFrom` entry as this plugin reads it, and as it tells openclaw's gate to (inbound.js normalizeEntry): trimmed,
+ * a leading `todoist-comms:` removed, trimmed again; empty is nothing. Exactly that prefix, never case-folded, and the id is compared as
  * String(id): contract comms-channel 1.0 §4. The config is never rewritten.
  * @returns {string|null}
  */
