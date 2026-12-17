@@ -171,7 +171,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
      */
     async function setBackPastEnd() {
       const last = (await client.getConversation(conversationId, abortSignal))?.last_obj_index;
-      if (!Number.isInteger(last) || last < -1 || last >= at) return;
+      // resetCursor moves it only to an integer from -1 up and below the cursor it holds, so it is the one test here.
       if (!(await cursors.resetCursor("conversations", peer, last))) return;
       log(`conv:${peer}: its cursor ${at} is past the conversation's last message (${last}): set back to ${last}`);
       at = last;
