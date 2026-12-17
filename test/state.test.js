@@ -126,3 +126,34 @@ test("setCursor: three at once on one cursor go one after another; one that fail
   assert.deepEqual(all.map((r) => r.status), ["fulfilled", "rejected", "rejected"]);
   assert.equal(store.getCursor("conversations", "p"), 3);
 });
+
+test("510: a cursors file whose conversations field is not a plain object is treated as empty, with one log line, and saves work", async () => {
+  for (const conversations of ["x", 5, [3], true]) {
+    const path = freshPath();
+    writeFileSync(path, JSON.stringify({ threads: {}, conversations }));
+    const logs = [];
+    const store = createCursorStore(path, { log: (m) => logs.push(m) });
+    await store.load(T0);
+    assert.equal(logs.length, 1, JSON.stringify(conversations));
+    assert.match(logs[0], /conversations/);
+    assert.equal(store.isFirstSight("conversations", "p"), true);
+    assert.equal(await store.setCursor("conversations", "p", 3), true);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).conversations, { p: 3 });
+    // A restart reads what was saved.
+    const again = createCursorStore(path);
+    await again.load(T0 + 1);
+    assert.equal(again.getCursor("conversations", "p"), 3);
+  }
+});
+
+test("510: a missing or null conversations field is still an empty one, with no log line", async () => {
+  for (const body of [{ threads: {} }, { threads: {}, conversations: null }]) {
+    const path = freshPath();
+    writeFileSync(path, JSON.stringify(body));
+    const logs = [];
+    const store = createCursorStore(path, { log: (m) => logs.push(m) });
+    await store.load(T0);
+    assert.deepEqual(logs, []);
+    assert.equal(await store.setCursor("conversations", "p", 3), true);
+  }
+});

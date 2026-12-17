@@ -413,3 +413,77 @@ test("monitor: it posts nothing itself: every post is one of posters.js's, hande
   assert.match(source, /const \{ signal, deadline \} = composeCycleSignal\(lifecycle\.signal, \{ deadlineMs: CYCLE_DEADLINE_MS \}\);[^]*?runCycle\(\{ signal \}\)/);
   assert.match(source, /async function runCycle\(\{ signal \}\) \{[^}]*makeProducer\(signal\)/);
 });
+
+// ------------------------------------------------------------------- comms-plugin-510
+
+const settle = () => new Promise((r) => setTimeout(r, 200)); // many polls' worth at 10 ms
+
+test("510: a botUserId that is an integer but not the bot's own is caught at start, logged once, and nothing is read", { skip }, async (t) => {
+  // The owner's own id there would pass every message of theirs over as the bot's and mark it read.
+  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, config: { botUserId: String(OWNER) } });
+  await settle();
+  assert.deepEqual(s.api.marked(), [], "nothing is marked read");
+  assert.deepEqual(s.api.paths(), ["users/get_session_user"], "nothing but the bot's own user is asked for");
+  assert.deepEqual(s.logs.filter((l) => l.includes("not the bot's own")), [
+    `[todoist-comms] botUserId 1000003 in the config is not the bot's own id (Comms says the token is user 1000001): nothing is read or answered until the config names the bot`,
+  ]);
+  assert.equal(s.api.calls.length, 1, "asked once");
+});
+
+test("510: the bot's own id that Comms can't give at start is asked again before anything is read, and the failure logged once", { skip }, async (t) => {
+  let tries = 0;
+  const s = await start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 },
+    fail: { "users/get_session_user": () => ++tries <= 2 },
+  });
+  const id = `conv-msg:${idOf(101)}`;
+  await until("done", () => s.state(id)?.state === "done");
+  assert.deepEqual(s.api.calls.slice(0, 3).map((c) => c.path), ["users/get_session_user", "users/get_session_user", "users/get_session_user"]);
+  assert.equal(s.logs.filter((l) => l.includes("could not read the bot's own user from Comms")).length, 1);
+});
+
+test("510: a queued message skipped at claim time as not a DM logs which field decided it, and no message text", { skip }, async (t) => {
+  for (const [over, field] of [[{ private: false }, "private: not private"], [{ title: "now a channel" }, "title: it has a title"], [{ user_ids: [OWNER, BOT, STRANGER] }, "user_ids: not exactly two people, the bot and one other"]]) {
+    const one = queued({ content: "a secret only the owner wrote" });
+    const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0)], over) }, files: { "queue.json": { items: { [one.id]: one }, tombstones: [] } } });
+    await until("skipped", () => s.state(one.id)?.state === "skipped");
+    assert.deepEqual(s.logs.filter((l) => l.includes(`skip ${one.id}`)), [`[todoist-comms] skip ${one.id} (conv:${PEER}): admission:not-a-dm (${field})`]);
+    assert.equal(s.state(one.id).reason, "admission:not-a-dm", "the reason kept in the queue is unchanged");
+    assert.equal(s.logs.some((l) => l.includes("a secret")), false);
+  }
+});
+
+test("510: with two ids in allowFrom, a queued message from one in the other's DM is skipped at claim time", { skip }, async (t) => {
+  const theirs = queued({ senderId: STRANGER, senderName: "User C" });
+  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0, { creator: STRANGER })]) }, config: { allowFrom: [String(OWNER), String(STRANGER)] }, files: { "queue.json": { items: { [theirs.id]: theirs }, tombstones: [] } } });
+  await until("skipped", () => s.state(theirs.id)?.state === "skipped");
+  assert.deepEqual([s.state(theirs.id).reason, s.turns, s.api.posts()], ["admission:sender-not-in-dm", [], []]);
+});
+
+test("510: a turn keeps the DM's last index as it starts, beside its claim", { skip }, async (t) => {
+  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 } });
+  const id = `conv-msg:${idOf(101)}`;
+  await until("done", () => s.state(id)?.state === "done");
+  const { turnStart, claimedAt } = s.state(id);
+  assert.deepEqual(turnStart, { claimedAt, objIndex: 1 });
+});
+
+test("510: recovery goes by that index, so a reply to the message before is not taken for this one's when Comms runs ahead", { skip }, async (t) => {
+  // Comms's clock is a minute ahead of the box: the reply to row 0, posted before row 2 was claimed, reads as after it.
+  const before = row(1, { creator: BOT, content: "the answer to row 0", posted_ts: NOW / 1000 - 31 + 60 });
+  const item = queued({ id: `conv-msg:${idOf(102)}`, messageId: idOf(102), objIndex: 2, content: "text 2", state: "processing", claimedAt: NOW - 30_000, attempts: 1, turnStart: { claimedAt: NOW - 30_000, objIndex: 2 } });
+  const s = await start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0), before, row(2)]) }, at: { [PEER]: 2 },
+    files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } },
+  });
+  await until("settled", () => s.state(item.id)?.state === "done");
+  assert.equal(s.logs.filter((l) => l.includes(`boot recovery: ${item.id} -> requeued`)).length, 1);
+  assert.deepEqual(s.turns.map((c) => c.MessageSid), [idOf(102)]);
+});
+
+test("510: openclaw's gate reads allowFrom entries as the plugin does: trimmed, with a todoist-comms: prefix stripped", { skip }, async () => {
+  const inbound = await import("../src/inbound.js");
+  assert.equal(typeof inbound.commsIngressIdentity?.normalizeEntry, "function");
+  const { normalizeEntry } = inbound.commsIngressIdentity;
+  assert.deepEqual([` ${OWNER} `, `todoist-comms:${OWNER}`, ` Todoist-Comms: ${OWNER}`, "*", "  ", "todoist-comms:"].map(normalizeEntry), ["1000003", "1000003", "1000003", null, null, null]);
+});

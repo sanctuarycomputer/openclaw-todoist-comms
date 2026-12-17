@@ -196,3 +196,39 @@ test("startNotes: what in the config means someone gets no answer, a line each",
   assert.deepEqual(notes({ dmPolicy: "allowlist" }, "stacksbot"), ["the bot's user id in the config is not an integer: no conversation can be read or answered"]);
   assert.equal(notes({ dmPolicy: "open" }, "1e6").length, 2);
 });
+
+// ------------------------------------------------------------------- comms-plugin-510
+
+test("510: allowFrom entries are trimmed and a todoist-comms: prefix stripped, in ownersOf and postableTo alike", () => {
+  const allowFrom = [` ${OWNER} `, `todoist-comms:${THIRD}`, " Todoist-Comms: 7 ", "todoist-comms:", "  ", "*"];
+  assert.deepEqual([...ownersOf({ allowFrom })], ["1000003", "1000009", "7", "*"]);
+  assert.deepEqual([...postableTo({ allowFrom })], ["1000003", "1000009", "7", "*"]);
+  assert.deepEqual([...ownersOf({ allowFrom: [OWNER, "slack:1000003"] })], ["1000003", "slack:1000003"], "another channel's prefix is kept, so it names nobody");
+});
+
+test("510: when no usable entry is left in allowFrom, the start log says the bot answers nobody", () => {
+  const NOBODY = "allowFrom names nobody the bot can answer (no entry is a Comms user id): the bot answers nobody";
+  const notes = (config) => startNotes({ config: { dmPolicy: "allowlist", ...config }, botUserId: String(BOT) });
+  for (const allowFrom of [undefined, null, [], ["*"], ["  "], ["todoist-comms:"], ["todoist-comms:*"], ["abc", "1e6", "-3"], "1000003"]) {
+    assert.deepEqual(notes({ allowFrom }), [NOBODY], JSON.stringify(allowFrom));
+  }
+  for (const allowFrom of [[OWNER], [" 1000003 "], ["*", "todoist-comms:1000003"]]) assert.deepEqual(notes({ allowFrom }), [], JSON.stringify(allowFrom));
+  // disabled already says the bot answers nobody, once.
+  assert.deepEqual(startNotes({ config: { dmPolicy: "disabled", allowFrom: [] }, botUserId: String(BOT) }), ["dmPolicy is disabled: the bot answers nobody"]);
+});
+
+test("510: a refusal names the getone field that decided it", async () => {
+  for (const [conversation, field] of [
+    [{ ...DM, private: false }, "private"],
+    [noPrivate, "private"],
+    [null, "private"],
+    [{ ...DM, title: "x" }, "title"],
+    [{ ...DM, user_ids: [OWNER, BOT, THIRD] }, "user_ids"],
+    [noUsers, "user_ids"],
+  ]) {
+    const s = setup({ answers: [conversation] });
+    assert.equal((await s.dms.check(DM.id)).field, field, JSON.stringify(conversation));
+  }
+  assert.equal((await setup({ botUserId: "abc" }).dms.check(DM.id)).field, "botUserId");
+  assert.equal((await setup().dms.check(DM.id)).field, null, "a DM has none");
+});
