@@ -916,3 +916,46 @@ test("510: an allowFrom entry that differs only in case still names nobody: noth
     assert.deepEqual(s.queued(), [], entry);
   }
 });
+
+test("510: a cursor above a DM Comms now says is empty (last index -1, which the gate keeps as null) is set back to -1", async () => {
+  // At 0 only the null rule resets it: a last index of null is not below 0 by any number.
+  for (const above of [0, 5]) {
+    const s = await setup({ [DM.id]: dmWith(OWNER, []) }, { at: { [PEER]: above } });
+    await s.poll();
+    assert.equal(s.cursor(), -1, String(above));
+    assert.deepEqual(s.logs, [`conv:${PEER}: its cursor ${above} is past the conversation's last message (-1): set back to -1`]);
+    s.api.conversations[DM.id].rows.push(row(0));
+    await s.poll();
+    assert.deepEqual([s.queued(), s.cursor()], [["m0"], 0]);
+  }
+});
+
+test("510: a signal that fires in the last conversation's mark-read still ends the poll with its one line, and no gap is retried", async () => {
+  for (const timedOut of [false, true]) {
+    const reason = timedOut ? timeoutReason() : undefined;
+    const head = timedOut ? `poll stopped, it timed out (${TIMEOUT})` : `poll stopped by shutdown (${SHUTDOWN})`;
+    const s = await cutOff({
+      reason,
+      conversations: Object.fromEntries([1, 2].map((n) => [idOf(n), dmWith(OWNER, [row(0, { id: `c${n}` })])])),
+      where: (fire) => ({ "conversations/mark_read": (call) => (call.body.id === idOf(2) && fire(), { status: "ok" }) }),
+    });
+    assert.deepEqual(s.logs, [`${head}: 0 conversation sweeps left`], `timed out ${timedOut}`);
+    assert.deepEqual(s.queued().sort(), ["c1", "c2"]);
+    assert.equal(s.gapsRetried(), 0);
+    assert.equal(s.outcome, timedOut ? reason : "resolved");
+  }
+});
+
+test("510: after a fired signal, conversations the gate kept as not DMs are not swept and the stop line counts them", async () => {
+  // The gate keeps its "not a DM" for those two, so their sweeps would call Comms for nothing and could not see the stop.
+  const conversations = { [idOf(1)]: dmWith(OWNER, [row(0, { id: "c1" })]), [idOf(2)]: dmWith(OWNER, [], { title: "a team" }), [idOf(3)]: dmWith(OWNER, [], { private: false }) };
+  const s = await setup(conversations, { at: { [peerOf(1)]: -1 } });
+  await s.poll();
+  const ac = new AbortController();
+  s.deps.abortSignal = ac.signal;
+  s.api.conversations[idOf(1)].rows.push(row(1, { id: "c1b" }));
+  s.api.over = { "conversations/mark_read": () => (ac.abort(), { status: "ok" }) };
+  const logged = s.logs.length;
+  await s.poll();
+  assert.deepEqual(s.logs.slice(logged), [`poll stopped by shutdown (${SHUTDOWN}): 2 conversation sweeps left`]);
+});

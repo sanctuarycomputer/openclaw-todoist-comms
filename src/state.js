@@ -35,6 +35,10 @@ export function createCursorStore(filePath, { log } = {}) {
       try {
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("cursor file is not an object");
+        // Read as empty, a bad field would quietly make every conversation first sight; quarantined, it is said once.
+        // Only this field: nothing reads thread cursors yet, and quarantining for them would lose good conversation ones.
+        const { conversations } = parsed;
+        if (conversations != null && Object.prototype.toString.call(conversations) !== "[object Object]") throw new Error("its conversations field is not an object");
         data = {
           threads: parsed.threads ?? {},
           conversations: parsed.conversations ?? {},
@@ -85,6 +89,22 @@ export function createCursorStore(filePath, { log } = {}) {
 
   const isCursor = (v) => Number.isInteger(v) && v >= -1;
 
+  /** Set and persist; a failed write puts the old value back and rejects. Callers have waited on `moving`. */
+  async function save(kind, key, slot, cur, objIndex) {
+    data[kind][key] = objIndex;
+    const write = persist();
+    moving.set(slot, write);
+    try {
+      await write;
+    } catch (err) {
+      if (cur === undefined) delete data[kind][key];
+      else data[kind][key] = cur;
+      throw err;
+    } finally {
+      moving.delete(slot);
+    }
+  }
+
   return {
     load,
     /** @returns {boolean} true if this thread/conv has never been seen. */
@@ -112,18 +132,22 @@ export function createCursorStore(filePath, { log } = {}) {
       while (moving.has(slot)) await moving.get(slot);
       const cur = data[kind][key];
       if (!Number.isFinite(objIndex) || !(cur === undefined || (isCursor(cur) && objIndex > cur))) return false;
-      data[kind][key] = objIndex;
-      const write = persist();
-      moving.set(slot, write);
-      try {
-        await write;
-      } catch (err) {
-        if (cur === undefined) delete data[kind][key];
-        else data[kind][key] = cur;
-        throw err;
-      } finally {
-        moving.delete(slot);
-      }
+      await save(kind, key, slot, cur, objIndex);
+      return true;
+    },
+    /**
+     * Move a valid cursor down to `objIndex` (an integer from -1 up), the one way a cursor goes down: only for a cursor
+     * past the conversation's end (producer.js). A bad cursor stays a person's to fix.
+     * @returns {Promise<boolean>} whether this call moved it; a failed write rejects as setCursor's does.
+     */
+    async resetCursor(kind, id, objIndex) {
+      ensureLoaded();
+      const key = String(id);
+      const slot = `${kind} ${key}`;
+      while (moving.has(slot)) await moving.get(slot);
+      const cur = data[kind][key];
+      if (!isCursor(objIndex) || !isCursor(cur) || objIndex >= cur) return false;
+      await save(kind, key, slot, cur, objIndex);
       return true;
     },
   };
