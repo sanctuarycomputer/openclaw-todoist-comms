@@ -11,14 +11,16 @@ import { getCommsRuntime } from "./runtime.js";
 import { resolveRequireMention } from "./config.js";
 import { contentMentionsBot, cleanCommsMarkup, stripIncompleteTurnFallback } from "./routing.js";
 import { buildInboundBodies, fileOnlyBody } from "./agent-body.js";
+import { allowEntry } from "./dms.js";
 
 const CHANNEL_ID = "todoist-comms";
 
-const commsIngressIdentity = defineStableChannelIngressIdentity({
+// Entries are read as the plugin's own gate reads them (dms.js allowEntry), so the two gates never disagree on who is in.
+export const commsIngressIdentity = defineStableChannelIngressIdentity({
   key: "todoist-comms-id",
   normalizeEntry: (v) => {
-    const s = String(v ?? "").trim();
-    return s && s !== "*" ? s : null;
+    const e = allowEntry(v);
+    return e && e !== "*" ? e : null;
   },
   normalizeSubject: (v) => String(v ?? "").trim(),
   isWildcardEntry: (e) => String(e ?? "").trim() === "*",

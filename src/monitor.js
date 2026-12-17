@@ -174,9 +174,9 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // An item may have waited in the queue while the conversation or the config changed, so the plugin's own two rules are
   // asked again before openclaw's. The consumer's skip branch logs every denial.
   const admission = async (item) => {
-    const denied = (why) => ({ admit: false, admission: why, commandAuthorized: false });
-    const { dm, other } = await dms.check(fromPeer(item.conversationId), abortSignal);
-    if (!dm) return denied("not-a-dm");
+    const denied = (why, detail) => ({ admit: false, admission: why, commandAuthorized: false, detail });
+    const { dm, other, why, field } = await dms.check(fromPeer(item.conversationId), abortSignal);
+    if (!dm) return denied("not-a-dm", `${field}: ${why}`); // the field, so the log says what changed; never the text
     if (item.senderId !== other) return denied("sender-not-in-dm");
     if (!owners.has(String(item.senderId))) return denied("not-in-allowFrom");
     return admissionVerdict({ message: toNormalizedMessage(item), account, cfg: core.config.current() ?? cfg });

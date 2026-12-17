@@ -31,7 +31,7 @@ function setup({ botUserId = String(BOT), answers = [DM] } = {}) {
 test("481's recorded DM is a DM, with the other person and the last index", async () => {
   const s = setup();
   const signal = new AbortController().signal;
-  assert.deepEqual(await s.dms.check(DM.id, signal), { dm: true, other: OWNER, why: null, lastObjIndex: 2 });
+  assert.deepEqual(await s.dms.check(DM.id, signal), { dm: true, other: OWNER, why: null, field: null, lastObjIndex: 2 });
   assert.deepEqual(s.asked, [[DM.id, signal]]);
   assert.deepEqual(s.logs, []);
 });
@@ -187,7 +187,8 @@ test("postableTo: the people in allowFrom, whatever dmPolicy says, as strings", 
 });
 
 test("startNotes: what in the config means someone gets no answer, a line each", () => {
-  const notes = (config, botUserId = "1000001") => startNotes({ config, botUserId });
+  // Each config names the owner, so the note for an allowFrom that names nobody (comms-plugin-510) stays out of these.
+  const notes = (config, botUserId = "1000001") => startNotes({ config: { allowFrom: ["1000003"], ...config }, botUserId });
   assert.deepEqual(notes({ dmPolicy: "allowlist" }), []);
   for (const dmPolicy of ["open", "pairing", undefined]) {
     assert.deepEqual(notes({ dmPolicy }), [`dmPolicy is ${dmPolicy ?? "not set"}: the bot still answers only the people in allowFrom (DMs from anyone else are milestone 2)`]);
