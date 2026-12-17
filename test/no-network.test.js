@@ -34,12 +34,12 @@ test("inner", async () => { ${line}; await new Promise((r) => setTimeout(r, 50))
 });
 
 /** What `node --test` runs with no arguments (Node's default patterns), node_modules and .git aside. */
-export const runByNodeTest = (f) => /(^|\/)test\//.test(f) || /(\.test|-test|_test)\.[cm]?js$|(^|\/)test(-[^/]*)?\.[cm]?js$/.test(f);
+export const runByNodeTest = (f) => /(^|\/)test\//.test(f) || /(\.test|-test|_test)\.[cm]?[jt]s$|(^|\/)test(-[^/]*)?\.[cm]?[jt]s$/.test(f);
 const firstStatement = (src) => src.replace(/^(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/, "");
 
 /** The files under `dir` that node --test runs and that don't import the guard first. */
 export function unguardedIn(dir) {
-  const all = readdirSync(dir, { recursive: true }).filter((f) => !/^(node_modules|\.git)(\/|$)/.test(f) && /\.[cm]?js$/.test(f));
+  const all = readdirSync(dir, { recursive: true }).filter((f) => !/^(node_modules|\.git)(\/|$)/.test(f) && /\.[cm]?[jt]s$/.test(f));
   const guarded = (f) => /^import "(\.|\.\.\/test)\/no-network\.js";/.test(firstStatement(readFileSync(join(dir, f), "utf8")));
   return all.filter(runByNodeTest).filter((f) => f !== "test/no-network.js" && !guarded(f));
 }
