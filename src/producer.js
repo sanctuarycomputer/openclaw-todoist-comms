@@ -227,7 +227,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
   return {
     /**
      * One sweep of the unread conversations. Once the signal has fired, no further sweep starts, no gap is posted
-     * again, cursors stay where the last finished sweep left them, and the whole poll logs one line (stopPoll). The
+     * again, the cut sweep moves no cursor past what it had queued, and the whole poll logs one line (stopPoll). The
      * unread list needs no check of its own: the client rejects any call after the signal with its reason.
      */
     async pollOnce() {
