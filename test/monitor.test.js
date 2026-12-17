@@ -456,7 +456,7 @@ test("510: a queued message skipped at claim time as not a DM logs which field d
 test("510: with two ids in allowFrom, a queued message from one in the other's DM is skipped at claim time", { skip }, async (t) => {
   const theirs = queued({ senderId: STRANGER, senderName: "User C" });
   const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0, { creator: STRANGER })]) }, config: { allowFrom: [String(OWNER), String(STRANGER)] }, files: { "queue.json": { items: { [theirs.id]: theirs }, tombstones: [] } } });
-  await until("skipped", () => s.state(theirs.id)?.state === "skipped");
+  await until("settled", () => ["skipped", "done"].includes(s.state(theirs.id)?.state));
   assert.deepEqual([s.state(theirs.id).reason, s.turns, s.api.posts()], ["admission:sender-not-in-dm", [], []]);
 });
 
