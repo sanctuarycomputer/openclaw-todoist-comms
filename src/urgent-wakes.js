@@ -1,10 +1,11 @@
 // Wakes for Stacksbot's Urgent runner. The plugin's hard limits (the loop breaker, the bot
 // filter) keep acting and alerting on their own; these files only tell the runner what they
-// did. The loop breaker's wake says no DM was posted (its Critical goes to Comms, and the runner's
-// anchor is not a Comms DM). The bot filter writes bots-comms.json for the watcher's signal 3 and no wake: a dropped
-// bot message is not a loop (openclaw-twist ticket 402).
+// did. The loop breaker's wake names its Critical's Comms message (anchors.comms), so the runner
+// adopts that DM; with no DM to name it says none was posted. The bot filter writes bots-comms.json
+// for the watcher's signal 3 and no wake: a dropped bot message is not a loop (openclaw-twist
+// ticket 402).
 //
-// CONTRACT: stacksbot docs/contracts/urgent.md, version 1.2, with comms-channel 1.0 §8-§9. Directory
+// CONTRACT: stacksbot docs/contracts/urgent.md, version 1.3, with comms-channel 1.1 §8-§9. Directory
 // $OPENCLAW_STATE_DIR/urgent (no env var: nothing is written).
 // - wakes-YYYY-MM-DD.jsonl (UTC day of the write clock), append-only and shared with other
 //   writers: each row is one JSON line of at most 4096 bytes including its "\n", written with
@@ -83,5 +84,8 @@ export function writeBots(ids, { env = process.env, nowMs = Date.now(), fs = nod
   }
 }
 
-/** The queue's peer id (`conv:<hex>` or `thread:<hex>`) → the Urgent subject (`comms:conv:<hex>`, urgent 1.2). */
+/**
+ * The queue's peer id (`conv:<hex>` or `thread:<hex>`) → the Urgent subject (`comms:conv:<hex>`,
+ * urgent 1.2, or `comms:thread:<hex>`, 1.3).
+ */
 export const subjectOfPeer = (peerId) => `comms:${String(peerId)}`;

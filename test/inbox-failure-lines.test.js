@@ -544,6 +544,7 @@ test("A2.7 a trip whose Critical posts writes one loop-trip line, alerted true, 
   assert.deepEqual(h.verdicts, [true, false]);
   assert.equal(h.mutes.isMuted(LOOP_PEER), true);
   assert.deepEqual(parsed(h.lines), [loopLine(at, true)]);
+  assert.deepEqual(h.wakes.map(({ row }) => [row.dm_posted, row.dm_service, row.anchors]), [[true, "comms", { comms: "1" }]]);
 });
 
 test("A2.7 through a real createCriticalNotifier: a fallback that sent the alert is alerted true", async () => {
@@ -551,8 +552,7 @@ test("A2.7 through a real createCriticalNotifier: a fallback that sent the alert
   const at = await h.trip();
   assert.deepEqual(parsed(h.lines), [loopLine(at, true)]);
   assert.equal(h.wakes.length, 1);
-  assert.equal(h.wakes[0].row.dm_posted, false);
-  assert.equal(h.wakes[0].row.message_id, null);
+  assert.deepEqual([h.wakes[0].row.dm_posted, h.wakes[0].row.message_id, h.wakes[0].row.anchors], [false, null, undefined]);
 });
 
 test("A2.7 through a real createCriticalNotifier: a fallback held back as a repeat is alerted false; the wake has no DM", async () => {
@@ -562,8 +562,7 @@ test("A2.7 through a real createCriticalNotifier: a fallback held back as a repe
   assert.equal(h.mutes.isMuted(LOOP_PEER), true);
   assert.deepEqual(parsed(h.lines), [loopLine(at, false)]);
   assert.equal(h.wakes.length, 1);
-  assert.equal(h.wakes[0].row.dm_posted, false);
-  assert.equal(h.wakes[0].row.message_id, null);
+  assert.deepEqual([h.wakes[0].row.dm_posted, h.wakes[0].row.message_id, h.wakes[0].row.anchors], [false, null, undefined]);
 });
 
 test("A2.7 createCriticalNotifier: a post's id; null after a fallback that sent; held after one that held back", async () => {

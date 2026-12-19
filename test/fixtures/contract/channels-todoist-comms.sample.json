@@ -7,7 +7,12 @@
   "pollIntervalMs": 5000,
   "dmPolicy": "allowlist",
   "allowFrom": [100003],
-  "groupPolicy": "disabled",
+  "groupPolicy": "allowlist",
+  "groupAllowFrom": [100003, 100004],
+  "groups": {
+    "*": { "requireMention": true },
+    "0000000000007000a0000000000000ee": { "requireMention": false }
+  },
   "defaultTo": "conv:0000000000007000a000000000000001",
   "criticalTo": "conv:0000000000007000a000000000000001",
   "neverMute": ["conv:0000000000007000a000000000000001"],

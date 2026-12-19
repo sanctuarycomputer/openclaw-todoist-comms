@@ -14,7 +14,7 @@ import { appendUrgentWake, subjectOfPeer } from "./urgent-wakes.js";
 import { emitFailure } from "./failure-line.js";
 import { resolveOutboundTarget } from "./routing.js";
 
-// The wake writer named by contract comms-channel 1.0 §9.
+// The wake writer named by contract comms-channel 1.1 §9.
 export const LOOP_BREAKER_BY = "comms-loop-breaker";
 export const DEFAULT_LOOP_BREAKER = Object.freeze({ enabled: true, maxTurns: 40, windowMinutes: 30, muteHours: 6 });
 
@@ -156,9 +156,10 @@ export function createLoopBreaker({ mutes, notify, config = DEFAULT_LOOP_BREAKER
   }
 
   /**
-   * Send the Critical, then leave Stacksbot's Urgent runner a wake (signal 8) naming it. The wake
-   * says no DM was posted (dm_posted false, contract comms-channel 1.0 §9): the Critical is a Comms
-   * post and the runner's anchor is not a Comms DM, so it adopts nothing. The lever is
+   * Send the Critical, then leave Stacksbot's Urgent runner a wake (signal 8) naming it. When the
+   * Critical posted as a DM and gave its id, that id is the wake's Comms anchor (contracts
+   * comms-channel 1.1 §9, urgent 1.3 §4): the runner adopts it and sends the owner no second copy
+   * in Comms. Otherwise the wake says no DM was posted, and the runner adopts nothing. The lever is
    * what this trip did: mute-conversation only when it wrote the mute to the file (the runner's
    * undo removes that entry); otherwise propose, nothing to undo. Nothing in the wake path can
    * change the trip's outcome: a fault there is logged and dropped.
@@ -181,10 +182,9 @@ export function createLoopBreaker({ mutes, notify, config = DEFAULT_LOOP_BREAKER
           source: "floor",
           signal: 8,
           subject,
-          // Always false: the Critical goes to Comms, and the Urgent runner's anchor is not a Comms DM
-          // (contract comms-channel 1.0 §9).
-          dm_posted: false,
-          message_id: null,
+          ...(sent?.dm === true && typeof sent.messageId === "string" && sent.messageId !== ""
+            ? { dm_posted: true, dm_service: "comms", anchors: { comms: sent.messageId } }
+            : { dm_posted: false, message_id: null }),
           facts: {
             by: LOOP_BREAKER_BY,
             title: `Loop in ${where(facts)}`,

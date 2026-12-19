@@ -1,4 +1,4 @@
-// The state, mute, bots and wake names of contract comms-channel 1.0 (§8, §9, §11), on its hex peers, and no failure
+// The state, mute, bots and wake names of contract comms-channel 1.1 (§8, §9, §11), on its hex peers, and no failure
 // line in milestone 1.
 import "./no-network.js";
 import test, { after } from "node:test";
@@ -63,8 +63,9 @@ function breaker({ neverMute, notify = async () => ({ messageId: "4242", dm: tru
   });
   const trip = async (peerId) => {
     const verdicts = [];
+    const [kind, peerKind] = peerId.startsWith("thread:") ? ["thread", "thread"] : ["conv", "dm"];
     for (let i = 0; i < 3; i++) {
-      verdicts.push(await b.admit({ id: `x${i}`, kind: "conv", peerId, senderId: 99, senderName: "Help Desk" }, { kind: "dm" }));
+      verdicts.push(await b.admit({ id: `x${i}`, kind, peerId, senderId: 99, senderName: "Help Desk" }, { kind: peerKind }));
       clock.t += 1000;
     }
     return verdicts;
@@ -100,9 +101,10 @@ test("483 N3: a muting trip's wake is a floor, signal 8 row for comms:conv:<id>"
   assert.equal(w.signal, 8);
 });
 
-test("483 N3b: the wake says no DM was posted, though the Critical went out as a DM with an id", async () => {
+test("553 N3b: the wake names the Critical's DM as its Comms anchor, and no Twist message", async () => {
   const w = await mutingWake();
-  assert.deepEqual([w.dm_posted, w.message_id], [false, null], "the Critical is a Comms post: the Urgent runner never adopts it");
+  assert.deepEqual([w.dm_posted, w.dm_service, w.anchors], [true, "comms", { comms: "4242" }]);
+  assert.equal("message_id" in w, false, "message_id is Twist's (comms-channel 1.1 §10)");
 });
 
 test("483 N3c: the wake's writer is comms-loop-breaker", async () => {
@@ -115,7 +117,7 @@ test("483 N3d: the wake's lever is mute-conversation with channel comms, and its
   const w = await mutingWake();
   assert.equal(w.facts.lever, "mute-conversation");
   assert.deepEqual(w.facts.lever_args, { channel: "comms", conversation: P(1349360) });
-  const [muting] = fixtureWakes;
+  const muting = fixtureWakes[2];
   assert.deepEqual(Object.keys(w).sort(), Object.keys(muting).sort(), "the contract fixture's fields");
   assert.deepEqual(Object.keys(w.facts).sort(), Object.keys(muting.facts).sort());
 });
@@ -125,7 +127,7 @@ test("483 N4: a protected trip's wake proposes, with nothing to undo, as the fix
   await s.trip(`conv:${P(1349360)}`);
   const [w] = s.wakes;
   const protectedRow = fixtureWakes[1];
-  assert.deepEqual([w.facts.by, w.facts.lever, w.facts.lever_args, w.facts.outcome, w.dm_posted], ["comms-loop-breaker", "propose", {}, "protected", false]);
+  assert.deepEqual([w.facts.by, w.facts.lever, w.facts.lever_args, w.facts.outcome, w.anchors], ["comms-loop-breaker", "propose", {}, "protected", { comms: "4242" }]);
   assert.deepEqual([protectedRow.facts.lever, protectedRow.facts.lever_args], ["propose", {}]);
 });
 
@@ -237,18 +239,27 @@ test("loop breaker: the written key is the hex peer", async () => {
   assert.deepEqual(Object.keys(file.conversations), [SAMPLE_PEER]);
 });
 
-test("loop breaker: a trip's wake has the keys and the named values of 482's muting row", async () => {
-  const s = breaker();
-  await s.trip(`conv:${SAMPLE_PEER}`);
-  const [w] = s.wakes;
-  const [row] = fixtureWakes;
-  const named = (r) => ({
-    keys: Object.keys(r).sort(), factKeys: Object.keys(r.facts).sort(), source: r.source, signal: r.signal, subject: r.subject, dm_posted: r.dm_posted,
-    message_id: r.message_id, by: r.facts.by, lever: r.facts.lever, lever_args: r.facts.lever_args, outcome: r.facts.outcome,
-  });
-  assert.deepEqual(named(w), named(row));
-  assert.equal(w.id, `8:${row.subject}:${Date.parse(w.at)}`);
+/** What a wake must share with a fixture row: its keys and its named values, not its words, counts or times. */
+const named = (r) => ({
+  keys: Object.keys(r).sort(), factKeys: Object.keys(r.facts).sort(), source: r.source, signal: r.signal, subject: r.subject, dm_posted: r.dm_posted,
+  dm_service: r.dm_service, anchors: r.anchors, message_id: r.message_id, by: r.facts.by, lever: r.facts.lever, lever_args: r.facts.lever_args, outcome: r.facts.outcome,
 });
+
+// Each muting row of the 1.1 fixture, written by a real trip on its peer: what the Critical's post gave back, and the row.
+const DELIVERED = [
+  ["a DM whose Critical failed (1.0's row)", fixtureWakes[0], `conv:${SAMPLE_PEER}`, null],
+  ["a DM whose Critical posted", fixtureWakes[2], `conv:${SAMPLE_PEER}`, { messageId: "CommsMsgA", dm: true }],
+  ["a thread whose Critical posted", fixtureWakes[3], `thread:${fixtureWakes[3].facts.lever_args.thread}`, { messageId: "CommsMsgB", dm: true }],
+];
+for (const [what, row, peerId, sent] of DELIVERED) {
+  test(`553: a trip's wake has the keys and the named values of the fixture's row: ${what}`, async () => {
+    const s = breaker({ notify: async () => sent });
+    await s.trip(peerId);
+    const [w] = s.wakes;
+    assert.deepEqual(named(w), named(row));
+    assert.equal(w.id, `8:${row.subject}:${Date.parse(w.at)}`);
+  });
+}
 
 test("neverMute: a hex peer with a live mute is still answered; a trip on it leaves the file's bytes and proposes", async () => {
   const s = breaker({ neverMute: [`conv:${SAMPLE_PEER}`] });
