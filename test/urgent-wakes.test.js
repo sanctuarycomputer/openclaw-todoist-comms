@@ -362,6 +362,14 @@ test("loop breaker: a thread trip names the thread", async () => {
   assert.deepEqual([w.facts.title, w.facts.lever, w.facts.lever_args, w.anchors], [`Loop in thread ${P(9)}`, "mute-conversation", { channel: "comms", thread: P(9) }, { comms: "4242" }]);
 });
 
+test("553: a group DM's trip names its Critical too", async () => {
+  const s = breakerSetup();
+  await s.trip(`conv:${P(8)}`, "groupdm");
+  const [w] = wakesOf(s.dir);
+  assertContractRow(w);
+  assert.deepEqual([w.facts.title, w.anchors], [`Loop in a group DM (conversation ${P(8)})`, { comms: "4242" }]);
+});
+
 test("loop breaker: no message id, or not a DM, means no DM was posted", async () => {
   for (const result of [null, undefined, { messageId: undefined, dm: true }, { messageId: "", dm: true }, { messageId: 5, dm: true }, { messageId: "5", dm: false }, { messageId: "5" }, { messageId: undefined, dm: false, held: true }]) {
     const s = breakerSetup({ notify: async () => result });

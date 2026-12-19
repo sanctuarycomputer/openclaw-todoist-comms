@@ -158,8 +158,8 @@ export function createLoopBreaker({ mutes, notify, config = DEFAULT_LOOP_BREAKER
   /**
    * Send the Critical, then leave Stacksbot's Urgent runner a wake (signal 8) naming it. When the
    * Critical posted as a DM and gave its id, that id is the wake's Comms anchor (contracts
-   * comms-channel 1.1 §9, urgent 1.3 §4): the runner adopts it and sends the owner no second copy in Comms.
-   * Otherwise the wake says no DM was posted, and the runner adopts nothing. The lever is
+   * comms-channel 1.1 §9, urgent 1.3 §4): the runner adopts it and sends the owner no second copy
+   * in Comms. Otherwise the wake says no DM was posted, and the runner adopts nothing. The lever is
    * what this trip did: mute-conversation only when it wrote the mute to the file (the runner's
    * undo removes that entry); otherwise propose, nothing to undo. Nothing in the wake path can
    * change the trip's outcome: a fault there is logged and dropped.
