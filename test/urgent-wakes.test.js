@@ -32,6 +32,8 @@ after(() => {
 // Stacksbot's docs/contracts/urgent.md 1.0 fake, vendored byte for byte from
 // scripts/stacksbot-sync/test/fixtures/urgent/wakes-sample.jsonl.
 const FIXTURE = new URL("./fixtures/urgent/wakes-sample.jsonl", import.meta.url);
+// Stacksbot's comms-channel 1.1 wakes, vendored from docs/contracts/comms-channel-1.1/: the rows this plugin writes.
+const COMMS_FIXTURE = new URL("./fixtures/contract/wakes-comms-sample.jsonl", import.meta.url);
 const NOW = Date.parse("2026-11-13T12:00:00Z");
 
 const tmp = () => tempDir("tw-urgent-");
@@ -39,7 +41,8 @@ const wakesOf = (dir, day = "2026-11-13") => {
   const p = join(dir, "urgent", `wakes-${day}.jsonl`);
   return existsSync(p) ? readFileSync(p, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 };
-const fixtureRows = () => readFileSync(FIXTURE, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const rowsOf = (url) => readFileSync(url, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const fixtureRows = () => rowsOf(FIXTURE);
 
 // A test-only port of contract §4's row rules (stacksbot scripts/lib/urgent-state.mjs wakeProblems),
 // so every row this plugin writes is held to the same rules as the fixture's.
@@ -54,6 +57,19 @@ function isIsoTime(v) {
   const day = new Date(Date.UTC(y, mo - 1, d));
   return day.getUTCMonth() === mo - 1 && day.getUTCDate() === d && h <= 23 && mi <= 59 && Number(s) <= 59;
 }
+const SERVICES = ["twist", "comms"];
+const isMessageId = (v) => nonEmpty(v) || (Number.isSafeInteger(v) && v > 0);
+/** Urgent 1.3: why a posted DM has no usable anchor. `message_id` is the Twist one; `anchors` has one per service. */
+function dmProblems({ message_id: id, anchors, dm_service: service }) {
+  if (anchors == null) {
+    if (!isMessageId(id)) return ["message_id: required with dm_posted, or anchors.comms"];
+  } else {
+    if (!isPlainObject(anchors) || !Object.keys(anchors).length) return ["anchors"];
+    if (!Object.entries(anchors).every(([k, v]) => SERVICES.includes(k) && nonEmpty(v))) return ["anchors"];
+    if ((id == null ? undefined : String(id)) !== anchors.twist) return ["message_id: must equal anchors.twist"];
+  }
+  return SERVICES.includes(service) && !Object.hasOwn(anchors ?? { twist: id }, service) ? ["dm_service: no anchor"] : [];
+}
 function wakeProblems(row) {
   if (!isPlainObject(row)) return ["row: not an object"];
   const out = [];
@@ -65,10 +81,9 @@ function wakeProblems(row) {
   if (!nonEmpty(row.subject)) out.push("subject");
   if (!isPlainObject(row.facts)) out.push("facts");
   if (Object.hasOwn(row, "dm_posted") && typeof row.dm_posted !== "boolean") out.push("dm_posted");
-  if (row.dm_posted === true) {
-    const ok = nonEmpty(row.message_id) || (Number.isInteger(row.message_id) && row.message_id > 0);
-    if (!ok) out.push("message_id: required with dm_posted");
-  } else if (row.message_id != null) out.push("message_id: only with dm_posted true");
+  if (row.dm_service != null && !SERVICES.includes(row.dm_service)) out.push("dm_service");
+  if (row.dm_posted === true) out.push(...dmProblems(row));
+  else for (const k of ["message_id", "anchors"]) if (row[k] != null) out.push(`${k}: only with dm_posted true`);
   return out;
 }
 const requiredFields = () => {
@@ -106,6 +121,26 @@ test("fixture: the contract's required fields are in every row, and the port acc
   assert.notDeepEqual(wakeProblems({ ...anchor, message_id: null }), []);
   assert.notDeepEqual(wakeProblems({ ...anchor, dm_posted: "yes" }), []);
   assert.notDeepEqual(wakeProblems({ ...anchor, signal: 3 }), []);
+});
+
+test("553: the port accepts every comms-channel 1.1 row, and refuses what urgent 1.3 refuses", () => {
+  const rows = rowsOf(COMMS_FIXTURE);
+  assert.deepEqual(rows.map((r) => r.dm_posted), [false, false, true, true]);
+  for (const row of rows) assert.deepEqual(wakeProblems(row), [], row.id);
+  const anchored = rows[2];
+  const bad = {
+    "no anchor at all": { anchors: undefined },
+    "anchors not an object": { anchors: ["CommsMsgA"], dm_service: undefined },
+    "empty anchors": { anchors: {}, dm_service: undefined },
+    "an empty id": { anchors: { comms: "" } },
+    "a number for an id": { anchors: { comms: 7 } },
+    "an unknown service": { anchors: { comms: "CommsMsgA", slack: "x" } },
+    "a Comms id as message_id": { message_id: "CommsMsgA" },
+    "a service with no anchor": { dm_service: "twist" },
+    "an unknown dm_service": { dm_service: "slack" },
+    "anchors on a wake with no DM": { dm_posted: false },
+  };
+  for (const [what, over] of Object.entries(bad)) assert.equal(wakeProblems({ ...anchored, ...over }).length, 1, what);
 });
 
 test("urgentDir: $OPENCLAW_STATE_DIR/urgent, or null off the box", () => {
@@ -299,9 +334,10 @@ test("loop breaker: a muting trip appends the anchor wake after notify", async (
     source: "floor",
     signal: 8,
     subject: `comms:conv:${P(1349360)}`,
-    // The Critical went out as a DM with an id, but it is a Comms post: no Twist DM to adopt.
-    dm_posted: false,
-    message_id: null,
+    // The Critical went out as a Comms DM with an id: the runner adopts it. message_id is Twist's, so it isn't there.
+    dm_posted: true,
+    dm_service: "comms",
+    anchors: { comms: "4242" },
     facts: {
       by: "comms-loop-breaker",
       title: `Loop in my DM with Ada Bot (conversation ${P(1349360)})`,
@@ -327,12 +363,13 @@ test("loop breaker: a thread trip names the thread", async () => {
 });
 
 test("loop breaker: no message id, or not a DM, means no DM was posted", async () => {
-  for (const result of [null, undefined, { messageId: undefined, dm: true }, { messageId: "", dm: true }, { messageId: "5", dm: false }, { messageId: "5" }]) {
+  for (const result of [null, undefined, { messageId: undefined, dm: true }, { messageId: "", dm: true }, { messageId: 5, dm: true }, { messageId: "5", dm: false }, { messageId: "5" }, { messageId: undefined, dm: false, held: true }]) {
     const s = breakerSetup({ notify: async () => result });
     await s.trip();
     const [w] = wakesOf(s.dir);
     assertContractRow(w);
     assert.deepEqual([w.dm_posted, w.message_id], [false, null], JSON.stringify(result));
+    assert.deepEqual([w.dm_service, w.anchors], [undefined, undefined], JSON.stringify(result));
   }
 });
 
@@ -344,7 +381,7 @@ test("loop breaker: protected and held trips wake once per alert, with nothing t
   const pw = wakesOf(p.dir);
   assert.equal(pw.length, 1);
   assertContractRow(pw[0]);
-  assert.deepEqual([pw[0].facts.outcome, pw[0].facts.lever, pw[0].facts.lever_args, pw[0].dm_posted], ["protected", "propose", {}, false]);
+  assert.deepEqual([pw[0].facts.outcome, pw[0].facts.lever, pw[0].facts.lever_args, pw[0].anchors], ["protected", "propose", {}, { comms: "4242" }]);
   assert.equal(p.alerts[0].text, loopAlertText({ peerId: `conv:${P(1349360)}`, kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "protected" }));
 
   // Held: the breaker's own entry, cut short by hand an hour after it was set.
@@ -357,7 +394,7 @@ test("loop breaker: protected and held trips wake once per alert, with nothing t
   const hw = wakesOf(h.dir);
   assert.equal(hw.length, 1);
   assertContractRow(hw[0]);
-  assert.deepEqual([hw[0].facts.outcome, hw[0].facts.lever, hw[0].facts.lever_args], ["held", "propose", {}]);
+  assert.deepEqual([hw[0].facts.outcome, hw[0].facts.lever, hw[0].facts.lever_args, hw[0].anchors], ["held", "propose", {}, { comms: "4242" }]);
   assert.equal(h.alerts[0].text, loopAlertText({ peerId: `conv:${P(1349360)}`, kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "held", heldSince: until }));
 });
 
@@ -392,13 +429,13 @@ test("loop breaker: a fault in the wake path changes nothing else", async () => 
   assert.ok(thrower.logs.some((l) => l.includes(`urgent wake not written for conv:${P(1349360)}: Error: disk on fire`)));
   assert.ok(!thrower.logs.some((l) => /loop breaker failed/.test(l)));
 
-  // 483: the wake no longer reads the notify result (dm_posted is always false), so a result
-  // whose fields throw still leaves the trip and the wake standing.
-  const badResult = breakerSetup({ notify: async () => ({ messageId: "1", get dm() { throw new Error("getter"); }, get held() { throw new Error("getter"); } }) });
+  // 553: the wake reads the notify result again, as openclaw-twist's does: a fault there costs the wake, with a line.
+  const badResult = breakerSetup({ notify: async () => ({ messageId: "1", get dm() { throw new Error("getter"); } }) });
   assert.equal(await badResult.trip(), false);
   assert.equal(badResult.alerts.length, 1);
-  assert.equal(wakesOf(badResult.dir).length, 1);
-  assert.ok(!badResult.logs.some((l) => /urgent wake not written/.test(l)));
+  assert.deepEqual(wakesOf(badResult.dir), []);
+  assert.ok(badResult.logs.some((l) => l === `urgent wake not written for conv:${P(1349360)}: Error: getter`));
+  assert.ok(!badResult.logs.some((l) => /loop breaker failed/.test(l)));
 
   const file = join(tmp(), "not-a-dir");
   writeFileSync(file, "x");

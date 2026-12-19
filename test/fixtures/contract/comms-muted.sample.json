@@ -16,5 +16,20 @@
       "by": "urgent"
     }
   },
-  "threads": {}
+  "threads": {
+    "0000000000007000a0000000000000ca": {
+      "kind": "thread",
+      "reason": "spend: pace and money exceeded",
+      "mutedAt": "2026-12-11T12:00:00.000Z",
+      "until": null,
+      "by": "spend-guard"
+    },
+    "0000000000007000a0000000000000cb": {
+      "kind": "thread",
+      "reason": "loop breaker: 41 turns in 30 min",
+      "mutedAt": "2026-12-10T08:00:00.000Z",
+      "until": "2026-12-10T14:00:00.000Z",
+      "by": "comms-loop-breaker"
+    }
+  }
 }
