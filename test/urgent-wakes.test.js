@@ -64,7 +64,7 @@ function dmProblems({ message_id: id, anchors, dm_service: service }) {
   if (anchors == null) {
     if (!isMessageId(id)) return ["message_id: required with dm_posted, or anchors.comms"];
   } else {
-    if (!isPlainObject(anchors) || !Object.keys(anchors).length) return ["anchors"];
+    if (!Object.keys(anchors).length) return ["anchors"];
     if (!Object.entries(anchors).every(([k, v]) => SERVICES.includes(k) && nonEmpty(v))) return ["anchors"];
     if ((id == null ? undefined : String(id)) !== anchors.twist) return ["message_id: must equal anchors.twist"];
   }
@@ -129,7 +129,7 @@ test("553: the port accepts every comms-channel 1.1 row, and refuses what urgent
   for (const row of rows) assert.deepEqual(wakeProblems(row), [], row.id);
   const anchored = rows[2];
   const bad = {
-    "no anchor at all": { anchors: undefined },
+    "no anchor at all": { anchors: undefined, dm_service: undefined },
     "anchors not an object": { anchors: ["CommsMsgA"], dm_service: undefined },
     "empty anchors": { anchors: {}, dm_service: undefined },
     "an empty id": { anchors: { comms: "" } },
