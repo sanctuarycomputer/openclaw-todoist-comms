@@ -359,7 +359,7 @@ test("loop breaker: a thread trip names the thread", async () => {
   const [w] = wakesOf(s.dir);
   assertContractRow(w);
   assert.equal(w.subject, `comms:thread:${P(9)}`);
-  assert.deepEqual([w.facts.title, w.facts.lever, w.facts.lever_args], [`Loop in thread ${P(9)}`, "mute-conversation", { channel: "comms", thread: P(9) }]);
+  assert.deepEqual([w.facts.title, w.facts.lever, w.facts.lever_args, w.anchors], [`Loop in thread ${P(9)}`, "mute-conversation", { channel: "comms", thread: P(9) }, { comms: "4242" }]);
 });
 
 test("loop breaker: no message id, or not a DM, means no DM was posted", async () => {
@@ -404,7 +404,7 @@ test("loop breaker: a peer already muted by someone else gets no undoable lever"
   assert.equal(await s.trip(), false);
   const [w] = wakesOf(s.dir);
   assertContractRow(w);
-  assert.deepEqual([w.facts.outcome, w.facts.lever, w.facts.lever_args], ["muted", "propose", {}]);
+  assert.deepEqual([w.facts.outcome, w.facts.lever, w.facts.lever_args, w.anchors], ["muted", "propose", {}, { comms: "4242" }]);
   const tripAt = NOW + 2000;
   assert.equal(s.alerts[0].text, loopAlertText({ peerId: `conv:${P(1349360)}`, kind: "dm", senderName: "Ada Bot", turns: 3, minutes: 1, outcome: "muted", untilMs: tripAt + 6 * HOUR }));
 });
@@ -414,7 +414,7 @@ test("loop breaker: a memory-only mute gets no undoable lever", async () => {
   assert.equal(await s.trip(), false);
   const [w] = wakesOf(s.dir);
   assertContractRow(w);
-  assert.deepEqual([w.facts.outcome, w.facts.lever, w.facts.lever_args], ["memory-only", "propose", {}]);
+  assert.deepEqual([w.facts.outcome, w.facts.lever, w.facts.lever_args, w.anchors], ["memory-only", "propose", {}, { comms: "4242" }]);
   const tripAt = NOW + 2000;
   assert.equal(
     s.alerts[0].text,

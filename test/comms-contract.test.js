@@ -63,8 +63,9 @@ function breaker({ neverMute, notify = async () => ({ messageId: "4242", dm: tru
   });
   const trip = async (peerId) => {
     const verdicts = [];
+    const [kind, peerKind] = peerId.startsWith("thread:") ? ["thread", "thread"] : ["conv", "dm"];
     for (let i = 0; i < 3; i++) {
-      verdicts.push(await b.admit({ id: `x${i}`, kind: "conv", peerId, senderId: 99, senderName: "Help Desk" }, { kind: "dm" }));
+      verdicts.push(await b.admit({ id: `x${i}`, kind, peerId, senderId: 99, senderName: "Help Desk" }, { kind: peerKind }));
       clock.t += 1000;
     }
     return verdicts;
