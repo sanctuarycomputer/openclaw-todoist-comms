@@ -376,6 +376,14 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         return;
       }
 
+      // A row still listed at -1 after its cursor was set is a recheck (spec Design 3's backstop): the thread is asked
+      // for its end, and comments are read only when the end has passed the cursor.
+      if (row.obj_index === -1) {
+        const last = (await client.getThread(threadId, abortSignal))?.last_obj_index;
+        if (!Number.isInteger(last) || last < -1) throw new Error(`thread:${peer} has no last_obj_index`);
+        if (last <= at) return;
+      }
+
       for (let page = 0; page < MAX_PAGES_PER_POLL; page++) {
         const { rows, gaps, inOrder } = await readCommentsForward(client, threadId, at + 1, abortSignal);
         if (!inOrder) {
@@ -406,11 +414,55 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
     if (gaps.length) log(`thread:${peer}: comments missing at ${gaps.map((g) => (g.from === g.to ? g.from : `${g.from}-${g.to}`)).join(", ")}`);
   }
 
-  /** Sweep each listed thread until the signal fires. → the sweeps cut off or never started */
+  /** A row's place in the round robin: its thread peer, or its id as given after every peer when it is not one. */
+  function rowKey(row) {
+    try {
+      return toPeer(row?.thread_id);
+    } catch {
+      return `~${String(row?.thread_id)}`;
+    }
+  }
+
+  /**
+   * Whether a row is due. Only a row listed at -1 whose cursor is already set waits: it is the backstop of spec Design
+   * 3, rechecked at most once a RECHECK_MENTIONED_MS while it has direct_mention, else once a RECHECK_QUIET_MS, timed
+   * from its last sweep.
+   */
+  function isDue(row, key) {
+    if (row?.obj_index !== -1) return true;
+    if (!Number.isInteger(cursors.getCursor("threads", key))) return true;
+    const last = threads.state.rechecks.get(key);
+    if (!last) return true;
+    return now() - last.at >= (row.direct_mention === true ? RECHECK_MENTIONED_MS : RECHECK_QUIET_MS);
+  }
+
+  /**
+   * The listed rows in sweep order: by thread peer, starting after the one swept last (threads.state.last), wrapping
+   * round; a row waiting for its recheck is passed over and takes no place.
+   */
+  function sweepOrder(rows) {
+    const keyed = rows.map((row) => ({ row, key: rowKey(row) })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const listed = new Set(keyed.map((k) => k.key));
+    for (const key of threads.state.rechecks.keys()) if (!listed.has(key)) threads.state.rechecks.delete(key);
+    const last = threads.state.last;
+    const after = last === null ? 0 : keyed.findIndex((k) => k.key > last);
+    const start = after === -1 ? 0 : after;
+    return [...keyed.slice(start), ...keyed.slice(0, start)].filter(({ row, key }) => isDue(row, key));
+  }
+
+  /**
+   * Sweep the due rows, at most MAX_THREADS_PER_POLL, until the signal fires. A row counts as taken when its sweep
+   * starts, so one the budget cuts is not first again. → the sweeps cut off or never started
+   */
   async function sweepThreads(rows) {
-    for (let i = 0; i < rows.length; i++) {
-      if (abortSignal?.aborted) return rows.length - i;
-      const row = rows[i];
+    const due = sweepOrder(rows);
+    const take = due.slice(0, MAX_THREADS_PER_POLL);
+    const leftOver = due.length - take.length;
+    for (let i = 0; i < take.length; i++) {
+      if (abortSignal?.aborted) return take.length - i;
+      const { row, key } = take[i];
+      threads.state.last = key;
+      threads.state.rechecks.set(key, { at: now(), mentioned: row.direct_mention === true });
       try {
         await sweepThread(row);
       } catch (err) {
@@ -424,6 +476,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         }
       }
     }
+    if (leftOver > 0) logLimited("left", LIST_LOG_MS, `${leftOver} ${leftOver === 1 ? "thread" : "threads"} left for the next poll (at most ${MAX_THREADS_PER_POLL} a poll)`);
     return 0;
   }
 
@@ -466,9 +519,11 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         rows = await client.getUnreadThreads(abortSignal);
       } catch (err) {
         if (isCutOff(err)) return stopThreads("unread threads not read");
-        throw err;
+        // Contained (spec Design 1): a 5xx after the ladder, an SDK refusal, the package missing. DMs go on.
+        logLimited(`list:${String(err)}`, LIST_LOG_MS, `the unread threads could not be read: ${String(err)}`);
+        return;
       }
-      const left = await sweepThreads(rows);
+      const left = await sweepThreads(Array.isArray(rows) ? rows : []);
       if (abortSignal?.aborted) stopThreads(`${left} thread ${left === 1 ? "sweep" : "sweeps"} left`);
     },
   };

@@ -17,7 +17,8 @@ import { syncSkipReason } from "../src/consumer.js";
 import { createMuteList } from "../src/mutes.js";
 import { fromPeer } from "../comms-api/ids.js";
 import { fileURLToPath } from "node:url";
-import { fakeComms, threadWith, channelOf, idOf, peerOf, OWNER, BOT, STRANGER } from "./fake-comms.js";
+import { createCommsClient } from "../comms-api/client.js";
+import { fakeComms, threadWith, channelOf, idOf, peerOf, OWNER, BOT, STRANGER, TOKEN, WORKSPACE } from "./fake-comms.js";
 
 stubSdk();
 const producer = await import("../src/producer.js");
@@ -45,7 +46,7 @@ const comment = (n, i, over = {}) => ({
 const comments = (n, from, to, over = {}) => Array.from({ length: to - from + 1 }, (_, k) => comment(n, from + k, over));
 
 /** One producer per poll, as the monitor builds one per cycle; the thread state outlives them. */
-async function setup(threads, { policy = "open", cursorFile, at = {}, users, fail, botUserIds, mutes, admits, mentionRequired, state, env = {}, queueFails = 0, noThreads = false } = {}) {
+async function setup(threads, { policy = "open", cursorFile, at = {}, users, fail, botUserIds, mutes, admits, mentionRequired, state, env = {}, queueFails = 0, noThreads = false, loadSdk } = {}) {
   const dir = tempDir("commst-");
   const api = fakeComms({ threads, users, fail, now: () => clock.t });
   const clock = { t: NOW_MS };
@@ -68,12 +69,17 @@ async function setup(threads, { policy = "open", cursorFile, at = {}, users, fai
     }
     return enqueueAll(...args);
   };
-  for (const [peer, i] of Object.entries(at)) await cursors.setCursor("threads", peer, i);
+  for (const [peer, i] of Object.entries(at)) {
+    await cursors.setCursor("threads", peer, i);
+    // Listed where Comms lists a thread read up to its cursor: at the next index (540 T5), unless the case says.
+    const t = threads[fromPeer(peer)];
+    if (t && t.unreadAt === undefined) t.unreadAt = i + 1;
+  }
   const acked = [];
   const reported = [];
   const threadState = state ?? producer.createThreadState?.();
   const deps = {
-    client: api.client, queue, cursors, botUserId: BOT, freshSinceTs: FRESH_TS, now, log, mutes,
+    client: loadSdk ? createCommsClient({ token: TOKEN, workspaceId: WORKSPACE, loadSdk, fetchImpl: api.fetchImpl }) : api.client, queue, cursors, botUserId: BOT, freshSinceTs: FRESH_TS, now, log, mutes,
     dms: createDms({ client: api.client, botUserId: String(BOT), log, now }),
     admits: () => true,
     reports: { retryGaps: async () => {}, report: async (r) => { reported.push(r); } },
@@ -558,10 +564,12 @@ const firstSight = (n, { post = `${MENTION} post`, postBy = OWNER, by = OWNER, c
   threadWith({ creator: postBy, content: post, posted_ts: FRESH_TS + 5, comments: [comment(n, 0, { creator: by, content })] });
 
 test("TE1 first sight meets every rule: an unmentioned opening post is dropped while the mentioned comment is queued", async () => {
-  const s = await setup({ [idOf(1)]: firstSight(1, { post: "no mention here" }) }, rulesOf({ groupPolicy: "open" }));
+  const t = firstSight(1, { post: "no mention here" });
+  t.comments.push(comment(1, 1, { content: "no mention either" })); // TF2: a first-sight comment meets the rule too
+  const s = await setup({ [idOf(1)]: t }, rulesOf({ groupPolicy: "open" }));
   await s.pollThreads();
   assert.deepEqual(s.ids(), ["thread-comment:cm1x0"]);
-  assert.equal(s.cursor(1), 0);
+  assert.equal(s.cursor(1), 1);
 });
 
 test("TE1 first sight: an is_agent user's opening post and comment are dropped", async () => {
@@ -572,10 +580,12 @@ test("TE1 first sight: an is_agent user's opening post and comment are dropped",
 });
 
 test("TE1 first sight: an opening post by a sender outside groupAllowFrom is dropped, an admitted comment queued", async () => {
-  const s = await setup({ [idOf(1)]: firstSight(1, { postBy: STRANGER }) }, rulesOf({ groupPolicy: "allowlist", groupAllowFrom: [String(OWNER)] }));
+  const t = firstSight(1, { postBy: STRANGER });
+  t.comments.push(comment(1, 1, { creator: STRANGER, content: `${MENTION} me too` })); // TF2: a first-sight comment meets the rule too
+  const s = await setup({ [idOf(1)]: t }, rulesOf({ groupPolicy: "allowlist", groupAllowFrom: [String(OWNER)] }));
   await s.pollThreads();
   assert.deepEqual(s.ids(), ["thread-comment:cm1x0"]);
-  assert.equal(s.cursor(1), 0);
+  assert.equal(s.cursor(1), 1);
 });
 
 test("TE1 first sight: a muted thread's opening post and comment are dropped, the cursor at its end", async () => {
@@ -615,4 +625,126 @@ test("TE3 prime asks about each poll's senders: an agent who joins after the fir
   assert.equal(s.api.count("workspace_users/get"), 2);
   assert.deepEqual(s.ids(), ["thread-comment:cm1x1"]);
   assert.equal(s.cursor(1), 2);
+});
+
+// ---------------------------------------------------------------- Task 5: the cap, the order and the rechecks
+
+/** Opening-post-only threads 1..n, listed at -1 with direct_mention, staying listed after a mark (the backstop case). */
+const postOnly = (n, over = {}) => Object.fromEntries(Array.from({ length: n }, (_, k) => [idOf(k + 1), threadWith({ creator: BOT, creator_name: "User A", directMention: true, stayListed: true, unreadAt: -1, ...over })]));
+const seen = (n) => Object.fromEntries(Array.from({ length: n }, (_, k) => [peerOf(k + 1), -1]));
+const getones = (s) => s.api.calls.filter((c) => c.path === "threads/getone").map((c) => c.query.id);
+const leftLines = (s) => s.logs.filter((l) => /threads? left/.test(l));
+
+test("C22 the cap, round robin: 20 a poll, one 'left' line, the next poll starts after the last swept and wraps", async () => {
+  const threads = postOnly(25);
+  threads[idOf(22)].comments.push(comment(22, 0, { content: `${MENTION} hi` }));
+  const s = await setup(threads, { at: seen(25) });
+  await s.pollThreads();
+  assert.deepEqual(getones(s), Array.from({ length: 20 }, (_, k) => idOf(k + 1)));
+  assert.deepEqual(leftLines(s).length, 1);
+  assert.match(leftLines(s)[0], /\b5 threads left/);
+  assert.deepEqual(s.queued(), []);
+  s.clock.t += 61_000;
+  await s.pollThreads();
+  assert.deepEqual(getones(s).slice(20), [21, 22, 23, 24, 25, ...Array.from({ length: 15 }, (_, k) => k + 1)].map(idOf));
+  assert.deepEqual(s.ids(), ["thread-comment:cm22x0"]);
+  assert.equal(leftLines(s).length, 1, "the left line at most once in 10 minutes");
+  s.clock.t += 10 * 60_000;
+  await s.pollThreads();
+  assert.equal(leftLines(s).length, 2);
+});
+
+test("C22 a row answering 404 every poll takes its turn and the rest are swept", async () => {
+  const threads = postOnly(21);
+  threads[idOf(3)].gone = true;
+  const s = await setup(threads, { at: seen(21) });
+  await s.pollThreads();
+  assert.equal(getones(s).length, 20);
+  s.clock.t += 61_000;
+  await s.pollThreads();
+  assert.equal(getones(s)[20], idOf(21), "the row after the cut comes first");
+  assert.ok(getones(s).slice(20).includes(idOf(3)), "the 404 row takes its turn again");
+});
+
+test("C22 a row waiting for its recheck takes no place: 21 rows, one not due, 20 swept, no 'left' line", async () => {
+  const s = await setup(postOnly(21), { at: seen(21) });
+  s.state.rechecks.set(peerOf(7), { at: NOW_MS, mentioned: true });
+  await s.pollThreads();
+  assert.equal(getones(s).length, 20);
+  assert.ok(!getones(s).includes(idOf(7)));
+  assert.deepEqual(leftLines(s), []);
+});
+
+test("C23 an opening-post-only thread: first sight queues it and marks at -1; rechecked after a minute, not before", async () => {
+  const s = await setup({ [idOf(1)]: threadWith({ content: `${MENTION} post`, posted_ts: FRESH_TS + 5, directMention: true, stayListed: true }) });
+  await s.pollThreads();
+  assert.deepEqual(s.ids(), [`thread-post:${peerOf(1)}`]);
+  assert.deepEqual(s.api.threadMarked(), [[idOf(1), -1]]);
+  s.clock.t += 30_000;
+  await s.pollThreads();
+  assert.equal(s.api.count("threads/getone"), 1, "no recheck at +30 s");
+  assert.equal(s.api.count("comments/get"), 0);
+  s.clock.t += 31_000;
+  s.api.threads[idOf(1)].comments.push(comment(1, 0, { content: `${MENTION} reply` }));
+  await s.pollThreads();
+  assert.equal(s.api.count("threads/getone"), 2, "one recheck at +61 s");
+  assert.deepEqual(s.ids(), [`thread-post:${peerOf(1)}`, "thread-comment:cm1x0"]);
+  assert.deepEqual(s.api.threadMarked().at(-1), [idOf(1), 0]);
+  assert.equal(s.cursor(1), 0);
+});
+
+test("C23 without direct_mention: no recheck at +61 s or +5 min, one at +10 min; direct_mention turning on is rechecked a minute after the last check", async () => {
+  const s = await setup({
+    [idOf(1)]: threadWith({ creator: BOT, creator_name: "User A", stayListed: true }),
+    [idOf(2)]: threadWith({ creator: BOT, creator_name: "User A", stayListed: true }),
+  });
+  await s.pollThreads();
+  assert.equal(getones(s).length, 2);
+  for (const step of [61_000, 4 * 60_000]) {
+    s.clock.t += step;
+    await s.pollThreads();
+  }
+  assert.equal(getones(s).length, 2, "nothing rechecked inside 10 minutes");
+  s.api.threads[idOf(2)].directMention = true; // at about +5 min
+  s.clock.t += 60_000;
+  await s.pollThreads();
+  assert.deepEqual(getones(s).slice(2), [idOf(2)], "the mention turned on is rechecked a minute after its last check");
+  s.clock.t += 5 * 60_000; // +11 min from the first check
+  await s.pollThreads();
+  assert.ok(getones(s).slice(3).includes(idOf(1)), "the quiet one at 10 minutes");
+});
+
+test("disabled at -1: marked at -1 and off the list; staying listed, rechecked at 10 min, then a comment moves the cursor, nothing queued", async () => {
+  const off = await setup({ [idOf(1)]: threadWith() }, { policy: "disabled" });
+  await off.pollThreads();
+  assert.equal(off.cursor(1), -1);
+  assert.deepEqual(off.api.threadMarked(), [[idOf(1), -1]]);
+  assert.equal(off.api.threads[idOf(1)].listed, false);
+
+  const s = await setup({ [idOf(1)]: threadWith({ stayListed: true }) }, { policy: "disabled" });
+  await s.pollThreads();
+  s.clock.t += 30_000;
+  await s.pollThreads();
+  assert.equal(s.api.count("threads/getone"), 1, "no getone at +30 s");
+  s.clock.t += 10 * 60_000;
+  s.api.threads[idOf(1)].comments.push(comment(1, 0, { content: `${MENTION} hi` }));
+  await s.pollThreads();
+  assert.equal(s.api.count("threads/getone"), 2);
+  assert.equal(s.cursor(1), 0);
+  assert.deepEqual(s.api.threadMarked().at(-1), [idOf(1), 0]);
+  assert.deepEqual(s.queued(), []);
+});
+
+test("C21 the list contained: a failing get_unread, then a client whose SDK will not load, each resolve with one line; no more lines within 10 minutes", async () => {
+  const s = await setup({ [idOf(1)]: threadWith() }, { fail: { "threads/get_unread": true } });
+  await s.pollThreads();
+  s.clock.t += 60_000;
+  await s.pollThreads();
+  assert.equal(s.logs.length, 1, s.logs.join("\n"));
+  const n = await setup({ [idOf(1)]: threadWith() }, { loadSdk: async () => { throw new Error("no @todoist/comms-sdk on this box"); } });
+  await n.pollThreads();
+  n.clock.t += 9 * 60_000;
+  await n.pollThreads();
+  assert.equal(n.logs.length, 1, n.logs.join("\n"));
+  assert.match(n.logs[0], /comms-sdk/);
 });
