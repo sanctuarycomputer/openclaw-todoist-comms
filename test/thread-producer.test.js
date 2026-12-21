@@ -434,11 +434,12 @@ const rulesOf = (cfg) => {
 const later = (n, rows) => ({ [idOf(n)]: threadWith({ comments: [comment(n, 0), ...rows] }) });
 
 test("C4a requireMention: an unmentioned comment is dropped, the mentioned one queued and acked, the cursor past both", async () => {
-  const s = await setup(later(1, [comment(1, 1), comment(1, 2, { content: `${MENTION} hi` })]), { ...rulesOf({ groupPolicy: "open" }), at: { [peerOf(1)]: 0 } });
+  const other = `[User C](comms-mention://${STRANGER})`; // a mention of someone else is no mention of the bot (TE4)
+  const s = await setup(later(1, [comment(1, 1), comment(1, 2, { content: `${MENTION} hi` }), comment(1, 3, { content: `${other} hi` })]), { ...rulesOf({ groupPolicy: "open" }), at: { [peerOf(1)]: 0 } });
   await s.pollThreads();
   assert.deepEqual(s.ids(), ["thread-comment:cm1x2"]);
   assert.deepEqual(s.acked, ["thread-comment:cm1x2"]);
-  assert.equal(s.cursor(1), 2);
+  assert.equal(s.cursor(1), 3);
 });
 
 test("C4b a no-mention channel: both comments queued, the cursor past them", async () => {
@@ -548,4 +549,70 @@ test("TD3 the order and failed lines are limited per thread, the first-sight ord
   s.clock.t += 60_000;
   await s.pollThreads();
   for (const n of [1, 2, 3, 4, 5]) assert.equal(s.logs.filter((l) => l.includes(peerOf(n))).length, 1, `${n}: ${s.logs.join("\n")}`);
+});
+
+// ---------------------------------------------------------------- Task 4 review (TE1-TE3)
+
+/** A thread seen for the first time: its opening post (fresh) and one comment, both by `by` unless named. */
+const firstSight = (n, { post = `${MENTION} post`, postBy = OWNER, by = OWNER, content = `${MENTION} reply` } = {}) =>
+  threadWith({ creator: postBy, content: post, posted_ts: FRESH_TS + 5, comments: [comment(n, 0, { creator: by, content })] });
+
+test("TE1 first sight meets every rule: an unmentioned opening post is dropped while the mentioned comment is queued", async () => {
+  const s = await setup({ [idOf(1)]: firstSight(1, { post: "no mention here" }) }, rulesOf({ groupPolicy: "open" }));
+  await s.pollThreads();
+  assert.deepEqual(s.ids(), ["thread-comment:cm1x0"]);
+  assert.equal(s.cursor(1), 0);
+});
+
+test("TE1 first sight: an is_agent user's opening post and comment are dropped", async () => {
+  const s = await setup({ [idOf(1)]: firstSight(1, { postBy: AGENT, by: AGENT }) }, { ...rulesOf({ groupPolicy: "open" }), users: USERS, env: { OPENCLAW_STATE_DIR: tempDir("commsbots-") } });
+  await s.pollThreads();
+  assert.deepEqual(s.queued(), []);
+  assert.equal(s.cursor(1), 0);
+});
+
+test("TE1 first sight: an opening post by a sender outside groupAllowFrom is dropped, an admitted comment queued", async () => {
+  const s = await setup({ [idOf(1)]: firstSight(1, { postBy: STRANGER }) }, rulesOf({ groupPolicy: "allowlist", groupAllowFrom: [String(OWNER)] }));
+  await s.pollThreads();
+  assert.deepEqual(s.ids(), ["thread-comment:cm1x0"]);
+  assert.equal(s.cursor(1), 0);
+});
+
+test("TE1 first sight: a muted thread's opening post and comment are dropped, the cursor at its end", async () => {
+  const samplePath = fileURLToPath(new URL("./fixtures/contract/comms-muted.sample.json", import.meta.url));
+  const [live] = Object.keys(JSON.parse(readFileSync(samplePath, "utf8")).threads);
+  const mutes = createMuteList({ path: samplePath, log: () => {}, now: () => Date.parse("2026-12-11T13:00:00Z") });
+  const t = firstSight(0);
+  t.comments = t.comments.map((c) => ({ ...c, id: "cmute0", thread_id: fromPeer(live) }));
+  const s = await setup({ [fromPeer(live)]: t }, { ...rulesOf({ groupPolicy: "open" }), mutes });
+  await s.pollThreads();
+  assert.deepEqual(s.queued(), []);
+  assert.equal(s.cursors.getCursor("threads", live), 0);
+});
+
+test("TE2 the rules' order: a bot outside groupAllowFrom is dropped as a bot; an unmentioned stranger as not admitted", async () => {
+  const s = await setup(later(1, [comment(1, 1, { creator: AGENT, content: "plain" }), comment(1, 2, { creator: STRANGER, content: "plain" })]), {
+    ...rulesOf({ groupPolicy: "allowlist", groupAllowFrom: [String(OWNER)] }), at: { [peerOf(1)]: 0 }, users: USERS, env: { OPENCLAW_STATE_DIR: tempDir("commsbots-") },
+  });
+  await s.pollThreads();
+  const drops = s.logs.filter((l) => /^dropped /.test(l));
+  assert.deepEqual(drops.map((l) => [/from bot/.test(l), /not admitted/.test(l), /no @mention/.test(l)]), [[true, false, false], [false, true, false]], drops.join("\n"));
+  assert.match(drops[0], new RegExp(String(AGENT)));
+  assert.match(drops[1], new RegExp(String(STRANGER)));
+});
+
+test("TE3 prime asks about each poll's senders: an agent who joins after the first lookup is looked up again and dropped", async () => {
+  const s = await setup(later(1, [comment(1, 1, { content: `${MENTION} a` })]), { ...rulesOf({ groupPolicy: "open" }), at: { [peerOf(1)]: 0 }, env: { OPENCLAW_STATE_DIR: tempDir("commsbots-") } });
+  await s.pollThreads();
+  assert.equal(s.api.count("workspace_users/get"), 1);
+  const NEWBOT = 1000013;
+  s.api.users.push({ id: NEWBOT, full_name: "User F", is_agent: true });
+  const t = s.api.threads[idOf(1)];
+  t.comments.push(comment(1, 2, { creator: NEWBOT, content: `${MENTION} b` }));
+  t.listed = true;
+  s.clock.t += 11 * 60_000;
+  await s.pollThreads();
+  assert.equal(s.api.count("workspace_users/get"), 2);
+  assert.deepEqual(s.ids(), ["thread-comment:cm1x1"]);
+  assert.equal(s.cursor(1), 2);
 });
