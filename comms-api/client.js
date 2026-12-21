@@ -1,7 +1,7 @@
 // Thin Todoist Comms REST client for the plugin's DMs and, from 554, its threads. No openclaw coupling. Ids here are
 // the API's base58 ids; callers convert peers with ./ids.js. Five thread calls are made by Doist's SDK
-// (@todoist/comms-sdk, loaded through ./comms-sdk.js the first time one runs) under our own fetch: our tries, timeout
-// and headers, and Comms' own answer returned. The DM calls and getComments are our own requests. The token goes in the Authorization header and nowhere else: never in an error,
+// (@todoist/comms-sdk, loaded through ./comms-sdk.js the first time one runs) under our own fetch: our tries,
+// timeout and headers, and Comms' own answer returned. The DM calls and getComments are our own requests. The token goes in the Authorization header and nowhere else: never in an error,
 // a URL or a returned object.
 // Reading messages from an index expects a message at that index, or none after it. If Comms ever removes a row
 // outright, every read from that index throws a CommsError whose `firstObjIndex` says where the page did start.
@@ -203,7 +203,8 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
    * One call made by Doist's SDK: it builds the request and checks the answer against its schema, while the request
    * itself is ours (our tries, timeout, abort, headers) and the answer returned is Comms' own, every key as sent.
    * Each call has its own CommsApi, so two calls at once never read each other's answer. The SDK holds a placeholder,
-   * never the token: our fetch sets the header.
+   * never the token: our fetch sets the header. Some checks here (an SDK that returns without a request, a 2xx it
+   * accepts but that is not what we read) are refused by SDK 7.1.0 first; they stay for a later SDK that doesn't.
    */
   async function viaSdk(path, thing, { method = "GET", list = false, signal, landed = null }, run) {
     signal?.throwIfAborted();
@@ -309,6 +310,7 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
     addReaction: ({ messageId, reaction }, signal) => post("reactions/add", { reaction, message_id: messageId }, signal),
     removeReaction: ({ messageId, reaction }, signal) =>
       post("reactions/remove", { reaction, message_id: messageId }, signal),
+
     // ---- threads (554). Ids are the API's base58 strings; answers are Comms' own, snake_case, every key. ----
 
     /** Unread threads: [{channel_id, thread_id, obj_index, direct_mention}]; obj_index is the first unread item, -1 the opening post (540 T1, T5). */

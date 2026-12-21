@@ -371,7 +371,11 @@ test("L1 the SDK never holds the bot's token: our fetch sets the header itself",
 });
 
 test("L2 our fetch sends to the Comms API only: any other URL is refused unsent", async () => {
-  for (const url of ["https://example.com/api/v1.0/groups/get", "https://comms.todoist.com/api/v1.0x/groups/get", "https://comms.todoist.com/api/v2/groups/get", "http://comms.todoist.com/api/v1.0/groups/get"]) {
+  for (const url of ["https://example.com/api/v1.0/groups/get", "https://comms.todoist.com/api/v1.0x/groups/get", "https://comms.todoist.com/api/v2/groups/get", "http://comms.todoist.com/api/v1.0/groups/get",
+    // The base inside another host's URL: in its query, its path, and as userinfo.
+    "https://example.com/groups/get?next=https://comms.todoist.com/api/v1.0/groups/get",
+    "https://example.com/https://comms.todoist.com/api/v1.0/groups/get",
+    "https://comms.todoist.com@example.com/api/v1.0/groups/get"]) {
     const sdk = fakeSdk((f) => f(url, { method: "GET", headers: {} }));
     const { calls, client } = setupWith({ loadSdk: sdk.load }, recorded("groups"));
     await assert.rejects(client.getWorkspaceGroups(), { name: "CommsError", message: /not the Comms API/ }, url);
@@ -400,7 +404,8 @@ test("L3 an SDK that won't load fails the call, is tried again next call, and le
   const { client } = setupWith({ loadSdk: load }, recorded("groups"));
   await assert.rejects(client.getWorkspaceGroups(), /Cannot find package/);
   assert.deepEqual(await client.getWorkspaceGroups(), []);
-  assert.equal(tries, 2, "a failed load is not kept");
+  assert.deepEqual(await client.getWorkspaceGroups(), []);
+  assert.equal(tries, 2, "a failed load is not kept, a good one is: one load per client");
   let loads = 0;
   const dm = setupWith({ loadSdk: async () => { loads++; throw new Error("not installed"); } }, answer(200, []));
   assert.deepEqual(await dm.client.getWorkspaceUsers(), [], "a DM-path call needs no SDK");
