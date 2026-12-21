@@ -130,8 +130,9 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   const queue = queueEntry.store;
   for (const note of startNotes(account)) log(note);
 
-  // The thread rules read the config each cycle resolves (runCycle), so a policy changed in openclaw's config is seen at
-  // the next cycle, by the sweep and at the claim. The token and ids stay the start account's: no call re-reads a file.
+  // The thread rules read the section each cycle takes from openclaw's config (runCycle), so a policy changed there is
+  // seen at the next cycle, by the sweep, at the claim and by the gate. Only the section is taken: the token and ids
+  // stay the start account's, and no token file is read again.
   let live = account;
   // These outlive the producer, which is rebuilt per cycle: each holds what it has learned or said so far.
   const threadState = createThreadState();
@@ -201,17 +202,17 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   const threadNeedsMention = (item) => (item.kind === "thread" ? resolveRequireMention(live, item.channelId) : true);
 
   /**
-   * A thread turn's answer is not posted before comms-plugin-576: no Comms call, one line, and the delivery is told it
-   * was held back. runTurn then settles the item as skipped (no-thread-replies), so it is never retried.
+   * A thread turn's answer is not posted before comms-plugin-576: each block goes to `held` with no Comms call, and the
+   * delivery is told it was held back, so nothing is recorded as sent. The turn logs one line for all of them.
    */
-  const threadReply = async () => {
-    log("thread answer not posted: replies come with comms-plugin-576");
+  const threadReply = (held) => async () => {
+    held.blocks++;
     return { suppressed: true };
   };
 
   // ---------------------------------------------------- injected consumer effects
 
-  // The producer queues nothing but DMs, and admission asks the gate again.
+  // Asked of conversation items only (the consumer takes every other kind for a thread): the producer reads 1:1 DMs.
   const classifyPeer = async () => "dm";
 
   // An item may have waited in the queue while the conversation or the config changed, so the plugin's own two rules are
@@ -245,6 +246,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
       rows = page.rows.filter((row) => row.obj_index < item.objIndex);
     }
     const lastIndex = Number.isInteger(thread?.last_obj_index) ? thread.last_obj_index : item.objIndex;
+    // Kept for comms-plugin-576's probe, which asks whether a reply landed after it; nothing reads it before then.
     await queue.transition(item.id, { turnStart: { claimedAt: item.claimedAt, objIndex: Math.max(item.objIndex, lastIndex) } }, now());
     const transcript = buildTranscript(rows, item.messageId);
     if (item.messageId != null) {
@@ -254,15 +256,17 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     }
     const message = toThreadMessage(item, thread, transcript);
     log(`dispatching ${message.kind} ${message.peerId} from ${message.senderName}`);
+    const held = { blocks: 0 };
     await handleCommsInbound({
       message,
       account: live,
       cfg: core.config.current() ?? cfg,
       runtime,
-      reply: threadReply,
+      reply: threadReply(held),
       statusSink,
       verdict: { admit: true, admission: "dispatch", commandAuthorized },
     });
+    log(`thread answer not posted for ${item.id} in ${message.peerId}: ${held.blocks} ${held.blocks === 1 ? "block" : "blocks"} held back until comms-plugin-576`);
     throw Object.assign(new Error("thread answer not posted: replies come with comms-plugin-576"), { skipReason: "no-thread-replies" });
   }
 
@@ -349,9 +353,18 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // most one cycle body runs at a time and the queue and cursor stores are taken in one order.
   let cycleChain = Promise.resolve();
 
+  /** Takes this cycle's section from openclaw's config for the thread rules; a read that throws keeps the last one. */
+  function refreshLive() {
+    try {
+      live = { ...account, config: (core.config.current() ?? cfg)?.channels?.["todoist-comms"] ?? {} };
+    } catch (err) {
+      log(`the config could not be read; the thread rules stay as they were: ${String(err)}`); // the DM poll goes on
+    }
+  }
+
   async function runCycle({ signal }) {
     cycle++;
-    live = resolveCommsAccount(core.config.current() ?? cfg);
+    refreshLive();
     // This cycle's producer carries this cycle's deadline, so a stalling read is actively
     // cancelled rather than merely abandoned.
     const producer = makeProducer(signal);

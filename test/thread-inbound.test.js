@@ -44,7 +44,7 @@ const SECTION = { token: "fake", workspaceId: 1000002, botUserId: String(BOT), d
  * The real monitor over the fake. `config` is the section's thread keys; `h.setConfig` replaces the whole config with
  * a new object, as openclaw does. `dispatch(ctx, delivery)` is the agent's turn (default: it answers "hello").
  */
-async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, loadSdk, at = {} } = {}) {
+async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, loadSdk, at = {}, statusSink } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "commsti-"));
   const clock = { t: T0 };
   const now = () => clock.t;
@@ -71,7 +71,7 @@ async function start(t, { threads = {}, conversations = {}, config = {}, dispatc
   const { stop } = await monitor.monitorCommsProvider({
     abortSignal: ended.signal, accountId: "default", config: current, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
     runtime: { log: (m) => logs.push(m), error: (m) => logs.push(m) }, fetchImpl: api.fetchImpl, now, env: { OPENCLAW_STATE_DIR: dir },
-    ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(loadSdk ? { loadSdk } : {}),
+    ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(loadSdk ? { loadSdk } : {}), ...(statusSink ? { statusSink } : {}),
   });
   t.after(() => {
     stop();
@@ -80,7 +80,7 @@ async function start(t, { threads = {}, conversations = {}, config = {}, dispatc
   });
   const json = (name) => (existsSync(join(dir, name)) ? JSON.parse(readFileSync(join(dir, name), "utf8")) : {});
   const h = {
-    dir, api, clock, logs, contexts, cursors,
+    dir, api, clock, logs, contexts, cursors, stop,
     setConfig: (section) => { current = { channels: { "todoist-comms": { ...SECTION, ...section } } }; },
     items: () => Object.values(json("queue.json").items ?? {}),
     threadItems: () => h.items().filter((i) => i.kind === "thread"),
@@ -158,6 +158,7 @@ test("C1 a thread mention reaches the agent: read, acked by comment id, marked, 
   assert.equal(`agent:main:todoist-comms:${route.kind}:${route.id}`, row.session.replace(row.peer, TPEER));
   assert.ok(`agent:main:todoist-comms:${route.kind}:${route.id}`.endsWith(`:todoist-comms:group:thread:${TPEER}`));
   assert.equal(asked.ingress[0].conversation.kind, "group");
+  assert.equal(asked.ingress[0].policy.activation.requireMention, true, "the channel's rule reaches openclaw's gate");
   const [ctx] = h.contexts;
   assert.match(ctx.BodyForAgent, /@User A hello/);
   assert.doesNotMatch(ctx.BodyForAgent, /comms-mention:\/\//);
@@ -168,7 +169,8 @@ test("C1 a thread mention reaches the agent: read, acked by comment id, marked, 
 });
 
 test("C18 a thread turn runs once and posts nothing: no comment, no DM, no ✅ or ❌, one line naming 576, skipped no-thread-replies", { skip }, async (t) => {
-  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" } });
+  const outbound = [];
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, statusSink: (s) => { if (s?.lastOutboundAt) outbound.push(s); } });
   await h.until(() => h.threadItems()[0]?.state === "skipped", "the skip");
   const [item] = h.threadItems();
   assert.equal(item.reason, "no-thread-replies");
@@ -176,12 +178,34 @@ test("C18 a thread turn runs once and posts nothing: no comment, no DM, no ✅ o
   assert.equal(h.count("conversation_messages/add"), 0, JSON.stringify(h.api.posts()));
   assert.deepEqual(lines(h.api).filter((l) => /✅|❌/.test(l)), []);
   assert.ok(lines(h.api).includes("remove ⏳ comment cm0"));
-  assert.equal(h.logs.filter((l) => /576/.test(l)).length, 1, h.logs.join("\n"));
+  const held = h.logs.filter((l) => /576/.test(l));
+  assert.equal(held.length, 1, h.logs.join("\n"));
+  assert.match(held[0], /thread-comment:cm0/);
+  assert.match(held[0], /\b1 block\b/);
   assert.equal(h.logs.filter((l) => /reply delivery .*failed/.test(l)).length, 0);
+  assert.deepEqual(outbound, [], "nothing recorded as sent");
   h.clock.t += 31_000;
   await h.cycles(3);
   assert.equal(h.contexts.length, 1);
   assert.equal(h.count("conversation_messages/add"), 0, "no alert");
+});
+
+test("C18 one line a turn: three blocks held back log one line counting 3; a turn with none logs one counting 0", { skip }, async (t) => {
+  const three = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" },
+    dispatch: async (_, delivery) => { for (const text of ["one", "two", "three"]) await delivery.deliver({ text }); },
+  });
+  await three.until(() => three.threadItems()[0]?.state === "skipped", "the skip");
+  const held = three.logs.filter((l) => /576/.test(l));
+  assert.equal(held.length, 1, three.logs.join("\n"));
+  assert.match(held[0], /\b3 blocks\b/);
+  assert.deepEqual(three.api.commentAdds(), []);
+  const none = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, dispatch: async () => {} });
+  await none.until(() => none.threadItems()[0]?.state === "skipped", "the skip");
+  assert.equal(none.threadItems()[0].reason, "no-thread-replies");
+  const quiet = none.logs.filter((l) => /576/.test(l));
+  assert.equal(quiet.length, 1, none.logs.join("\n"));
+  assert.match(quiet[0], /\b0 blocks\b/);
 });
 
 test("the producer reads the refreshed config: a comment after the policy goes to disabled is not read or queued, its cursor moves", { skip }, async (t) => {
@@ -198,6 +222,37 @@ test("the producer reads the refreshed config: a comment after the policy goes t
   assert.equal(h.count("comments/get"), 1, "only the open sweep read comments");
   assert.ok(!lines(h.api).includes("add ⏳ comment cm1"));
   assert.ok(!h.items().some((i) => i.messageId === "cm1"));
+});
+
+test("the producer reads the refreshed config: allowlist without the sender drops a new comment at the sweep", { skip }, async (t) => {
+  const th = fresh({ comments: [comment(0)] });
+  const h = await start(t, { threads: { [THREAD]: th }, config: { groupPolicy: "open" } });
+  let once = true;
+  h.onMark(() => {
+    if (!once) return;
+    once = false;
+    h.setConfig({ groupPolicy: "allowlist", groupAllowFrom: [String(STRANGER)] });
+    th.comments.push(comment(1, { id: "cm1" }));
+  });
+  await h.until(() => h.cursor() === 1, "the cursor at 1");
+  assert.ok(!lines(h.api).includes("add ⏳ comment cm1"));
+  assert.ok(!h.items().some((i) => i.messageId === "cm1"));
+  assert.ok(h.logs.some((l) => /not admitted by groupPolicy/.test(l)), h.logs.join("\n"));
+});
+
+test("the producer and the gate read the refreshed config: a channel that stops requiring the mention lets an unmentioned comment through", { skip }, async (t) => {
+  const th = fresh({ creator: BOT, creator_name: "User A", comments: [comment(0)] });
+  const h = await start(t, { threads: { [THREAD]: th }, config: { groupPolicy: "open" }, dispatch: async () => {} });
+  let once = true;
+  h.onMark(() => {
+    if (!once) return;
+    once = false;
+    h.setConfig({ groupPolicy: "open", groups: { [CHANNEL_PEER]: { requireMention: false } } });
+    th.comments.push(comment(1, { id: "cm1", content: "no mention" }));
+  });
+  await h.until(() => h.contexts.length === 2, "both dispatches");
+  assert.equal(h.contexts[1].MessageSid, "cm1");
+  assert.equal(asked.ingress[1].policy.activation.requireMention, false, "the gate is asked with the live config");
 });
 
 test("C20 a queued thread item is denied after the policy goes to disabled; allowlist at the claim denies a sender outside groupAllowFrom", { skip }, async (t) => {
@@ -245,6 +300,7 @@ test("C4c an unmentioned comment in a no-mention channel reaches the agent: no �
   await h.until(() => h.contexts.length === 1, "the dispatch");
   const calls = lines(h.api);
   assert.ok(calls.indexOf("add ⏳ comment cm0") > calls.indexOf("mark 0"), calls.join("\n"));
+  assert.equal(asked.ingress[0].policy.activation.requireMention, false, "the channel's rule reaches openclaw's gate");
 });
 
 test("the claim asks the channel's requireMention again: an unmentioned comment queued under false is skipped once the channel requires the mention", { skip }, async (t) => {
@@ -262,13 +318,28 @@ test("C4a's mark: a mentioned comment's ⏳ is added at ingestion, by comment id
   assert.ok(calls.indexOf("add ⏳ comment cm0") < calls.indexOf("mark 0"), calls.join("\n"));
 });
 
-test("an opening-post trigger: dispatched with no comment read, ⏳ by thread id, MessageSid thread-post:<peer>", { skip }, async (t) => {
-  const h = await start(t, { threads: { [THREAD]: fresh({ content: `${MENTION} look at this` }) }, config: { groupPolicy: "open" } });
+test("an opening-post trigger: dispatched with no comment read in its turn and no transcript, ⏳ by thread id, MessageSid thread-post:<peer>", { skip }, async (t) => {
+  // One unmentioned comment: the sweep reads it (and drops it); the turn reads nothing.
+  const h = await start(t, { threads: { [THREAD]: fresh({ content: `${MENTION} look at this`, comments: [comment(0, { content: "an aside" })] }) }, config: { groupPolicy: "open" } });
   await h.until(() => h.contexts.length === 1, "the dispatch");
-  assert.equal(h.count("comments/get"), 0);
+  assert.equal(h.count("comments/get"), 1, "the sweep's read only");
+  assert.doesNotMatch(h.contexts[0].BodyForAgent, /Conversation so far/);
   assert.ok(lines(h.api).includes(`add ⏳ thread ${THREAD}`));
   assert.equal(h.contexts[0].MessageSid, `thread-post:${TPEER}`);
   assert.match(h.contexts[0].BodyForAgent, /@User A look at this/);
+});
+
+test("a comment's transcript: the opening post first, then the 15 comments before the trigger in order, nothing after it", { skip }, async (t) => {
+  const quiet = Array.from({ length: 20 }, (_, i) => comment(i, { id: `cm${i}`, content: `comment ${i}` }));
+  quiet[18] = comment(18, { id: "cm18", content: `${MENTION} what about this?` });
+  const h = await start(t, { threads: { [THREAD]: fresh({ creator: BOT, creator_name: "User A", comments: quiet }) }, config: { groupPolicy: "open" } });
+  await h.until(() => h.contexts.length === 1, "the dispatch");
+  assert.equal(h.contexts[0].MessageSid, "cm18");
+  const before = Array.from({ length: 15 }, (_, k) => `User B: comment ${k + 3}`);
+  const block = ["Conversation so far:", "User A: the opening post", ...before].join("\n");
+  assert.ok(h.contexts[0].BodyForAgent.includes(`${block}\n\nNew message from User B:`), h.contexts[0].BodyForAgent);
+  assert.doesNotMatch(h.contexts[0].BodyForAgent, /comment 19/);
+  assert.deepEqual(h.api.commentReads(), [0, 3], "the sweep from 0, the turn from 18 - 15");
 });
 
 // ---------------------------------------------------------------- C21: threads never stop DMs
@@ -284,7 +355,7 @@ test("C21 a failing thread list: the DM is claimed before the list is asked, and
     conversations: { [DM.id]: { getone: { ...DM, last_obj_index: 0 }, rows: [{ ...dmRow }] } },
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) },
     config: { groupPolicy: "open" },
-    fail: { "threads/get_unread": () => { seen ??= dmState(h); return true; } },
+    fail: { "threads/get_unread": () => { if (seen === undefined) seen = dmState(h) ?? "absent"; return true; } },
   });
   await h.until(() => dmAnswered(h), "the DM's answer");
   await h.cycles(2);
@@ -299,7 +370,7 @@ test("C21 an SDK that will not load: the DM is claimed before the load is asked,
     conversations: { [DM.id]: { getone: { ...DM, last_obj_index: 0 }, rows: [{ ...dmRow }] } },
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) },
     config: { groupPolicy: "open" },
-    loadSdk: async () => { seen ??= dmState(h); throw new Error("no @todoist/comms-sdk on this box"); },
+    loadSdk: async () => { if (seen === undefined) seen = dmState(h) ?? "absent"; throw new Error("no @todoist/comms-sdk on this box"); },
   });
   await h.until(() => dmAnswered(h), "the DM's answer");
   await h.cycles(2);
@@ -317,7 +388,7 @@ test("C21 a hanging thread call: the DM is answered before the phase's cut-off, 
     over: {
       "threads/getone": (call) => {
         if (call.query.id !== THREAD) return { id: call.query.id, ...h.api.threads[call.query.id].thread, last_obj_index: 0 };
-        seen ??= dmState(h);
+        if (seen === undefined) seen = dmState(h) ?? "absent";
         return new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(call.signal.reason), { once: true }));
       },
     },
@@ -331,6 +402,24 @@ test("C21 a hanging thread call: the DM is answered before the phase's cut-off, 
   await h.until(() => getones().length >= 2, "the next cycle's sweep");
   assert.equal(getones()[1], second, "the cut row counted as taken");
   assert.equal(h.logs.slice(0, cut + 1).filter((l) => /thread phase stopped/.test(l)).length, 1);
+});
+
+test("a stop during a hanging thread call ends the phase at once, well before its budget", { skip }, async (t) => {
+  let hanging = false;
+  const h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) },
+    config: { groupPolicy: "open" },
+    threadPhaseMs: 60_000,
+    over: {
+      "threads/getone": (call) => {
+        hanging = true;
+        return new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(call.signal.reason), { once: true }));
+      },
+    },
+  });
+  await h.until(() => hanging, "the hanging call");
+  h.stop();
+  await h.until(() => h.logs.some((l) => /thread phase stopped/.test(l)), "the stop line");
 });
 
 // ---------------------------------------------------------------- C25: the thread dead letter
