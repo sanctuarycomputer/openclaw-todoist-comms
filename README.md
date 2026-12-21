@@ -4,7 +4,7 @@ The Todoist Comms channel plugin for [OpenCLAW](https://openclaw.ai). It lets an
 
 Forked from [openclaw-twist](https://github.com/sanctuarycomputer/openclaw-twist), Sanctuary Computer's Twist channel plugin, whose queue, loop guards and tests it keeps. Built for Sanctuary Computer's Stacksbot assistant.
 
-> **Status: 0.1.0.** Direct messages between the bot and the people in `allowFrom`, over the Comms API. Channel threads and group DMs are not read: they come with milestone 2.
+> **Status: 0.1.0.** Direct messages between the bot and the people in `allowFrom`, over the Comms API. Channel threads are read only when `groupPolicy` is `open` or `allowlist` (absent means `disabled`): a mention there reaches the agent, but its answer is not posted until comms-plugin-576. Group DMs are not read: they come with milestone 2.
 
 ## What it does
 
@@ -45,7 +45,9 @@ This version writes no `STACKSBOT_FAILURE` lines (contract §11): the emitter is
 | `pollIntervalMs` | integer, 2000-600000 | Default 15000. `COMMS_POLL_INTERVAL_MS` |
 | `dmPolicy` | `pairing`, `allowlist`, `open`, `disabled` | Use `allowlist`. `disabled` answers nobody; the others still answer only the people in `allowFrom` |
 | `allowFrom` | array of ids | Who is answered, and whose DM may be posted to. `"*"` stands for nobody |
-| `groupPolicy`, `groupAllowFrom`, `groups`, `mentionPatterns` | | Kept from openclaw-twist; nothing reaches them until milestone 2 |
+| `groupPolicy` | `open`, `allowlist`, `disabled` | Channel threads. Absent means `disabled`: no comment is read and the threads are marked read at their end. `allowlist` answers only the people in `groupAllowFrom`. Replies come with comms-plugin-576 |
+| `groupAllowFrom`, `groups` | array of ids; `{ "<channel peer>" or "*": { "requireMention": false } }` | Who is answered in threads under `allowlist`; the channels (32-hex peer, or `*` for all) whose threads need no @mention of the bot |
+| `mentionPatterns` | | Kept from openclaw-twist; unused |
 | `defaultTo` | string, `conv:<peer>` | Where proactive posts go. `COMMS_DEFAULT_TO` |
 | `criticalTo` | string, `conv:<peer>` | Where loop-breaker Criticals go; unset means `defaultTo` |
 | `neverMute` | array of `conv:<32 lowercase hex>` | Peers that are never muted; no default |

@@ -476,7 +476,8 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         }
       }
     }
-    if (leftOver > 0) logLimited("left", LIST_LOG_MS, `${leftOver} ${leftOver === 1 ? "thread" : "threads"} left for the next poll (at most ${MAX_THREADS_PER_POLL} a poll)`);
+    // A cut the last mark swallowed ends the loop by itself: the stop line is the phase's one line then (TH2).
+    if (leftOver > 0 && !abortSignal?.aborted) logLimited("left", LIST_LOG_MS, `${leftOver} ${leftOver === 1 ? "thread" : "threads"} left for the next poll (at most ${MAX_THREADS_PER_POLL} a poll)`);
     return 0;
   }
 

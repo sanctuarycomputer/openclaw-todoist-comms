@@ -55,7 +55,10 @@ export function backlogAlertText(waiting, nowMs) {
 
 /** A message that will never be answered (retries exhausted): one alert per message. */
 export function deadLetterAlertText(item, attempts, errText) {
-  return `${ALERT_HEADER}\nNeeds Hugh: the bot couldn't answer ${item?.senderName || "someone"}'s message after ${attempts} tries and has given up on it (they were told it's flagged). Error: ${String(errText ?? "").replace(/\s+/g, " ").slice(0, 240)}`;
+  const error = String(errText ?? "").replace(/\s+/g, " ").slice(0, 240);
+  // Nothing is posted to a thread before comms-plugin-576, so its sender was not told.
+  if (item?.kind === "thread") return `${ALERT_HEADER}\nNeeds Hugh: the bot couldn't answer ${item?.senderName || "someone"}'s thread comment after ${attempts} tries and has given up on it. Error: ${error}`;
+  return `${ALERT_HEADER}\nNeeds Hugh: the bot couldn't answer ${item?.senderName || "someone"}'s message after ${attempts} tries and has given up on it (they were told it's flagged). Error: ${error}`;
 }
 
 /** One reply has been running too long: the bot may be stuck. One alert per incident. */
@@ -101,13 +104,14 @@ export function isPermanentError(err) {
  * `empty` comes last: a message with no text and no file (routing.js isEmptyMessage) has nothing to answer, so it is
  * set aside with no turn and no ✅, after every reason that would have set it aside anyway.
  */
-export function syncSkipReason(item, nowMs, botUserId, isBotSender = () => false, isMuted = () => false) {
+export function syncSkipReason(item, nowMs, botUserId, isBotSender = () => false, isMuted = () => false, threadNeedsMention = () => true) {
   if (isBotSender(item)) return "bot-sender";
   if (isMuted(item)) return "muted";
   if (item.firstSightBacklog) return "backlog";
   // postedTs is in seconds.
   if (nowMs - (item.postedTs ?? 0) * 1000 > REPLAY_HORIZON_MS) return "stale";
-  if (item.kind !== "conv" && !contentMentionsBot(item.content, botUserId)) return "no-mention";
+  // A thread's channel may not require the mention (comms-plugin-555: requireMention false); anything else not a DM does.
+  if (item.kind !== "conv" && threadNeedsMention(item) && !contentMentionsBot(item.content, botUserId)) return "no-mention";
   if (isEmptyMessage(item)) return "empty";
   return null;
 }
@@ -129,7 +133,7 @@ export function syncSkipReason(item, nowMs, botUserId, isBotSender = () => false
  *   so nothing is written (contract comms-channel 1.0 §11: no Comms failure lines in milestone 1).
  * @param {ReturnType<typeof createRateLimiter>} [deps.failureLimiter] rate-limits the retry lines; a fresh one by default.
  */
-export function createConsumer({ queue, botUserId, now, log, classifyPeer, admission, runTurn, probe, react, alert, replyInPlace, inFlight = new Map(), isBotSender = () => false, isMuted = () => false, loopBreaker, failureSink = undefined, failureLimiter = createRateLimiter() }) {
+export function createConsumer({ queue, botUserId, now, log, classifyPeer, admission, runTurn, probe, react, alert, replyInPlace, inFlight = new Map(), isBotSender = () => false, isMuted = () => false, threadNeedsMention = () => true, loopBreaker, failureSink = undefined, failureLimiter = createRateLimiter() }) {
   const settlePromises = new Set(); // test-only visibility into in-flight settle() work; see idle()
   let highWaterAlerted = false;
   let storageAlerted = false; // one storage alert per process; monitor's alert() dedupes across restarts
@@ -146,7 +150,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
   };
 
   /** Queued items someone is actually waiting on: not backlog, stale, unmentioned or empty (those are only set aside). */
-  const waitingItems = () => queue.itemsInState("queued").filter((i) => !syncSkipReason(i, now(), botUserId, isBotSender, isMuted));
+  const waitingItems = () => queue.itemsInState("queued").filter((i) => !syncSkipReason(i, now(), botUserId, isBotSender, isMuted, threadNeedsMention));
 
   async function storageFailed(err, item) {
     log(`queue persist failed${item ? ` for ${item.id}` : ""}: ${String(err)}`);
@@ -154,7 +158,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
     storageAlerted = true;
     const at = now();
     const waiting = waitingItems();
-    if (item && !syncSkipReason(item, now(), botUserId, isBotSender, isMuted) && !waiting.some((w) => w.id === item.id)) waiting.push(item);
+    if (item && !syncSkipReason(item, now(), botUserId, isBotSender, isMuted, threadNeedsMention) && !waiting.some((w) => w.id === item.id)) waiting.push(item);
     const alerted = (await safeAlert(storageAlertText(waiting))) !== false;
     emitLine({ source: "twist-inbox-storage", what: "storage", class: "storage", cause: failureCause(String(err)), alerted, at });
   }
@@ -187,10 +191,11 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
   // the sync checks are cheap. They run BEFORE the (network-hitting) peer classification and
   // the mention test: a backlog or stale item costs nothing to drop.
   async function policyVerdict(item) {
-    const sync = syncSkipReason(item, now(), botUserId, isBotSender, isMuted);
+    const sync = syncSkipReason(item, now(), botUserId, isBotSender, isMuted, threadNeedsMention);
     if (sync) return { skip: sync };
     const kind = item.kind === "conv" ? await classifyPeer(item) : "thread";
-    if (kind !== "dm" && !contentMentionsBot(item.content, botUserId)) return { skip: "no-mention", kind };
+    const needsMention = kind === "thread" ? threadNeedsMention(item) : kind !== "dm"; // a group DM keeps today's rule
+    if (needsMention && !contentMentionsBot(item.content, botUserId)) return { skip: "no-mention", kind };
     const adm = await admission(item);
     if (!adm.admit) return { skip: `admission:${adm.admission}`, kind, detail: adm.detail };
     return { commandAuthorized: adm.commandAuthorized, kind };
@@ -246,6 +251,13 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
   // Bookkeeping ON TOP OF an already-failed turn: classify the error and record the verdict
   // (gone / dead-letter / retry with backoff). May throw — settle() contains it.
   async function recordFailure(item, err) {
+    // A turn that ran and must not be retried says why (comms-plugin-555: a thread answer before 576): settled at once.
+    if (typeof err?.skipReason === "string" && err.skipReason) {
+      log(`skip ${item.id} (${item.peerId}): ${err.skipReason}`); // the turn has said why in its own line
+      await safeReact(item, "remove", "⏳");
+      await queue.transition(item.id, { state: "skipped", reason: err.skipReason }, now());
+      return;
+    }
     if (isPermanentError(err)) {
       await safeReact(item, "remove", "⏳"); // terminal: nothing is coming, don't leave it pending
       await queue.transition(item.id, { state: "skipped", reason: "gone", lastError: String(err) }, now());
@@ -335,7 +347,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
     const mutedSkips = new Map(); // peerId -> count
     for (const item of queue.itemsInState("queued")) {
       if (item.nextAttemptAt > now()) continue;
-      const reason = syncSkipReason(item, now(), botUserId, isBotSender, isMuted);
+      const reason = syncSkipReason(item, now(), botUserId, isBotSender, isMuted, threadNeedsMention);
       if (!reason) continue;
       // Bot items can be queued by the thousand (a bot loop), so they get one summary line
       // and no ⏳ cleanup: nobody is watching a bot's message, and a reaction call per item
@@ -430,7 +442,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
           const item = queue.selectClaimable(now(), new Set([...inFlight.keys(), ...passed]), MAX_GLOBAL_TURNS - inFlight.size);
           if (!item) break;
           // Never claim what the drain would set aside (it can reappear here if it became skippable mid-tick).
-          if (syncSkipReason(item, now(), botUserId, isBotSender, isMuted)) { passed.add(item.peerId); continue; }
+          if (syncSkipReason(item, now(), botUserId, isBotSender, isMuted, threadNeedsMention)) { passed.add(item.peerId); continue; }
           // Reserve the peer slot BEFORE the (awaited) claim persist, so a claim that's slow
           // to persist can't let another loop iteration double-claim the same peer.
           inFlight.set(item.peerId, { id: item.id, startedAt: now(), hungAlerted: false });

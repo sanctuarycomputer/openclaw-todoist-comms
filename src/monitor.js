@@ -2,6 +2,7 @@
 //
 //   producer.pollOnce()  → sweeps the unread DMs and ENQUEUES everything new (transport only)
 //   consumer.tick()      → claims queued items, applies policy, runs the agent turn
+//   producer.pollThreads() → sweeps the unread channel threads under THREAD_PHASE_MS, when groupPolicy lets them in
 //   queue.prune(now)     → tombstones long-finished items
 //
 // The old at-most-once path (cursor advanced before dispatch, fire-and-forget
@@ -11,16 +12,16 @@
 // producer.js / consumer.js / routing.js, and every post and reaction in posters.js.
 import { createCommsClient } from "../comms-api/client.js";
 import { fromPeer } from "../comms-api/ids.js";
-import { resolveCommsAccount } from "./config.js";
+import { groupAdmits, groupPolicyOf, resolveCommsAccount, resolveRequireMention } from "./config.js";
 import { contentMentionsBot, routingPeer, buildTranscript, turnDeliveryVerdict, fastAckDecision } from "./routing.js";
 import { admissionVerdict, handleCommsInbound } from "./inbound.js";
 import { createQueueStore } from "./queue.js";
-import { createProducer } from "./producer.js";
+import { createProducer, createThreadState } from "./producer.js";
 import { botIdOf, createDms, ownersOf, postableTo, startNotes } from "./dms.js";
 import { createDmReports } from "./dm-reports.js";
 import { createOwnPosts } from "./own-posts.js";
 import { createPosters } from "./posters.js";
-import { readNewest } from "./pages.js";
+import { readCommentsForward, readNewest } from "./pages.js";
 import { createBotSenders } from "./bot-senders.js";
 import { createMuteList, muteFilePath } from "./mutes.js";
 import { createLoopBreaker } from "./loop-breaker.js";
@@ -34,6 +35,15 @@ import { getCommsRuntime } from "./runtime.js";
 // skipped by the consumer. Sized to span a realistic outage (not just a deploy): a
 // 10-minute window silently swallowed messages that landed during longer downtime.
 const FIRST_SIGHT_GRACE_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * The thread phase's budget in a cycle (comms-plugin-555, spec Design 1): threads are swept after the DM tick, under
+ * a signal of their own, so a failing or hanging thread call never delays a DM answer. One thread call can take 87 s
+ * on the client's ladder; the budget, not the call, bounds the phase.
+ */
+export const THREAD_PHASE_MS = 45_000;
+/** Comments read before a thread comment for its turn's transcript (buildTranscript keeps the last 15). */
+const THREAD_CONTEXT_ROWS = 15;
 
 /**
  * Per-process, per-queue-file ingestion state: one store, one in-flight map, one boot
@@ -89,7 +99,7 @@ function acquireQueueStore(queuePath, log, now) {
  * @param {object} [p.env]  names the folder of the files shared with Stacksbot ($OPENCLAW_STATE_DIR)
  * @returns {Promise<{stop: () => void}>}
  */
-export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, ownPostsPath, fetchImpl = fetch, now = Date.now, env = process.env }) {
+export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, ownPostsPath, fetchImpl = fetch, now = Date.now, threadPhaseMs = THREAD_PHASE_MS, loadSdk, env = process.env }) {
   const core = getCommsRuntime();
   const cfg = config ?? core.config.current();
   const account = resolveCommsAccount(cfg);
@@ -98,7 +108,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   }
   if (!queuePath) throw new Error("todoist-comms: queuePath is required (durable ingestion queue)");
   if (!ownPostsPath) throw new Error("todoist-comms: ownPostsPath is required (the posts recovery must not take for replies)");
-  const client = createCommsClient({ token: account.token, workspaceId: account.workspaceId, fetchImpl });
+  const client = createCommsClient({ token: account.token, workspaceId: account.workspaceId, loadSdk, fetchImpl });
   const { botUserId, loopGuards: guards } = account;
   const log = (m) => runtime.log?.(`[todoist-comms] ${m}`);
   // Anything posted at/after this (seconds) is "fresh" on first sight; older is backlog.
@@ -120,7 +130,11 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   const queue = queueEntry.store;
   for (const note of startNotes(account)) log(note);
 
+  // The thread rules read the config each cycle resolves (runCycle), so a policy changed in openclaw's config is seen at
+  // the next cycle, by the sweep and at the claim. The token and ids stay the start account's: no call re-reads a file.
+  let live = account;
   // These outlive the producer, which is rebuilt per cycle: each holds what it has learned or said so far.
+  const threadState = createThreadState();
   const owners = ownersOf(account.config);
   const dms = createDms({ client, botUserId, log, now });
   const botSenders = createBotSenders({ client, log, now, env, allowBots: account.config.allowBots === true, botUserIds: account.config.botUserIds });
@@ -165,6 +179,36 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     transcript,
   });
 
+  /** A thread item → the normalized message, with the thread read for its turn (comms-plugin-555). */
+  const toThreadMessage = (item, thread, transcript) => ({
+    // A comment's own id; the opening post has none of its own, so its item id (never the base58 thread id).
+    messageId: item.messageId ?? item.id,
+    kind: "thread",
+    threadId: item.threadId,
+    groupId: item.channelId,
+    threadTitle: thread?.title ?? undefined,
+    ...routingPeer({ kind: "thread", threadId: item.threadId }),
+    senderId: item.senderId,
+    senderName: item.senderName,
+    text: item.content,
+    attachmentCount: item.attachmentCount,
+    timestamp: item.postedTs ? item.postedTs * 1000 : now(),
+    directMention: contentMentionsBot(item.content, botUserId),
+    transcript,
+  });
+
+  /** Whether a thread item needs the bot's mention: its channel's requireMention, read from the live config. */
+  const threadNeedsMention = (item) => (item.kind === "thread" ? resolveRequireMention(live, item.channelId) : true);
+
+  /**
+   * A thread turn's answer is not posted before comms-plugin-576: no Comms call, one line, and the delivery is told it
+   * was held back. runTurn then settles the item as skipped (no-thread-replies), so it is never retried.
+   */
+  const threadReply = async () => {
+    log("thread answer not posted: replies come with comms-plugin-576");
+    return { suppressed: true };
+  };
+
   // ---------------------------------------------------- injected consumer effects
 
   // The producer queues nothing but DMs, and admission asks the gate again.
@@ -174,6 +218,13 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // asked again before openclaw's. The consumer's skip branch logs every denial.
   const admission = async (item) => {
     const denied = (why, detail) => ({ admit: false, admission: why, commandAuthorized: false, detail });
+    if (item.kind === "thread") {
+      // The policy is asked again: the item may have waited while the config changed (C20).
+      const policy = groupPolicyOf(live);
+      if (policy !== "open" && policy !== "allowlist") return denied("thread-policy", `groupPolicy ${policy}`);
+      if (policy === "allowlist" && !groupAdmits(live, item.senderId)) return denied("not-in-groupAllowFrom");
+      return admissionVerdict({ message: toThreadMessage(item, null, []), account: live, cfg: core.config.current() ?? cfg });
+    }
     const { dm, other, why, field } = await dms.check(fromPeer(item.conversationId), abortSignal);
     if (!dm) return denied("not-a-dm", `${field}: ${why}`); // the field, so the log says what changed; never the text
     if (item.senderId !== other) return denied("sender-not-in-dm");
@@ -181,7 +232,42 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     return admissionVerdict({ message: toNormalizedMessage(item), account, cfg: core.config.current() ?? cfg });
   };
 
+  /**
+   * A thread's turn: the thread (its title, and its opening post as the transcript's first row), and for a comment the
+   * comments before it. Dispatched once; its answer is held back (threadReply), and the item is settled skipped.
+   */
+  async function runThreadTurn(item, { commandAuthorized }) {
+    const threadId = fromPeer(item.threadId);
+    const thread = await client.getThread(threadId, abortSignal);
+    let rows = [];
+    if (item.messageId != null) {
+      const page = await readCommentsForward(client, threadId, Math.max(0, item.objIndex - THREAD_CONTEXT_ROWS), abortSignal);
+      rows = page.rows.filter((row) => row.obj_index < item.objIndex);
+    }
+    const lastIndex = Number.isInteger(thread?.last_obj_index) ? thread.last_obj_index : item.objIndex;
+    await queue.transition(item.id, { turnStart: { claimedAt: item.claimedAt, objIndex: Math.max(item.objIndex, lastIndex) } }, now());
+    const transcript = buildTranscript(rows, item.messageId);
+    if (item.messageId != null) {
+      // The opening post goes first, after buildTranscript's cut, so the thread's question is never cut away.
+      const poster = thread?.creator_name ?? (await botSenders.nameOf(thread?.creator)) ?? String(thread?.creator);
+      transcript.unshift({ name: poster, content: thread?.content ?? "" });
+    }
+    const message = toThreadMessage(item, thread, transcript);
+    log(`dispatching ${message.kind} ${message.peerId} from ${message.senderName}`);
+    await handleCommsInbound({
+      message,
+      account: live,
+      cfg: core.config.current() ?? cfg,
+      runtime,
+      reply: threadReply,
+      statusSink,
+      verdict: { admit: true, admission: "dispatch", commandAuthorized },
+    });
+    throw Object.assign(new Error("thread answer not posted: replies come with comms-plugin-576"), { skipReason: "no-thread-replies" });
+  }
+
   const runTurn = async (item, { commandAuthorized }) => {
+    if (item.kind === "thread") return runThreadTurn(item, { commandAuthorized });
     const rows = await readNewest(client, fromPeer(item.conversationId), abortSignal);
     // The DM's last index as the turn starts, kept with this claim before the turn runs: recovery then tells this turn's
     // reply from an earlier one by Comms's own order (posters.js probe). A failed write fails the turn before it runs.
@@ -237,7 +323,15 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // deadline signal (see runCycle). The factory is pure closure construction — no I/O, no
   // state of its own — so one allocation per poll is free.
   const makeProducer = (signal) =>
-    createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal: signal, dms, admits: (senderId) => owners.has(String(senderId)), reports, fastAck, botSenders, mutes });
+    createProducer({
+      client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal: signal, dms, admits: (senderId) => owners.has(String(senderId)), reports, fastAck, botSenders, mutes,
+      threads: {
+        policy: () => groupPolicyOf(live),
+        admits: (senderId) => groupAdmits(live, senderId),
+        mentionRequired: (channelPeer) => resolveRequireMention(live, channelPeer),
+        state: threadState,
+      },
+    });
 
   const consumer = createConsumer({
     queue, botUserId, now, log,
@@ -245,6 +339,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     inFlight: queueEntry.inFlight, // shared across restarts — see QUEUE_STORES
     isBotSender: (item) => botSenders.isBot(item.senderId),
     isMuted: (item) => mutes.isMuted(item.peerId),
+    threadNeedsMention,
     loopBreaker,
   });
 
@@ -256,12 +351,18 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
 
   async function runCycle({ signal }) {
     cycle++;
+    live = resolveCommsAccount(core.config.current() ?? cfg);
     // This cycle's producer carries this cycle's deadline, so a stalling read is actively
     // cancelled rather than merely abandoned.
     const producer = makeProducer(signal);
     await producer.pollOnce();
     if (stopped) return;
     await consumer.tick();
+    if (stopped) return;
+    // Threads after the DMs are swept and ticked, under their own budget (spec Design 1): the phase logs its own
+    // cut-off line and resolves, and what it did not reach waits for the next cycle.
+    await makeProducer(composeCycleSignal(signal, { deadlineMs: threadPhaseMs }).signal).pollThreads();
+    if (stopped) return;
     // Pruning walks the whole queue and rewrites the file; it is housekeeping, not
     // latency-critical, so it rides the scheduled poll.
     await queue.prune(now());

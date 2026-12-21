@@ -851,6 +851,40 @@ test("TG6 a recheck compares the thread's end with the cursor: at 2 nothing is r
   await s.pollThreads();
   assert.equal(s.api.count("comments/get"), 1, "an end below -1 reads nothing");
   assert.equal(s.logs.filter((l) => /last_obj_index/.test(l)).length, 1, s.logs.join("\n"));
+  t.last = 7.5; // a number that is no integer passes the SDK; past the cursor, it would read from 6 (TH4)
+  s.clock.t += 11 * 60_000;
+  await s.pollThreads();
+  assert.equal(s.api.count("comments/get"), 1, "an end that is no integer reads nothing");
+  assert.equal(s.logs.filter((l) => /last_obj_index/.test(l)).length, 2, s.logs.join("\n"));
+});
+
+/** 25 threads at first sight, all due; the mark of thread `cutAt` fires the phase's budget and is answered. */
+async function markCut(cutAt) {
+  const budget = new AbortController();
+  const s = await setup(Object.fromEntries(Array.from({ length: 25 }, (_, k) => [idOf(k + 1), threadWith({ creator: BOT, creator_name: "User A" })])));
+  s.deps.abortSignal = budget.signal;
+  s.api.over["threads/mark_read"] = (call) => {
+    if (call.body.thread_id === idOf(cutAt)) budget.abort(new DOMException("the thread phase's budget", "TimeoutError"));
+    s.api.threads[call.body.thread_id].listed = false;
+    return { status: "ok" };
+  };
+  await s.pollThreads();
+  return s;
+}
+
+test("TH1 a cut-off the mark swallows, more due than the cap: the stop line counts what was taken and not swept, no 'left' line", async () => {
+  const s = await markCut(3);
+  assert.deepEqual(getones(s), [1, 2, 3].map(idOf));
+  assert.equal(s.logs.length, 1, s.logs.join("\n"));
+  assert.match(s.logs[0], /^thread phase stopped .*: 17 thread sweeps left$/);
+});
+
+test("TH2 a cut-off in the mark of the last row taken: one stop line, no 'left' line beside it", async () => {
+  const s = await markCut(20);
+  assert.equal(getones(s).length, 20);
+  assert.deepEqual(leftLines(s), [], s.logs.join("\n"));
+  assert.equal(s.logs.length, 1, s.logs.join("\n"));
+  assert.match(s.logs[0], /^thread phase stopped .*: 0 thread sweeps left$/);
 });
 
 test("TG6 a row gone from the list leaves the recheck times", async () => {
