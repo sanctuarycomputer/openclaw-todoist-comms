@@ -31,45 +31,16 @@ test("C1 a thread mention reaches the agent: read, acked by comment id, marked, 
   assert.equal(subjectOfPeer(item.peerId), `comms:thread:${TPEER}`);
 });
 
-test("C18 a thread turn runs once and posts nothing: no comment, no DM, no ✅ or ❌, one line naming 576, skipped no-thread-replies", { skip }, async (t) => {
-  const outbound = [];
-  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, statusSink: (s) => { if (s?.lastOutboundAt) outbound.push(s); } });
-  await h.until(() => h.threadItems()[0]?.state === "skipped", "the skip");
-  const [item] = h.threadItems();
-  assert.equal(item.reason, "no-thread-replies");
-  assert.deepEqual(h.api.commentAdds(), []);
-  assert.equal(h.count("conversation_messages/add"), 0, JSON.stringify(h.api.posts()));
-  assert.deepEqual(lines(h.api).filter((l) => /✅|❌/.test(l)), []);
-  assert.ok(lines(h.api).includes("remove ⏳ comment cm0"));
-  const held = h.logs.filter((l) => /576/.test(l));
-  assert.equal(held.length, 1, h.logs.join("\n"));
-  assert.match(held[0], /thread-comment:cm0/);
-  assert.ok(held[0].includes(`thread:${TPEER}`), held[0]);
-  assert.match(held[0], /\b1 block\b/);
-  assert.equal(h.logs.filter((l) => /reply delivery .*failed/.test(l)).length, 0);
-  assert.deepEqual(outbound, [], "nothing recorded as sent");
+test("C18 a thread turn runs once: one dispatch, one answer in the thread, the item done and never run again", { skip }, async (t) => {
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" } });
+  await h.until(() => h.threadItems()[0]?.state === "done", "the answer");
+  assert.equal(h.contexts.length, 1);
+  assert.deepEqual(h.api.commentAdds().map((c) => c.content), ["hello"]);
+  assert.equal(h.count("conversation_messages/add"), 0, "nothing in the owner's DM");
   h.clock.t += 31_000;
   await h.cycles(3);
-  assert.equal(h.contexts.length, 1);
-  assert.equal(h.count("conversation_messages/add"), 0, "no alert");
-});
-
-test("C18 one line a turn: three blocks held back log one line counting 3; a turn with none logs one counting 0", { skip }, async (t) => {
-  const three = await start(t, {
-    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" },
-    dispatch: async (_, delivery) => { for (const text of ["one", "two", "three"]) await delivery.deliver({ text }); },
-  });
-  await three.until(() => three.threadItems()[0]?.state === "skipped", "the skip");
-  const held = three.logs.filter((l) => /576/.test(l));
-  assert.equal(held.length, 1, three.logs.join("\n"));
-  assert.match(held[0], /\b3 blocks\b/);
-  assert.deepEqual(three.api.commentAdds(), []);
-  const none = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, dispatch: async () => {} });
-  await none.until(() => none.threadItems()[0]?.state === "skipped", "the skip");
-  assert.equal(none.threadItems()[0].reason, "no-thread-replies");
-  const quiet = none.logs.filter((l) => /576/.test(l));
-  assert.equal(quiet.length, 1, none.logs.join("\n"));
-  assert.match(quiet[0], /\b0 blocks\b/);
+  assert.equal(h.contexts.length, 1, "not run again");
+  assert.equal(h.api.commentAdds().length, 1);
 });
 
 test("the producer reads the refreshed config: a comment after the policy goes to disabled is not read or queued, its cursor moves", { skip }, async (t) => {
@@ -117,9 +88,9 @@ test("the producer and the gate read the refreshed config: a channel that stops 
   await h.until(() => h.contexts.length === 2, "both dispatches");
   assert.equal(h.contexts[1].MessageSid, "cm1");
   assert.equal(asked.ingress[1].policy.activation.requireMention, false, "the gate is asked with the live config");
-  await h.until(() => h.threadItems().every((i) => i.state === "skipped"), "both settled");
-  const held = h.logs.filter((l) => /576/.test(l));
-  assert.deepEqual(held.map((l) => [/cm0|cm1/.exec(l)?.[0], /\d+ blocks?/.exec(l)?.[0]]), [["cm0", "1 block"], ["cm1", "0 blocks"]], "each turn counts its own blocks");
+  await h.until(() => h.threadItems().length === 2 && h.threadItems().every((i) => i.state === "done"), "both settled");
+  // cm0's turn answered "one"; cm1's turn delivered nothing, so nothing was posted for it (comms-plugin-576).
+  assert.deepEqual(h.api.commentAdds().map((c) => c.content), ["one"]);
 });
 
 test("a config read that throws keeps the last rules: the DM poll goes on, a comment is swept under them, one line", { skip }, async (t) => {
@@ -343,7 +314,7 @@ test("a stop during a hanging thread call ends the phase at once, well before it
 
 // ---------------------------------------------------------------- C25: the thread dead letter
 
-test("C25 a thread dead letter: getThread failing at every turn → ❌ by comment id, no comment, one alert without 'they were told'", { skip }, async (t) => {
+test("C25 a thread dead letter: getThread failing at every turn → ❌ by comment id, the apology to its author, one alert saying they were told", { skip }, async (t) => {
   let turns = false;
   const h = await start(t, {
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) },
@@ -355,12 +326,12 @@ test("C25 a thread dead letter: getThread failing at every turn → ❌ by comme
   await h.until(() => h.threadItems()[0]?.state === "failed", "the dead letter");
   await h.until(() => h.count("conversation_messages/add") >= 1, "the alert");
   assert.ok(lines(h.api).includes("add ❌ comment cm0"));
-  assert.deepEqual(h.api.commentAdds(), []);
+  assert.deepEqual(h.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[OWNER], []]], "one apology, to its author (comms-plugin-576)");
   assert.equal(h.count("conversation_messages/add"), 1, JSON.stringify(h.api.posts().map((x) => x.content)));
-  assert.doesNotMatch(h.api.posts()[0].content, /they were told/);
+  assert.match(h.api.posts()[0].content, /they were told/);
 });
 
-test("a rejected dispatch takes the ladder: one dispatch per attempt, then the same dead letter", { skip }, async (t) => {
+test("a rejected dispatch takes the ladder: one dispatch per attempt, then the same dead letter, its apology posted", { skip }, async (t) => {
   const h = await start(t, {
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) },
     config: { groupPolicy: "open" },
@@ -370,7 +341,8 @@ test("a rejected dispatch takes the ladder: one dispatch per attempt, then the s
   await h.until(() => h.threadItems()[0]?.state === "failed", "the dead letter");
   assert.equal(h.contexts.length, 6);
   assert.ok(lines(h.api).includes("add ❌ comment cm0"));
-  assert.deepEqual(h.api.commentAdds(), []);
+  assert.deepEqual(h.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[OWNER], []]], "one apology, to its author");
   await h.until(() => h.count("conversation_messages/add") >= 1, "the alert");
   assert.equal(h.count("conversation_messages/add"), 1, JSON.stringify(h.api.posts().map((x) => x.content)));
+  assert.match(h.api.posts()[0].content, /they were told/);
 });
