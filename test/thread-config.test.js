@@ -44,8 +44,9 @@ test("555 groupAdmits: allowlist admits only groupAllowFrom, read as the DM gate
 });
 
 test("555 groupAdmits: allowlist with groupAllowFrom absent or empty admits nobody; disabled admits nobody", { skip }, () => {
-  assert.equal(config.groupAdmits?.(account({ groupPolicy: "allowlist" }), 100003), false);
-  assert.equal(config.groupAdmits(account({ groupPolicy: "allowlist", groupAllowFrom: [] }), 100003), false);
+  // allowFrom holds the sender each time, so a fallback to it would admit them.
+  assert.equal(config.groupAdmits?.(account({ groupPolicy: "allowlist", allowFrom: [100003] }), 100003), false);
+  assert.equal(config.groupAdmits(account({ groupPolicy: "allowlist", groupAllowFrom: [], allowFrom: [100003] }), 100003), false);
   assert.equal(config.groupAdmits(account({ groupAllowFrom: [100003] }), 100003), false, "absent policy");
   assert.equal(config.groupAdmits(account({ groupPolicy: "disabled", groupAllowFrom: [100003] }), 100003), false);
 });
