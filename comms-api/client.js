@@ -107,14 +107,12 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
     }
   }
 
-  async function request(path, { method = "GET", query, body, signal, list = false } = {}) {
-    const url = query ? `${BASE}/${path}?${new URLSearchParams(query)}` : `${BASE}/${path}`;
-    const headers = { Authorization: `Bearer ${token}` };
-    if (body) headers["Content-Type"] = "application/json";
-    // Serialised once: every attempt sends the same bytes, so a retried post keeps its id.
-    // redirect: a followed 302 would turn a POST into a GET and read as success.
-    const init = { method, headers, body: body && JSON.stringify(body), redirect: "error" };
-
+  /**
+   * The tries of one request: 429/502/503 and no answer tried again on the ladder, an abort ending it. Every try sends
+   * the same init, so a retried post keeps its body and id. → the last answer and its text; throws a timeout's
+   * TimeoutError, an abort's reason or fetch's own error.
+   */
+  async function exchange(url, init, path, signal) {
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
       const { res, text, timeout } = await attemptOnce(url, init, path, signal);
@@ -132,22 +130,41 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
           continue;
         }
       }
-      if (res.ok && method === "POST" && text === "") return null; // the write landed; it has nothing to say
-      let parsed;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        throw new CommsError(path, { status: res.status, error_string: res.ok ? "the answer is not JSON" : null });
-      }
-      // A list read answered with anything else would read as "no rows".
-      if (res.ok && list && !Array.isArray(parsed)) throw new CommsError(path, { status: res.status, error_string: "the answer is not a list" });
-      if (!res.ok) {
-        const { error_code, error_string } = errorFields(parsed);
-        // Replaced after parsing: JSON escapes would hide the token in the raw text.
-        throw new CommsError(path, { status: res.status, error_code, error_string: error_string?.replaceAll(token, "<token>") });
-      }
-      return parsed;
+      return { res, text };
     }
+  }
+
+  /** The answer as the API gave it, or the CommsError it amounts to. A POST answered 2xx and empty landed: null. */
+  function read(path, { res, text }, { method = "GET", list = false } = {}) {
+    if (res.ok && method === "POST" && text === "") return null; // the write landed; it has nothing to say
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new CommsError(path, { status: res.status, error_string: res.ok ? "the answer is not JSON" : null });
+    }
+    // A list read answered with anything else would read as "no rows".
+    if (res.ok && list && !Array.isArray(parsed)) throw new CommsError(path, { status: res.status, error_string: "the answer is not a list" });
+    if (!res.ok) {
+      const { error_code, error_string } = errorFields(parsed);
+      // Replaced after parsing: JSON escapes would hide the token in the raw text.
+      throw new CommsError(path, { status: res.status, error_code, error_string: error_string?.replaceAll(token, "<token>") });
+    }
+    return parsed;
+  }
+
+  /** Our init: the bot's token, JSON only with a body. redirect: a followed 302 would turn a POST into a GET and read as success. */
+  function initOf(method, body) {
+    const headers = { Authorization: `Bearer ${token}` };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    return { method, headers, body, redirect: "error" };
+  }
+
+  async function request(path, { method = "GET", query, body, signal, list = false } = {}) {
+    const url = query ? `${BASE}/${path}?${new URLSearchParams(query)}` : `${BASE}/${path}`;
+    // Serialised once: every attempt sends the same bytes, so a retried post keeps its id.
+    const answered = await exchange(url, initOf(method, body && JSON.stringify(body)), path, signal);
+    return read(path, answered, { method, list });
   }
 
   const post = (path, body, signal) => request(path, { method: "POST", body, signal });
