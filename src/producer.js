@@ -426,7 +426,8 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
   /**
    * Whether a row is due. Only a row listed at -1 whose cursor is already set waits: it is the backstop of spec Design
    * 3, rechecked at most once a RECHECK_MENTIONED_MS while it has direct_mention, else once a RECHECK_QUIET_MS, timed
-   * from its last sweep.
+   * from its last sweep. A check that failed or was cut counts as the check (the time is kept when a sweep starts), so
+   * a row that answers 404 or hangs is not asked every poll; after one such check a quiet row may wait twice the time.
    */
   function isDue(row, key) {
     if (row?.obj_index !== -1) return true;
@@ -462,14 +463,13 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
       if (abortSignal?.aborted) return take.length - i;
       const { row, key } = take[i];
       threads.state.last = key;
-      threads.state.rechecks.set(key, { at: now(), mentioned: row.direct_mention === true });
+      threads.state.rechecks.set(key, { at: now(), mentioned: row?.direct_mention === true });
       try {
         await sweepThread(row);
       } catch (err) {
-        if (isCutOff(err)) return rows.length - i;
+        if (isCutOff(err)) return take.length - i;
         if (err?.status === 404) {
-          const key = `gone:${row?.thread_id}`;
-          logLimited(key, GONE_LOG_MS, `thread ${threadName(row?.thread_id)} is listed unread but answers 404 (deleted since): skipped`);
+          logLimited(`gone:${row?.thread_id}`, GONE_LOG_MS, `thread ${threadName(row?.thread_id)} is listed unread but answers 404 (deleted since): skipped`);
         } else {
           // At most one line per thread per LIST_LOG_MS: a thread that cannot heal (a comment with no id) stays listed.
           logLimited(`failed:${row?.thread_id}`, LIST_LOG_MS, `thread ${threadName(row?.thread_id)} was not swept: ${String(err)}`);

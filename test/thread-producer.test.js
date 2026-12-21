@@ -178,6 +178,7 @@ test("C27 forward with a gap: both comments queued, cursor and mark past them, o
   const s = await setup({ [idOf(1)]: threadWith({ comments: [...comments(1, 0, 3), comment(1, 5)] }) }, { at: { [peerOf(1)]: 2 } });
   await s.pollThreads();
   assert.deepEqual(s.api.commentReads(), [3]);
+  assert.equal(s.api.count("threads/getone"), 0, "a later sweep of a row not at -1 asks no getThread (TG6)");
   assert.deepEqual(s.queued().map((i) => i.objIndex), [3, 5]);
   assert.equal(s.cursor(1), 5);
   assert.deepEqual(s.api.threadMarked(), [[idOf(1), 5]]);
@@ -692,6 +693,9 @@ test("C23 an opening-post-only thread: first sight queues it and marks at -1; re
   assert.deepEqual(s.ids(), [`thread-post:${peerOf(1)}`, "thread-comment:cm1x0"]);
   assert.deepEqual(s.api.threadMarked().at(-1), [idOf(1), 0]);
   assert.equal(s.cursor(1), 0);
+  s.clock.t += 30_000;
+  await s.pollThreads();
+  assert.equal(s.api.count("threads/getone"), 2, "timed from the last check: none 30 s after the recheck (TG2)");
 });
 
 test("C23 without direct_mention: no recheck at +61 s or +5 min, one at +10 min; direct_mention turning on is rechecked a minute after the last check", async () => {
@@ -748,4 +752,111 @@ test("C21 the list contained: a failing get_unread, then a client whose SDK will
   await n.pollThreads();
   assert.equal(n.logs.length, 1, n.logs.join("\n"));
   assert.match(n.logs[0], /comms-sdk/);
+});
+
+// ---------------------------------------------------------------- Task 5 review (TG1-TG6)
+
+test("TG1 the order is by thread peer, whatever order Comms lists them in", async () => {
+  const threads = {};
+  for (const n of [3, 1, 2]) threads[idOf(n)] = threadWith({ creator: BOT, creator_name: "User A" });
+  const s = await setup(threads);
+  assert.deepEqual(Object.keys(threads), [3, 1, 2].map(idOf), "the fake lists them out of peer order");
+  await s.pollThreads();
+  assert.deepEqual(getones(s), [1, 2, 3].map(idOf));
+});
+
+test("TG3 a list entry that is not a row is skipped with one line; the rest are swept and pollThreads resolves", async () => {
+  const s = await setup({ [idOf(1)]: threadWith({ comments: [comment(1, 0)] }) });
+  // The client refuses such a list itself today (the SDK's schema); the producer must not rest on that.
+  const real = s.deps.client;
+  s.deps.client = { ...real, getUnreadThreads: async (signal) => [null, ...(await real.getUnreadThreads(signal))] };
+  await s.pollThreads();
+  assert.equal(s.cursor(1), 0, s.logs.join("\n"));
+  assert.equal(s.logs.length, 1, s.logs.join("\n"));
+});
+
+test("TG5 a cut-off: a cut list read logs the stop line only; a sweep cut in row 3 of 6 counts as taken and the next poll starts after it", async () => {
+  const cut = new AbortController();
+  cut.abort(new DOMException("the thread phase's budget", "TimeoutError"));
+  const s = await setup(Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [idOf(n), threadWith({ creator: BOT, creator_name: "User A" })])));
+  s.deps.abortSignal = cut.signal;
+  await s.pollThreads();
+  assert.deepEqual(s.logs.map((l) => /^thread phase stopped/.test(l)), [true], s.logs.join("\n"));
+  assert.match(s.logs[0], /unread threads not read/);
+
+  const budget = new AbortController();
+  s.deps.abortSignal = budget.signal;
+  s.api.over["threads/getone"] = (call) => {
+    if (call.query.id === idOf(3)) budget.abort(new DOMException("the thread phase's budget", "TimeoutError"));
+    return { id: call.query.id, ...s.api.threads[call.query.id].thread, last_obj_index: -1 };
+  };
+  s.logs.length = 0;
+  await s.pollThreads();
+  assert.deepEqual(getones(s), [1, 2, 3].map(idOf));
+  assert.equal(s.logs.length, 1, s.logs.join("\n"));
+  assert.match(s.logs[0], /^thread phase stopped .*: 4 thread sweeps left$/);
+  assert.equal(s.cursors.isFirstSight("threads", peerOf(3)), true);
+  s.deps.abortSignal = undefined;
+  await s.pollThreads();
+  assert.deepEqual(getones(s).slice(3), [4, 5, 6, 3].map(idOf));
+});
+
+test("TG4 the stop line counts what was taken, also when more are listed than the cap", async () => {
+  const budget = new AbortController();
+  const s = await setup(postOnly(25), { at: seen(25) });
+  s.deps.abortSignal = budget.signal;
+  s.api.over["threads/getone"] = (call) => {
+    if (call.query.id === idOf(1)) budget.abort(new DOMException("the thread phase's budget", "TimeoutError"));
+    return { id: call.query.id, ...s.api.threads[call.query.id].thread, last_obj_index: -1 };
+  };
+  await s.pollThreads();
+  const stop = s.logs.filter((l) => /^thread phase stopped/.test(l));
+  assert.equal(stop.length, 1, s.logs.join("\n"));
+  assert.match(stop[0], /: 20 thread sweeps left$/);
+  assert.deepEqual(leftLines(s), [], "no 'left' line after a cut");
+});
+
+test("TG6 the list line: per error text, and again after 10 minutes", async () => {
+  const s = await setup({ [idOf(1)]: threadWith() }, { fail: { "threads/get_unread": true } });
+  await s.pollThreads();
+  s.clock.t += 60_000;
+  s.api.fail = {};
+  s.api.over["threads/get_unread"] = () => new Response(JSON.stringify({ error_code: 19, error_string: "another refusal" }), { status: 400 });
+  await s.pollThreads();
+  assert.equal(s.logs.length, 2, s.logs.join("\n"));
+  delete s.api.over["threads/get_unread"];
+  s.api.fail = { "threads/get_unread": true };
+  s.clock.t += 8 * 60_000;
+  await s.pollThreads();
+  assert.equal(s.logs.length, 2, "the first text not again inside 10 minutes");
+  s.clock.t += 3 * 60_000;
+  await s.pollThreads();
+  assert.equal(s.logs.length, 3, s.logs.join("\n"));
+  assert.equal(s.logs[0], s.logs[2]);
+});
+
+test("TG6 a recheck compares the thread's end with the cursor: at 2 nothing is read, at 5 one read from 3; an end below -1 is no recheck", async () => {
+  const t = threadWith({ creator: BOT, creator_name: "User A", comments: comments(1, 0, 2), directMention: true, stayListed: true, unreadAt: -1 });
+  const s = await setup({ [idOf(1)]: t }, { at: { [peerOf(1)]: 2 } });
+  await s.pollThreads();
+  assert.deepEqual([s.api.count("threads/getone"), s.api.count("comments/get")], [1, 0]);
+  t.comments.push(...comments(1, 3, 5));
+  s.clock.t += 61_000;
+  await s.pollThreads();
+  assert.deepEqual(s.api.commentReads(), [3]);
+  assert.equal(s.cursor(1), 5);
+  t.last = -2; // the SDK refuses a non-number itself; an integer below -1 reaches the producer's own check
+  s.clock.t += 61_000;
+  await s.pollThreads();
+  assert.equal(s.api.count("comments/get"), 1, "an end below -1 reads nothing");
+  assert.equal(s.logs.filter((l) => /last_obj_index/.test(l)).length, 1, s.logs.join("\n"));
+});
+
+test("TG6 a row gone from the list leaves the recheck times", async () => {
+  const s = await setup({ [idOf(1)]: threadWith({ creator: BOT, creator_name: "User A", stayListed: true, unreadAt: -1 }), [idOf(2)]: threadWith({ creator: BOT, creator_name: "User A", stayListed: true, unreadAt: -1 }) });
+  await s.pollThreads();
+  assert.deepEqual([...s.state.rechecks.keys()].sort(), [peerOf(1), peerOf(2)]);
+  s.api.threads[idOf(2)].listed = false;
+  await s.pollThreads();
+  assert.deepEqual([...s.state.rechecks.keys()], [peerOf(1)]);
 });
