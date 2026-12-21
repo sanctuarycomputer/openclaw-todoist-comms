@@ -243,10 +243,11 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
 
   /** A reaction on a thread item through the SDK: one of `threadId`, `commentId` (base58), else refused unsent. */
   async function threadReaction(path, verb, { threadId, commentId, reaction }, signal) {
-    if ((threadId === undefined) === (commentId === undefined)) {
+    // null counts as not named, so a caller's missing id is our TypeError, not the SDK's own refusal.
+    if ((threadId == null) === (commentId == null)) {
       throw new TypeError("comms: a thread reaction names exactly one of threadId and commentId");
     }
-    const target = threadId === undefined ? { commentId } : { threadId };
+    const target = threadId == null ? { commentId } : { threadId };
     return viaSdk(path, "a status", { method: "POST", signal }, (api) => api.reactions[verb]({ ...target, reaction }));
   }
 

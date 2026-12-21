@@ -281,7 +281,7 @@ test("C11 thread reactions go through the SDK: by comment_id as 540 recorded, or
 test("C11 a thread reaction names exactly one of threadId and commentId, else it is refused unsent", async () => {
   const { calls, client } = setup(recorded("reaction-add"));
   const reaction = "⏳";
-  for (const which of [{}, { threadId: THREAD, commentId: fixture("reaction-add").request.body.comment_id }]) {
+  for (const which of [{}, { threadId: THREAD, commentId: fixture("reaction-add").request.body.comment_id }, { commentId: null }, { threadId: null }]) {
     await assert.rejects(client.addThreadReaction({ ...which, reaction }), TypeError, JSON.stringify(which));
     await assert.rejects(client.removeThreadReaction({ ...which, reaction }), TypeError, JSON.stringify(which));
   }
