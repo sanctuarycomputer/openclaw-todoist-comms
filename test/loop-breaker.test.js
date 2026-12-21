@@ -158,3 +158,12 @@ test("loopAlertText names a thread plainly", () => {
   assert.match(t, new RegExp(`Critical: thread ${P(42)} looks like a loop\\. I answered 41 messages there in 12 minutes, faster than any person writes\\. The latest was from Zapier\\.`));
   assert.match(t, new RegExp(`unmute ${P(42)} `));
 });
+
+test("553 FB2 a post that resolves without an id: the notifier reports no id and invents none", async () => {
+  const { createCriticalNotifier } = await import("../src/loop-breaker.js");
+  const notify = createCriticalNotifier({ post: async () => ({ kind: "conv" }), fallback: async () => true, log: () => {}, to: "conv:0000000000007000a000000000000001" });
+  const sent = await notify("a Critical");
+  assert.equal(sent.messageId, undefined);
+  assert.equal(sent.dm, true);
+  assert.deepEqual(Object.keys(sent).sort(), ["dm", "messageId"]);
+});

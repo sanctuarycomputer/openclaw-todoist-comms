@@ -51,12 +51,13 @@ async function start(t, { threads = {}, conversations = {}, config = {}, dispatc
   // The owner's DM, with no unread message: its last index matches its rows, so its sweep reports nothing.
   const api = fakeComms({ conversations: { [DM.id]: { getone: { ...DM, last_obj_index: -1 }, rows: [] }, ...conversations }, threads, now, fail, over });
   let current = { channels: { "todoist-comms": { ...SECTION, ...config } } };
+  let broken = false;
   const contexts = [];
   const logs = [];
   asked.ingress.length = 0;
   asked.route.length = 0;
   runtimeStore.setCommsRuntime({
-    config: { current: () => current },
+    config: { current: () => { if (broken) throw new Error("the config is being rewritten"); return current; } },
     logging: { shouldLogVerbose: () => false },
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
@@ -82,6 +83,10 @@ async function start(t, { threads = {}, conversations = {}, config = {}, dispatc
   const h = {
     dir, api, clock, logs, contexts, cursors, stop,
     setConfig: (section) => { current = { channels: { "todoist-comms": { ...SECTION, ...section } } }; },
+    /** The whole config replaced, the section included or not. */
+    setWholeConfig: (whole) => { current = whole; },
+    /** Every later config read throws, as one caught mid-rewrite might; `false` mends it. */
+    breakConfig: (on = true) => { broken = on; },
     items: () => Object.values(json("queue.json").items ?? {}),
     threadItems: () => h.items().filter((i) => i.kind === "thread"),
     cursor: () => json("cursors.json").threads?.[TPEER],
@@ -181,6 +186,7 @@ test("C18 a thread turn runs once and posts nothing: no comment, no DM, no ✅ o
   const held = h.logs.filter((l) => /576/.test(l));
   assert.equal(held.length, 1, h.logs.join("\n"));
   assert.match(held[0], /thread-comment:cm0/);
+  assert.ok(held[0].includes(`thread:${TPEER}`), held[0]);
   assert.match(held[0], /\b1 block\b/);
   assert.equal(h.logs.filter((l) => /reply delivery .*failed/.test(l)).length, 0);
   assert.deepEqual(outbound, [], "nothing recorded as sent");
@@ -242,7 +248,7 @@ test("the producer reads the refreshed config: allowlist without the sender drop
 
 test("the producer and the gate read the refreshed config: a channel that stops requiring the mention lets an unmentioned comment through", { skip }, async (t) => {
   const th = fresh({ creator: BOT, creator_name: "User A", comments: [comment(0)] });
-  const h = await start(t, { threads: { [THREAD]: th }, config: { groupPolicy: "open" }, dispatch: async () => {} });
+  const h = await start(t, { threads: { [THREAD]: th }, config: { groupPolicy: "open" }, dispatch: async (ctx, d) => { if (ctx.MessageSid === "cm0") await d.deliver({ text: "one" }); } });
   let once = true;
   h.onMark(() => {
     if (!once) return;
@@ -253,6 +259,45 @@ test("the producer and the gate read the refreshed config: a channel that stops 
   await h.until(() => h.contexts.length === 2, "both dispatches");
   assert.equal(h.contexts[1].MessageSid, "cm1");
   assert.equal(asked.ingress[1].policy.activation.requireMention, false, "the gate is asked with the live config");
+  await h.until(() => h.threadItems().every((i) => i.state === "skipped"), "both settled");
+  const held = h.logs.filter((l) => /576/.test(l));
+  assert.deepEqual(held.map((l) => [/cm0|cm1/.exec(l)?.[0], /\d+ blocks?/.exec(l)?.[0]]), [["cm0", "1 block"], ["cm1", "0 blocks"]], "each turn counts its own blocks");
+});
+
+test("a config read that throws keeps the last rules: the DM poll goes on, a comment is swept under them, one line", { skip }, async (t) => {
+  const th = fresh({ comments: [comment(0)] });
+  const h = await start(t, { threads: { [THREAD]: th }, config: { groupPolicy: "open" }, dispatch: async () => {} });
+  let once = true;
+  h.onMark(() => {
+    if (!once) return;
+    once = false;
+    h.setConfig({ groupPolicy: "allowlist", groupAllowFrom: [String(OWNER)] });
+  });
+  await h.until(() => h.contexts.length === 1, "the first turn");
+  await h.cycles(2); // the allowlist is now the live rule
+  h.breakConfig();
+  th.comments.push(comment(1, { id: "cm1" }), comment(2, { id: "cm2", creator: STRANGER, creator_name: "User C" }));
+  Object.assign(th, { listed: true, unreadAt: 1 }); // listed again from 1, as Comms lists a thread with new comments
+  await h.until(() => h.cursor() === 2, "the cursor at 2");
+  await h.cycles(2);
+  assert.ok(h.items().some((i) => i.messageId === "cm1"), `OWNER's comment queued under the kept allowlist: ${h.logs.join("\n")}`);
+  assert.ok(!h.items().some((i) => i.messageId === "cm2"), "the stranger's dropped under it, not under the start account's open");
+  assert.equal(h.logs.filter((l) => /config could not be read/.test(l)).length, 1, h.logs.join("\n"));
+});
+
+test("a config with no section reads as no thread rules: the next comment is not read", { skip }, async (t) => {
+  const th = fresh({ comments: [comment(0)] });
+  const h = await start(t, { threads: { [THREAD]: th }, config: { groupPolicy: "open" }, dispatch: async () => {} });
+  let once = true;
+  h.onMark(() => {
+    if (!once) return;
+    once = false;
+    h.setWholeConfig({ channels: {} });
+    th.comments.push(comment(1, { id: "cm1" }));
+  });
+  await h.until(() => h.cursor() === 1, "the cursor at 1");
+  assert.equal(h.count("comments/get"), 1, "only the open sweep read comments");
+  assert.ok(!h.items().some((i) => i.messageId === "cm1"));
 });
 
 test("C20 a queued thread item is denied after the policy goes to disabled; allowlist at the claim denies a sender outside groupAllowFrom", { skip }, async (t) => {
@@ -332,7 +377,8 @@ test("an opening-post trigger: dispatched with no comment read in its turn and n
 test("a comment's transcript: the opening post first, then the 15 comments before the trigger in order, nothing after it", { skip }, async (t) => {
   const quiet = Array.from({ length: 20 }, (_, i) => comment(i, { id: `cm${i}`, content: `comment ${i}` }));
   quiet[18] = comment(18, { id: "cm18", content: `${MENTION} what about this?` });
-  const h = await start(t, { threads: { [THREAD]: fresh({ creator: BOT, creator_name: "User A", comments: quiet }) }, config: { groupPolicy: "open" } });
+  // No creator_name on the thread: the opening post's poster is named by the workspace's users (the bot is "User A").
+  const h = await start(t, { threads: { [THREAD]: fresh({ creator: BOT, over: { creator_name: undefined }, comments: quiet }) }, config: { groupPolicy: "open" } });
   await h.until(() => h.contexts.length === 1, "the dispatch");
   assert.equal(h.contexts[0].MessageSid, "cm18");
   const before = Array.from({ length: 15 }, (_, k) => `User B: comment ${k + 3}`);
@@ -351,11 +397,12 @@ const claimed = (s) => s === "processing" || s === "done";
 
 test("C21 a failing thread list: the DM is claimed before the list is asked, and answered; one line in 10 minutes", { skip }, async (t) => {
   let seen;
-  const h = await start(t, {
+  let h;
+  h = await start(t, {
     conversations: { [DM.id]: { getone: { ...DM, last_obj_index: 0 }, rows: [{ ...dmRow }] } },
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) },
     config: { groupPolicy: "open" },
-    fail: { "threads/get_unread": () => { if (seen === undefined) seen = dmState(h) ?? "absent"; return true; } },
+    fail: { "threads/get_unread": () => { if (seen === undefined) seen = (h && dmState(h)) ?? "absent"; return true; } },
   });
   await h.until(() => dmAnswered(h), "the DM's answer");
   await h.cycles(2);
@@ -370,7 +417,7 @@ test("C21 an SDK that will not load: the DM is claimed before the load is asked,
     conversations: { [DM.id]: { getone: { ...DM, last_obj_index: 0 }, rows: [{ ...dmRow }] } },
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) },
     config: { groupPolicy: "open" },
-    loadSdk: async () => { if (seen === undefined) seen = dmState(h) ?? "absent"; throw new Error("no @todoist/comms-sdk on this box"); },
+    loadSdk: async () => { if (seen === undefined) seen = (h && dmState(h)) ?? "absent"; throw new Error("no @todoist/comms-sdk on this box"); },
   });
   await h.until(() => dmAnswered(h), "the DM's answer");
   await h.cycles(2);
@@ -380,7 +427,8 @@ test("C21 an SDK that will not load: the DM is claimed before the load is asked,
 test("C21 a hanging thread call: the DM is answered before the phase's cut-off, the next cycle comes, and starts with the next thread", { skip }, async (t) => {
   let seen;
   const second = idOf(2);
-  const h = await start(t, {
+  let h;
+  h = await start(t, {
     conversations: { [DM.id]: { getone: { ...DM, last_obj_index: 0 }, rows: [{ ...dmRow }] } },
     threads: { [THREAD]: fresh({ comments: [comment(0)] }), [second]: fresh({ comments: [{ ...comment(0), id: "cx0", thread_id: second }] }) },
     config: { groupPolicy: "open" },
@@ -388,7 +436,7 @@ test("C21 a hanging thread call: the DM is answered before the phase's cut-off, 
     over: {
       "threads/getone": (call) => {
         if (call.query.id !== THREAD) return { id: call.query.id, ...h.api.threads[call.query.id].thread, last_obj_index: 0 };
-        if (seen === undefined) seen = dmState(h) ?? "absent";
+        if (seen === undefined) seen = (h && dmState(h)) ?? "absent";
         return new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(call.signal.reason), { once: true }));
       },
     },
@@ -409,7 +457,7 @@ test("a stop during a hanging thread call ends the phase at once, well before it
   const h = await start(t, {
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) },
     config: { groupPolicy: "open" },
-    threadPhaseMs: 60_000,
+    threadPhaseMs: 20_000,
     over: {
       "threads/getone": (call) => {
         hanging = true;

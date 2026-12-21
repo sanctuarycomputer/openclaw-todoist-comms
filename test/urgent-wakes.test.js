@@ -618,3 +618,19 @@ test("twist-plugin-402: Ada notices in a muted DM with no reply write no wake an
   assert.equal(cursors.getCursor("conversations", CONV), 13);
   assert.equal(logs.filter((l) => /^dropped conv-msg:900\d from bot Ada Bot \(2601\) in conv:0000000000007000a0+1349360:/.test(l)).length, 4);
 });
+
+test("553 FA1 an anchored wake over 4096 bytes keeps its anchors", () => {
+  const dir = tmp();
+  const env = { OPENCLAW_STATE_DIR: dir };
+  const anchored = rowsOf(COMMS_FIXTURE)[2];
+  assert.equal(anchored.dm_posted, true);
+  const big = { ...anchored, facts: { ...anchored.facts, filler: "x".repeat(4200) } };
+  assert.ok(Buffer.byteLength(`${JSON.stringify(big)}\n`) > 4096);
+  assert.equal(appendUrgentWake(big, { env, nowMs: NOW }), true);
+  const raw = readFileSync(join(dir, "urgent", readdirSync(join(dir, "urgent"))[0]), "utf8");
+  assert.ok(Buffer.byteLength(raw) <= 4096, `${Buffer.byteLength(raw)} bytes`);
+  const [row] = wakesOf(dir, new Date(NOW).toISOString().slice(0, 10));
+  assert.deepEqual(row.facts, { truncated: true });
+  assert.deepEqual([row.anchors, row.dm_posted, row.dm_service], [anchored.anchors, true, anchored.dm_service]);
+  assert.deepEqual(wakeProblems(row), []);
+});

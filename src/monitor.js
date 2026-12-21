@@ -16,7 +16,7 @@ import { groupAdmits, groupPolicyOf, resolveCommsAccount, resolveRequireMention 
 import { contentMentionsBot, routingPeer, buildTranscript, turnDeliveryVerdict, fastAckDecision } from "./routing.js";
 import { admissionVerdict, handleCommsInbound } from "./inbound.js";
 import { createQueueStore } from "./queue.js";
-import { createProducer, createThreadState } from "./producer.js";
+import { createProducer, createThreadState, LIST_LOG_MS } from "./producer.js";
 import { botIdOf, createDms, ownersOf, postableTo, startNotes } from "./dms.js";
 import { createDmReports } from "./dm-reports.js";
 import { createOwnPosts } from "./own-posts.js";
@@ -353,12 +353,18 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // most one cycle body runs at a time and the queue and cursor stores are taken in one order.
   let cycleChain = Promise.resolve();
 
-  /** Takes this cycle's section from openclaw's config for the thread rules; a read that throws keeps the last one. */
+  /**
+   * Takes this cycle's section from openclaw's config for the thread rules; an absent section is no rules (disabled). A
+   * read that throws keeps the last rules, and the DM poll goes on; its line is logged at most once in LIST_LOG_MS.
+   */
   function refreshLive() {
     try {
       live = { ...account, config: (core.config.current() ?? cfg)?.channels?.["todoist-comms"] ?? {} };
     } catch (err) {
-      log(`the config could not be read; the thread rules stay as they were: ${String(err)}`); // the DM poll goes on
+      const at = threadState.logged.get("config");
+      if (at !== undefined && now() - at < LIST_LOG_MS) return;
+      threadState.logged.set("config", now());
+      log(`the config could not be read; the thread rules stay as they were: ${String(err)}`);
     }
   }
 
