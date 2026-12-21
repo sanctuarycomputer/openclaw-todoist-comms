@@ -8,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { resolveInboundRouteEnvelopeBuilderWithRuntime } from "openclaw/plugin-sdk/inbound-envelope";
 import { getCommsRuntime } from "./runtime.js";
-import { resolveRequireMention } from "./config.js";
+import { groupPolicyOf, resolveRequireMention } from "./config.js";
 import { contentMentionsBot, cleanCommsMarkup, stripIncompleteTurnFallback } from "./routing.js";
 import { buildInboundBodies, fileOnlyBody } from "./agent-body.js";
 import { allowEntry } from "./dms.js";
@@ -46,7 +46,7 @@ export async function admissionVerdict({ message, account, cfg }) {
   const rawBody = cleanCommsMarkup((message.text ?? "").trim());
 
   const dmPolicy = account.config.dmPolicy ?? "open";
-  const groupPolicy = account.config.groupPolicy ?? "open";
+  const groupPolicy = groupPolicyOf(account); // absent is "disabled" (contract comms-channel 1.1 §3)
   const allowTextCommands =
     core.channel?.commands?.shouldHandleTextCommands?.({ cfg, surface: CHANNEL_ID }) ?? false;
   const hasControlCommand = core.channel?.text?.hasControlCommand?.(rawBody, cfg) ?? false;

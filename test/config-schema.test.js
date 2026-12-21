@@ -63,6 +63,14 @@ test("483 S1: the schema accepts contract 482's sample section", () => {
   assert.deepEqual(validate(schema, sample), []);
 });
 
+test("C9 a groups entry holds requireMention only: enabled, systemPrompt and an unknown top-level key are refused", () => {
+  assert.deepEqual(validate(schema, sample), [], "the 1.1 sample passes");
+  for (const section of [{ groups: { "*": { enabled: true } } }, { groups: { "*": { systemPrompt: "x" } } }, { groupMention: true }]) {
+    assert.equal(validate(schema, section).length, 1, JSON.stringify(section));
+  }
+  assert.deepEqual(validate(schema, { groups: { "*": { requireMention: false } } }), []);
+});
+
 test("483 S2: the schema's keys are exactly contract §3's", () => {
   assert.deepEqual(Object.keys(schema.properties).sort(), [
     "allowBots", "allowFrom", "botUserId", "botUserIds", "criticalTo", "defaultTo", "dmPolicy", "enabled", "groupAllowFrom",
