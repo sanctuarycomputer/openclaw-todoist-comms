@@ -39,6 +39,8 @@ export function replyAudience(item, botUserId, rule) {
  * An outbound post's audience, the first of these that names a person: the channel's default recipients, when it
  * uses them (its default groups are never read); the thread's own recipients and creator, with its groups; its
  * participants. Null when none does: the post is refused rather than sent to nobody.
+ * @param {{ channel?: any, thread?: any }} sources the channel (or null) and the thread, as Comms answered them
+ * @param {string|number} botUserId
  */
 export function outboundAudience({ channel, thread } = {}, botUserId) {
   const tries = [];
