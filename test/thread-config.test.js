@@ -43,6 +43,19 @@ test("555 groupAdmits: allowlist admits only groupAllowFrom, read as the DM gate
   assert.equal(config.groupAdmits(a, 100006), false, "allowFrom alone admits nobody to a thread");
 });
 
+test("555 groupAdmits: groupAllowFrom entries are read as allowFrom's are: either form, the prefix, padding", { skip }, () => {
+  const a = account({ groupPolicy: "allowlist", groupAllowFrom: ["100003", 100004, "todoist-comms:100007", " 100008 "] });
+  assert.equal(config.groupAdmits?.(a, 100003), true, "a string entry, a number sender");
+  assert.equal(config.groupAdmits(a, "100004"), true, "a number entry, a string sender");
+  assert.equal(config.groupAdmits(a, 100007), true, "a todoist-comms: entry");
+  assert.equal(config.groupAdmits(a, 100008), true, "a padded entry");
+});
+
+test("555 groupAdmits: a missing sender is nobody, even against an entry that reads as nothing", { skip }, () => {
+  const a = account({ groupPolicy: "allowlist", groupAllowFrom: [" ", "todoist-comms:"] });
+  for (const sender of [undefined, null, " "]) assert.equal(config.groupAdmits?.(a, sender), false, String(sender));
+});
+
 test("555 groupAdmits: allowlist with groupAllowFrom absent or empty admits nobody; disabled admits nobody", { skip }, () => {
   // allowFrom holds the sender each time, so a fallback to it would admit them.
   assert.equal(config.groupAdmits?.(account({ groupPolicy: "allowlist", allowFrom: [100003] }), 100003), false);
@@ -58,4 +71,8 @@ test("C3b admissionVerdict reads an absent groupPolicy as disabled", { skip }, a
   assert.equal(asked.at(-1)?.groupPolicy, "disabled");
   await inbound.admissionVerdict({ message, account: account({ groupPolicy: "open" }), cfg: {} });
   assert.equal(asked.at(-1)?.groupPolicy, "open");
+  await inbound.admissionVerdict({ message, account: account({ groupPolicy: "pairing" }), cfg: {} });
+  assert.equal(asked.at(-1)?.groupPolicy, "disabled", "an unknown policy");
+  await inbound.admissionVerdict({ message, account: account({ groupPolicy: "allowlist" }), cfg: {} });
+  assert.equal(asked.at(-1)?.groupPolicy, "allowlist");
 });
