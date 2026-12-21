@@ -1,8 +1,8 @@
 // Thin Todoist Comms REST client for the plugin's DMs and, from 554, its threads. No openclaw coupling. Ids here are
 // the API's base58 ids; callers convert peers with ./ids.js. Five thread calls are made by Doist's SDK
 // (@todoist/comms-sdk, loaded through ./comms-sdk.js the first time one runs) under our own fetch: our tries,
-// timeout and headers, and Comms' own answer returned. The DM calls and getComments are our own requests. The token goes in the Authorization header and nowhere else: never in an error,
-// a URL or a returned object.
+// timeout and headers, and Comms' own answer returned. The DM calls and getComments are our own requests.
+// The token goes in the Authorization header and nowhere else: never in an error, a URL or a returned object.
 // Reading messages from an index expects a message at that index, or none after it. If Comms ever removes a row
 // outright, every read from that index throws a CommsError whose `firstObjIndex` says where the page did start.
 import { isPostId } from "./ids.js";
