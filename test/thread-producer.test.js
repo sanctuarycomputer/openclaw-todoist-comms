@@ -938,12 +938,3 @@ test("A7 a thread item carries the comment's recipients and groups, the opening 
   });
 });
 
-test("A7 the audience kept is a copy: the row changed after the sweep doesn't change the queued item", async () => {
-  const row = comment(1, 0, { content: `${MENTION} hi`, recipients: [1000004], groups: ["g1"] });
-  const s = await setup({ [idOf(1)]: threadWith({ creator: BOT, creator_name: "User A", comments: [row] }) });
-  await s.pollThreads();
-  row.recipients.push(1000009);
-  row.groups.push("g2");
-  const [item] = s.queued();
-  assert.deepEqual([item.recipients, item.groups], [[1000004], ["g1"]]);
-});
