@@ -305,6 +305,14 @@ test("N1 postToThread: an answer that doesn't show the comment landed (no obj_in
   assert.equal(s.api.count("comments/add"), 1);
 });
 
+test("N1 postToThread: only reply: true skips the own-posts list; an abort reaches the add (task-2b TE1, TE2)", async () => {
+  const s = threadSetup();
+  const { messageId } = await s.post({ reply: undefined });
+  assert.deepEqual(s.events, [["own-post", messageId, 0]], "a post not marked as a reply is recorded");
+  await assert.rejects(s.post({ signal: AbortSignal.abort(new Error("turn deadline")) }), /turn deadline/);
+  assert.equal(s.api.count("comments/add"), 1, "only the first post went out");
+});
+
 test("N1 the one addComment in src/ is postToThread's", () => {
   const dir = new URL("../src/", import.meta.url);
   const found = readdirSync(dir)
