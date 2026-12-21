@@ -497,18 +497,23 @@ test("C7 muted: the sample's live thread mute drops a mention, its expired one d
   assert.deepEqual([s.cursors.getCursor("threads", live), s.cursors.getCursor("threads", expired)], [1, 1]);
 });
 
-test("one log line per rule: a page with one drop of each kind gives four lines with counts and ids, never the text", async () => {
+test("one log line per rule: a page with two drops of each kind gives four lines with counts and ids, never the text", async () => {
   const stateDir = tempDir("commsbots-");
   const samplePath = fileURLToPath(new URL("./fixtures/contract/comms-muted.sample.json", import.meta.url));
   const [live] = Object.keys(JSON.parse(readFileSync(samplePath, "utf8")).threads);
   const mutes = createMuteList({ path: samplePath, log: (m) => s.logs.push(m), now: () => Date.parse("2026-12-11T13:00:00Z") });
   const rows = [
-    { ...comment(0, 1, { creator: AGENT, content: `${MENTION} secret-bot` }) },
-    { ...comment(0, 2, { creator: STRANGER, content: `${MENTION} secret-stranger` }) },
-    { ...comment(0, 3, { content: "secret-unmentioned" }) },
+    comment(0, 1, { creator: AGENT, content: `${MENTION} secret-bot` }),
+    comment(0, 2, { creator: AGENT, content: `${MENTION} secret-bot` }),
+    comment(0, 3, { creator: STRANGER, content: `${MENTION} secret-stranger` }),
+    comment(0, 4, { creator: STRANGER, content: `${MENTION} secret-stranger` }),
+    comment(0, 5, { content: "secret-unmentioned" }),
+    comment(0, 6, { content: "secret-unmentioned" }),
+    comment(0, 7, { content: `${MENTION} secret-muted` }),
+    comment(0, 8, { content: `${MENTION} secret-muted` }),
   ].map((c) => ({ ...c, id: `cl${c.obj_index}`, thread_id: fromPeer(live) }));
   const cfg = { groupPolicy: "allowlist", groupAllowFrom: [String(OWNER), String(AGENT)] };
-  const s = await setup({ [fromPeer(live)]: threadWith({ comments: [{ ...comment(0, 0), id: "cl0", thread_id: fromPeer(live) }, ...rows, { ...comment(0, 4, { content: `${MENTION} secret-muted` }), id: "cl4", thread_id: fromPeer(live) }] }) }, {
+  const s = await setup({ [fromPeer(live)]: threadWith({ comments: [{ ...comment(0, 0), id: "cl0", thread_id: fromPeer(live) }, ...rows] }) }, {
     ...rulesOf(cfg), mutes, users: USERS, env: { OPENCLAW_STATE_DIR: stateDir }, cursorFile: { conversations: {}, threads: { [live]: 0 } },
   });
   await s.pollThreads();
@@ -516,6 +521,7 @@ test("one log line per rule: a page with one drop of each kind gives four lines 
   const drops = s.logs.filter((l) => /^dropped /.test(l));
   assert.equal(drops.length, 4, drops.join("\n"));
   for (const id of [AGENT, STRANGER, OWNER]) assert.ok(drops.some((l) => l.includes(String(id))), `${id}: ${drops.join("\n")}`);
+  assert.equal(drops.filter((l) => /^dropped 2 comment\(s\)/.test(l)).length, 2, drops.join("\n"));
   assert.ok(drops.some((l) => /muted/.test(l)), drops.join("\n"));
   for (const l of drops) assert.doesNotMatch(l, /secret/);
 });
