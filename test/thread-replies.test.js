@@ -85,6 +85,25 @@ test("A4 an answer whose first block landed is delivered, as a DM's: the second 
   assertNeverWide(h.api);
 });
 
+test("A4 a turn whose only output is openclaw's incomplete-turn placeholder is tried again, nothing posted (task-4b TH1)", { skip }, async (t) => {
+  const h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN,
+    dispatch: async (_, d) => d.deliver({ text: "⚠️ Agent couldn't generate a response. Please try again." }),
+  });
+  await h.until(() => h.threadItems()[0]?.attempts >= 1 && h.threadItems()[0]?.state === "queued", "the retry");
+  assert.deepEqual(h.api.commentAdds(), []);
+  assert.ok(h.threadItems()[0].nextAttemptAt > T0, "on the ladder");
+});
+
+test("A6 the turn keeps the thread's last index as it starts, so a restart's probe takes only a later comment for its reply (task-4b TH2)", { skip }, async (t) => {
+  const earlier = comment(1, { id: "cb1", creator: BOT, creator_name: "User A", content: "an earlier answer" });
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0), earlier] }) }, config: OPEN });
+  await h.until(() => settled(h), "the answer");
+  const [item] = h.threadItems();
+  assert.equal(item.turnStart.objIndex, 1, "the bot comment already there sits at or below it");
+  assert.equal(item.turnStart.claimedAt, item.claimedAt);
+});
+
 test("A5 a thread turn that never succeeds ends in an apology to its author alone, and the alert says they were told", { skip }, async (t) => {
   const h = await start(t, {
     threads: { [THREAD]: fresh({ comments: [comment(0, { recipients: [1000004], groups: ["g1"] })] }) }, config: OPEN,
