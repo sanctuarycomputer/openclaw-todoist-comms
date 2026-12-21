@@ -517,3 +517,39 @@ test("L4 the SDK is loaded through comms-sdk.js, whose static re-export the plug
   assert.ok(!/@todoist\/comms-sdk/.test(client.replace(/^\s*(\/\/|\*).*$/gm, "")), "client.js names the package nowhere but comments");
   assert.match(shim, /^export \{ CommsApi \} from "@todoist\/comms-sdk";$/m);
 });
+
+test("576 B8 getChannel reads channels/getone through the SDK, and returns Comms' answer as sent", async () => {
+  const { calls, client } = setup(recorded("channel"));
+  const id = fixture("channel").request.query.id;
+  const got = await client.getChannel(id);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(asRequest(calls[0]), requestOf("channel"));
+  assert.deepEqual(got, fixture("channel").response.body);
+  for (const key of ["default_recipients", "default_groups", "use_default_recipients"]) assert.ok(key in got, key);
+});
+
+test("576 N2 addComment refuses, unsent, a recipient that isn't a whole number or a group that isn't a named group (554 FA6)", async () => {
+  const { calls, client } = setup(recorded("add-first"));
+  const cases = [
+    { recipients: ["1000003"], groups: [] },
+    { recipients: [1.5], groups: [] },
+    { recipients: [null], groups: [] },
+    { recipients: [], groups: [1] },
+    { recipients: [], groups: [""] },
+    { recipients: [], groups: ["EVERYONE"] },
+    { recipients: [], groups: ["EVERYONE_IN_THREAD"] },
+  ];
+  for (const opts of cases) {
+    await assert.rejects(add(client, opts), { name: "TypeError" }, JSON.stringify(opts));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("576 replyRule is the SDK's own getDefaultReplyRecipients, loaded with the SDK", async () => {
+  const { calls, client } = setup(recorded("add-first"));
+  const rule = await client.replyRule();
+  const thread = { creator: 1000003, recipients: [], groups: ["EVERYONE"], closed: false };
+  const comments = [{ creator: 1000003, recipients: [], groups: ["EVERYONE"], deleted: false, systemMessage: null }];
+  assert.deepEqual(rule({ thread, comments, currentUserId: 1000001 }), { recipients: [1000003], groups: [], notifyAudience: "channel" });
+  assert.equal(calls.length, 0, "the rule is local: no request");
+});
