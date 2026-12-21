@@ -361,9 +361,11 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     try {
       live = { ...account, config: (core.config.current() ?? cfg)?.channels?.["todoist-comms"] ?? {} };
     } catch (err) {
-      const at = threadState.logged.get("config");
+      // Limited per error text, as the unread-list line is: another failure is logged at once.
+      const key = `config:${String(err)}`;
+      const at = threadState.logged.get(key);
       if (at !== undefined && now() - at < LIST_LOG_MS) return;
-      threadState.logged.set("config", now());
+      threadState.logged.set(key, now());
       log(`the config could not be read; the thread rules stay as they were: ${String(err)}`);
     }
   }

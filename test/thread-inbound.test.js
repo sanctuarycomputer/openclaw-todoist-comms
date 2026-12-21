@@ -57,7 +57,7 @@ async function start(t, { threads = {}, conversations = {}, config = {}, dispatc
   asked.ingress.length = 0;
   asked.route.length = 0;
   runtimeStore.setCommsRuntime({
-    config: { current: () => { if (broken) throw new Error("the config is being rewritten"); return current; } },
+    config: { current: () => { if (broken) throw new Error(typeof broken === "string" ? broken : "the config is being rewritten"); return current; } },
     logging: { shouldLogVerbose: () => false },
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
@@ -85,7 +85,7 @@ async function start(t, { threads = {}, conversations = {}, config = {}, dispatc
     setConfig: (section) => { current = { channels: { "todoist-comms": { ...SECTION, ...section } } }; },
     /** The whole config replaced, the section included or not. */
     setWholeConfig: (whole) => { current = whole; },
-    /** Every later config read throws, as one caught mid-rewrite might; `false` mends it. */
+    /** Every later config read throws (with `on` as its message when a string), as one caught mid-rewrite might; `false` mends it. */
     breakConfig: (on = true) => { broken = on; },
     items: () => Object.values(json("queue.json").items ?? {}),
     threadItems: () => h.items().filter((i) => i.kind === "thread"),
@@ -282,7 +282,20 @@ test("a config read that throws keeps the last rules: the DM poll goes on, a com
   await h.cycles(2);
   assert.ok(h.items().some((i) => i.messageId === "cm1"), `OWNER's comment queued under the kept allowlist: ${h.logs.join("\n")}`);
   assert.ok(!h.items().some((i) => i.messageId === "cm2"), "the stranger's dropped under it, not under the start account's open");
-  assert.equal(h.logs.filter((l) => /config could not be read/.test(l)).length, 1, h.logs.join("\n"));
+  const configLines = () => h.logs.filter((l) => /config could not be read/.test(l));
+  assert.equal(configLines().length, 1, h.logs.join("\n"));
+  assert.match(configLines()[0], /the config is being rewritten/);
+  // TK1/TK2: the line is limited per error text, for 10 minutes.
+  h.clock.t += 9 * 60_000;
+  await h.cycles(2);
+  assert.equal(configLines().length, 1, "not again within 10 minutes");
+  h.breakConfig("another failure");
+  await h.cycles(2);
+  assert.equal(configLines().length, 2, "another error text is logged at once");
+  h.breakConfig();
+  h.clock.t += 2 * 60_000;
+  await h.cycles(2);
+  assert.deepEqual(configLines().map((l) => /being rewritten|another failure/.exec(l)[0]), ["being rewritten", "another failure", "being rewritten"], "again after 10 minutes");
 });
 
 test("a config with no section reads as no thread rules: the next comment is not read", { skip }, async (t) => {
