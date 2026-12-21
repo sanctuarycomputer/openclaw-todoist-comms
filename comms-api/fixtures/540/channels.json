@@ -1,0 +1,157 @@
+{
+  "seq": 5,
+  "request": {
+    "method": "GET",
+    "path": "channels/get",
+    "query": {
+      "workspace_id": 1000002
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "alt-svc": "<value>",
+      "connection": "<value>",
+      "content-encoding": "<value>",
+      "content-type": "application/json",
+      "date": "<value>",
+      "referrer-policy": "<value>",
+      "server": "<value>",
+      "strict-transport-security": "<value>",
+      "transfer-encoding": "<value>",
+      "vary": "<value>",
+      "via": "<value>",
+      "x-amz-cf-id": "<value>",
+      "x-amz-cf-pop": "<value>",
+      "x-cache": "<value>",
+      "x-content-type-options": "<value>",
+      "x-frame-options": "<value>",
+      "x-web-version": "<value>"
+    },
+    "body": [
+      {
+        "id": "CiDQio4L5LN9HXh8c7Enx",
+        "name": "Channel A",
+        "workspace_id": 1000002,
+        "creator": 1000001,
+        "created_ts": 1600702601,
+        "archived": false,
+        "color": 1,
+        "public": true,
+        "description": "",
+        "version": 0,
+        "icon": 0,
+        "icon_name": null,
+        "default_groups": [],
+        "default_recipients": [],
+        "use_default_recipients": false,
+        "member_permissions": {
+          "members_can_edit_settings": true,
+          "members_can_send_threads": true,
+          "members_can_send_comments": true,
+          "members_can_add_members": true
+        },
+        "user_ids": [
+          1000001
+        ],
+        "admin_user_ids": [
+          1000001
+        ],
+        "current_user_capabilities": {
+          "can_edit_settings": true,
+          "can_send_threads": true,
+          "can_send_comments": true,
+          "can_add_members": true,
+          "can_manage": true
+        },
+        "is_favorited": false,
+        "filters": {
+          "filter_closed": "<text>"
+        }
+      },
+      {
+        "id": "CiDQio4q2xcZYpa1hiXSM",
+        "name": "Channel B",
+        "workspace_id": 1000002,
+        "creator": 1000001,
+        "created_ts": 1600702602,
+        "archived": false,
+        "color": 1,
+        "public": true,
+        "description": "",
+        "version": 0,
+        "icon": 0,
+        "icon_name": null,
+        "default_groups": [],
+        "default_recipients": [],
+        "use_default_recipients": false,
+        "member_permissions": {
+          "members_can_edit_settings": true,
+          "members_can_send_threads": true,
+          "members_can_send_comments": true,
+          "members_can_add_members": true
+        },
+        "user_ids": [
+          1000003,
+          1000001
+        ],
+        "admin_user_ids": [
+          1000001
+        ],
+        "current_user_capabilities": {
+          "can_edit_settings": true,
+          "can_send_threads": true,
+          "can_send_comments": true,
+          "can_add_members": true,
+          "can_manage": true
+        },
+        "is_favorited": false,
+        "filters": {
+          "filter_closed": "<text>"
+        }
+      },
+      {
+        "id": "CiDQio4qdBpFC8DtsnScX",
+        "name": "Channel C",
+        "workspace_id": 1000002,
+        "creator": 1000003,
+        "created_ts": 1600000002,
+        "archived": true,
+        "color": 1,
+        "public": true,
+        "description": "",
+        "version": 1,
+        "icon": 0,
+        "icon_name": null,
+        "default_groups": [],
+        "default_recipients": [],
+        "use_default_recipients": false,
+        "member_permissions": {
+          "members_can_edit_settings": true,
+          "members_can_send_threads": true,
+          "members_can_send_comments": true,
+          "members_can_add_members": true
+        },
+        "user_ids": [
+          1000003,
+          1000001
+        ],
+        "admin_user_ids": [
+          1000003
+        ],
+        "current_user_capabilities": {
+          "can_edit_settings": true,
+          "can_send_threads": false,
+          "can_send_comments": false,
+          "can_add_members": true,
+          "can_manage": false
+        },
+        "is_favorited": false,
+        "filters": {
+          "filter_closed": "<text>"
+        }
+      }
+    ]
+  }
+}

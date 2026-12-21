@@ -1,0 +1,112 @@
+{
+  "seq": 10,
+  "request": {
+    "method": "GET",
+    "path": "threads/getone",
+    "query": {
+      "id": "CiDQio6ZodiZWYTnCH7Ht"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "alt-svc": "<value>",
+      "connection": "<value>",
+      "content-encoding": "<value>",
+      "content-type": "application/json",
+      "date": "<value>",
+      "referrer-policy": "<value>",
+      "server": "<value>",
+      "strict-transport-security": "<value>",
+      "transfer-encoding": "<value>",
+      "vary": "<value>",
+      "via": "<value>",
+      "x-amz-cf-id": "<value>",
+      "x-amz-cf-pop": "<value>",
+      "x-cache": "<value>",
+      "x-content-type-options": "<value>",
+      "x-frame-options": "<value>",
+      "x-web-version": "<value>"
+    },
+    "body": {
+      "id": "CiDQio6ZodiZWYTnCH7Ht",
+      "workspace_id": 1000002,
+      "channel_id": "CiDQio4q2xcZYpa1hiXSM",
+      "creator": 1000003,
+      "posted_ts": 1600824173,
+      "title": "<text>",
+      "content": "<text>",
+      "comment_count": 3,
+      "last_updated_ts": 1600824204,
+      "recipients": [],
+      "groups": [
+        "EVERYONE"
+      ],
+      "attachments": [],
+      "actions": [],
+      "direct_mentions": [],
+      "direct_group_mentions": [],
+      "to_emails": [],
+      "system_message": null,
+      "closed": false,
+      "version": 3,
+      "last_edited_ts": null,
+      "pinned_ts": null,
+      "is_saved": false,
+      "is_archived": false,
+      "in_inbox": true,
+      "muted_until_ts": null,
+      "snippet": "<text>",
+      "snippet_creator": 1000003,
+      "snippet_mask_poster": null,
+      "snippet_mask_avatar_url": null,
+      "last_comment": {
+        "id": "CiDQio7ZniaYvj3xyj7T3",
+        "workspace_id": 1000002,
+        "channel_id": "CiDQio4q2xcZYpa1hiXSM",
+        "thread_id": "CiDQio6ZodiZWYTnCH7Ht",
+        "creator": 1000003,
+        "posted_ts": 1600824204,
+        "content": "<text>",
+        "recipients": [],
+        "groups": [
+          "EVERYONE"
+        ],
+        "attachments": [],
+        "deleted": false,
+        "obj_index": 2,
+        "actions": [],
+        "gen_ui": null,
+        "system_message": null,
+        "last_edited_ts": null,
+        "direct_mentions": [],
+        "direct_group_mentions": [],
+        "to_emails": [],
+        "deleted_by": null,
+        "version": 0,
+        "pinned_ts": null,
+        "pinned_by": null,
+        "reactions": {},
+        "creator_name": "User B",
+        "attribution": {}
+      },
+      "reactions": {},
+      "creator_name": "User B",
+      "attribution": {},
+      "snippet_attribution": null,
+      "participants": [
+        1000003,
+        1000001
+      ],
+      "responders": [
+        1000003
+      ],
+      "triage": {
+        "status": "<text>",
+        "category": "<text>"
+      },
+      "last_obj_index": 2
+    }
+  }
+}

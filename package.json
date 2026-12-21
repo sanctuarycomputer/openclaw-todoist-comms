@@ -15,12 +15,12 @@
   "keywords": ["openclaw", "openclaw-plugin", "openclaw-channel", "todoist", "comms", "chatops"],
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "scripts": {
     "test": "node --test"
   },
-  "files": ["index.js", "setup-entry.js", "configured-state.js", "src", "comms-api/client.js", "comms-api/ids.js", "openclaw.plugin.json", "README.md", "LICENSE"],
+  "files": ["index.js", "setup-entry.js", "configured-state.js", "src", "comms-api/client.js", "comms-api/comms-sdk.js", "comms-api/ids.js", "openclaw.plugin.json", "README.md", "LICENSE"],
   "openclaw": {
     "extensions": ["./index.js"],
     "setupEntry": "./setup-entry.js",
@@ -49,5 +49,8 @@
   },
   "peerDependencies": {
     "openclaw": ">=2026.6.6"
+  },
+  "dependencies": {
+    "@todoist/comms-sdk": "7.1.0"
   }
 }
