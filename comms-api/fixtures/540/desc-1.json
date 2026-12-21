@@ -1,0 +1,67 @@
+{
+  "seq": 15,
+  "request": {
+    "method": "GET",
+    "path": "comments/get",
+    "query": {
+      "thread_id": "CiDQio6ZodiZWYTnCH7Ht",
+      "order_by": "DESC",
+      "limit": 1
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "alt-svc": "<value>",
+      "connection": "<value>",
+      "content-encoding": "<value>",
+      "content-type": "application/json",
+      "date": "<value>",
+      "referrer-policy": "<value>",
+      "server": "<value>",
+      "strict-transport-security": "<value>",
+      "transfer-encoding": "<value>",
+      "vary": "<value>",
+      "via": "<value>",
+      "x-amz-cf-id": "<value>",
+      "x-amz-cf-pop": "<value>",
+      "x-cache": "<value>",
+      "x-content-type-options": "<value>",
+      "x-frame-options": "<value>",
+      "x-web-version": "<value>"
+    },
+    "body": [
+      {
+        "id": "CiDQio7ZniaYvj3xyj7T3",
+        "workspace_id": 1000002,
+        "channel_id": "CiDQio4q2xcZYpa1hiXSM",
+        "thread_id": "CiDQio6ZodiZWYTnCH7Ht",
+        "creator": 1000003,
+        "posted_ts": 1600824204,
+        "content": "<text>",
+        "recipients": [],
+        "groups": [
+          "EVERYONE"
+        ],
+        "attachments": [],
+        "deleted": false,
+        "obj_index": 2,
+        "actions": [],
+        "gen_ui": null,
+        "system_message": null,
+        "last_edited_ts": null,
+        "direct_mentions": [],
+        "direct_group_mentions": [],
+        "to_emails": [],
+        "deleted_by": null,
+        "version": 0,
+        "pinned_ts": null,
+        "pinned_by": null,
+        "reactions": {},
+        "creator_name": "User B",
+        "attribution": {}
+      }
+    ]
+  }
+}

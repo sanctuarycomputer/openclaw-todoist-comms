@@ -1,0 +1,39 @@
+{
+  "seq": 21,
+  "request": {
+    "method": "GET",
+    "path": "comments/getone",
+    "query": {
+      "id": "CiDQioRR7HyQ2UBP7e9BD"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "alt-svc": "<value>",
+      "connection": "<value>",
+      "content-encoding": "<value>",
+      "content-type": "application/json",
+      "date": "<value>",
+      "referrer-policy": "<value>",
+      "server": "<value>",
+      "strict-transport-security": "<value>",
+      "transfer-encoding": "<value>",
+      "vary": "<value>",
+      "via": "<value>",
+      "x-amz-cf-id": "<value>",
+      "x-amz-cf-pop": "<value>",
+      "x-cache": "<value>",
+      "x-content-type-options": "<value>",
+      "x-frame-options": "<value>",
+      "x-web-version": "<value>"
+    },
+    "body": {
+      "error_string": "<text>",
+      "error_code": 110,
+      "error_extra": {},
+      "error_uuid": "<text>"
+    }
+  }
+}

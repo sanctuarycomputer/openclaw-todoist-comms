@@ -1,0 +1,69 @@
+{
+  "seq": 1,
+  "request": {
+    "method": "GET",
+    "path": "users/get_session_user",
+    "query": null,
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "alt-svc": "<value>",
+      "cache-control": "<value>",
+      "connection": "<value>",
+      "content-encoding": "<value>",
+      "content-type": "application/json",
+      "date": "<value>",
+      "referrer-policy": "<value>",
+      "server": "<value>",
+      "strict-transport-security": "<value>",
+      "transfer-encoding": "<value>",
+      "vary": "<value>",
+      "via": "<value>",
+      "x-amz-cf-id": "<value>",
+      "x-amz-cf-pop": "<value>",
+      "x-cache": "<value>",
+      "x-content-type-options": "<value>",
+      "x-frame-options": "<value>",
+      "x-web-version": "<value>"
+    },
+    "body": {
+      "id": 1000001,
+      "full_name": "User A",
+      "email": "user-a@example.com",
+      "image_id": "<text>",
+      "timezone": "UTC",
+      "date_format": "MM-DD-YYYY",
+      "time_format": "12h",
+      "theme": 0,
+      "theme_appearance": "<text>",
+      "theme_comms": 8,
+      "join_date": "<text>",
+      "setup_pending": false,
+      "is_agent": false,
+      "lang": "en",
+      "version": 7,
+      "status": null,
+      "bio": null,
+      "removed": false,
+      "client_id": "<text>",
+      "feature_identifier": "<text>",
+      "scheduled_banners": [
+        "<text>"
+      ],
+      "token": "<token>",
+      "comet_channel": "<text>",
+      "comet_server": "<text>",
+      "first_name": "User A",
+      "short_name": "User A",
+      "avatar_urls": {
+        "s640": "<text>",
+        "s195": "<text>",
+        "s60": "<text>",
+        "s35": "<text>"
+      },
+      "restricted": false
+    }
+  }
+}
