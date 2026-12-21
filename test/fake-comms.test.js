@@ -59,7 +59,7 @@ test("fake Comms threads: a mark with no thread_id is 400 error_code 19; another
   assert.deepEqual([bad.status, bad.body.error_code], [400, 19]);
   assert.equal((await call(api, "threads/get_unread", { query: { workspace_id: WORKSPACE + 1 } })).status, 403);
   assert.equal((await call(api, "threads/get_unread", { query: { workspace_id: WORKSPACE } })).body.data.length, 1, "still listed");
-  for (const [path, opts] of [["threads/getone", { query: { id: idOf(1) } }], ["comments/get", { query: { thread_id: idOf(1), order_by: "ASC", limit: 30 } }], ["threads/mark_read", { body: { thread_id: idOf(1), obj_index: 0 } }]]) {
+  for (const [path, opts] of [["threads/getone", { query: { id: idOf(1) } }], ["comments/get", { query: { thread_id: idOf(1), order_by: "ASC", limit: 30 } }], ["threads/mark_read", { body: { thread_id: idOf(1), obj_index: 0 } }], ["comments/add", { body: { thread_id: idOf(1), id: "c9", content: "x", recipients: [], groups: [] } }]]) {
     assert.equal((await call(api, path, opts)).status, 404, path);
   }
 });

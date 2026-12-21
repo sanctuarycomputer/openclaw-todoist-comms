@@ -14,6 +14,9 @@ import { createCursorStore } from "../src/state.js";
 import { createBotSenders } from "../src/bot-senders.js";
 import { createDms } from "../src/dms.js";
 import { syncSkipReason } from "../src/consumer.js";
+import { createMuteList } from "../src/mutes.js";
+import { fromPeer } from "../comms-api/ids.js";
+import { fileURLToPath } from "node:url";
 import { fakeComms, threadWith, channelOf, idOf, peerOf, OWNER, BOT, STRANGER } from "./fake-comms.js";
 
 stubSdk();
@@ -79,7 +82,8 @@ async function setup(threads, { policy = "open", cursorFile, at = {}, users, fai
     threads: noThreads ? undefined : {
       policy: typeof policy === "function" ? policy : () => policy,
       admits: admits ?? (() => true),
-      mentionRequired: mentionRequired ?? (() => true),
+      // The harness admits everything unless a case names its rules (Task 4's cases pass rulesOf(config)).
+      mentionRequired: mentionRequired ?? (() => false),
       state: threadState,
     },
   };
@@ -407,4 +411,135 @@ test("a stuck thread logs its out-of-order or failed sweep at most once in 10 mi
   s.clock.t += 6 * 60_000;
   await s.pollThreads();
   assert.deepEqual([lines(1), lines(2)], [2, 2], s.logs.join("\n"));
+});
+
+// ---------------------------------------------------------------- Task 4: admission before enqueue
+
+const AGENT = 1000011; // an is_agent user other than the bot
+const LISTED_BOT = 1000012; // a bot Comms does not flag, named in botUserIds
+const USERS = [
+  { id: OWNER, full_name: "User B", is_agent: false }, { id: BOT, full_name: "User A", is_agent: true },
+  { id: STRANGER, full_name: "User C", is_agent: false }, { id: AGENT, full_name: "User D", is_agent: true },
+  { id: LISTED_BOT, full_name: "User E", is_agent: false },
+];
+/** The thread rules as the monitor hands them, from one account's config. */
+const rulesOf = (cfg) => {
+  const account = { config: cfg };
+  return {
+    policy: () => config.groupPolicyOf(account),
+    admits: (id) => config.groupAdmits(account, id),
+    mentionRequired: (peer) => config.resolveRequireMention(account, peer),
+  };
+};
+const later = (n, rows) => ({ [idOf(n)]: threadWith({ comments: [comment(n, 0), ...rows] }) });
+
+test("C4a requireMention: an unmentioned comment is dropped, the mentioned one queued and acked, the cursor past both", async () => {
+  const s = await setup(later(1, [comment(1, 1), comment(1, 2, { content: `${MENTION} hi` })]), { ...rulesOf({ groupPolicy: "open" }), at: { [peerOf(1)]: 0 } });
+  await s.pollThreads();
+  assert.deepEqual(s.ids(), ["thread-comment:cm1x2"]);
+  assert.deepEqual(s.acked, ["thread-comment:cm1x2"]);
+  assert.equal(s.cursor(1), 2);
+});
+
+test("C4b a no-mention channel: both comments queued, the cursor past them", async () => {
+  const cfg = { groupPolicy: "open", groups: { [peerOf(901)]: { requireMention: false } } };
+  const s = await setup(later(1, [comment(1, 1), comment(1, 2, { content: `${MENTION} hi` })]), { ...rulesOf(cfg), at: { [peerOf(1)]: 0 } });
+  await s.pollThreads();
+  assert.deepEqual(s.ids(), ["thread-comment:cm1x1", "thread-comment:cm1x2"]);
+  assert.equal(s.cursor(1), 2);
+});
+
+test("C5 bot senders: an is_agent user and a botUserIds user are dropped; bots-comms.json lists both as strings", async () => {
+  const stateDir = tempDir("commsbots-");
+  const s = await setup(later(1, [comment(1, 1, { creator: AGENT, content: `${MENTION} a` }), comment(1, 2, { creator: LISTED_BOT, content: `${MENTION} b` })]), {
+    ...rulesOf({ groupPolicy: "open" }), at: { [peerOf(1)]: 0 }, users: USERS, botUserIds: [String(LISTED_BOT)], env: { OPENCLAW_STATE_DIR: stateDir },
+  });
+  await s.pollThreads();
+  assert.deepEqual(s.queued(), []);
+  assert.equal(s.cursor(1), 2);
+  const ids = JSON.parse(readFileSync(join(stateDir, "urgent", "bots-comms.json"), "utf8")).ids;
+  for (const id of [AGENT, LISTED_BOT]) assert.ok(ids.includes(String(id)), `${id} in ${ids}`);
+});
+
+test("C6a allowlist: a sender among groupAllowFrom queued, one in allowFrom only dropped, the cursor past both", async () => {
+  const cfg = { groupPolicy: "allowlist", groupAllowFrom: [String(OWNER)], allowFrom: [String(STRANGER)] };
+  const s = await setup(later(1, [comment(1, 1, { content: `${MENTION} a` }), comment(1, 2, { creator: STRANGER, content: `${MENTION} b` })]), { ...rulesOf(cfg), at: { [peerOf(1)]: 0 } });
+  await s.pollThreads();
+  assert.deepEqual(s.ids(), ["thread-comment:cm1x1"]);
+  assert.equal(s.cursor(1), 2);
+});
+
+test("C6b allowlist with groupAllowFrom absent, then empty: nothing queued, the cursor past the comments", async () => {
+  for (const cfg of [{ groupPolicy: "allowlist", allowFrom: [String(OWNER)] }, { groupPolicy: "allowlist", groupAllowFrom: [], allowFrom: [String(OWNER)] }]) {
+    const s = await setup(later(1, [comment(1, 1, { content: `${MENTION} a` })]), { ...rulesOf(cfg), at: { [peerOf(1)]: 0 } });
+    await s.pollThreads();
+    assert.deepEqual(s.queued(), [], JSON.stringify(cfg));
+    assert.equal(s.cursor(1), 1);
+  }
+});
+
+test("C6c open never reads groupAllowFrom: a sender not in it is queued", async () => {
+  const s = await setup(later(1, [comment(1, 1, { content: `${MENTION} a` })]), { ...rulesOf({ groupPolicy: "open", groupAllowFrom: [String(STRANGER)] }), at: { [peerOf(1)]: 0 } });
+  await s.pollThreads();
+  assert.deepEqual(s.ids(), ["thread-comment:cm1x1"]);
+});
+
+test("C7 muted: the sample's live thread mute drops a mention, its expired one does not; cursors past both", async () => {
+  const samplePath = fileURLToPath(new URL("./fixtures/contract/comms-muted.sample.json", import.meta.url));
+  const [live, expired] = Object.keys(JSON.parse(readFileSync(samplePath, "utf8")).threads);
+  const mutes = createMuteList({ path: samplePath, log: () => {}, now: () => Date.parse("2026-12-11T13:00:00Z") });
+  const thread = (peer) => threadWith({ comments: [{ ...comment(0, 0), id: `c${peer.slice(-2)}0`, thread_id: fromPeer(peer) }, { ...comment(0, 1, { content: `${MENTION} hi` }), id: `c${peer.slice(-2)}1`, thread_id: fromPeer(peer) }] });
+  const s = await setup({ [fromPeer(live)]: thread(live), [fromPeer(expired)]: thread(expired) }, {
+    ...rulesOf({ groupPolicy: "open" }), mutes, cursorFile: { conversations: {}, threads: { [live]: 0, [expired]: 0 } },
+  });
+  await s.pollThreads();
+  assert.deepEqual(s.queued().map((i) => i.threadId), [expired]);
+  assert.deepEqual([s.cursors.getCursor("threads", live), s.cursors.getCursor("threads", expired)], [1, 1]);
+});
+
+test("one log line per rule: a page with one drop of each kind gives four lines with counts and ids, never the text", async () => {
+  const stateDir = tempDir("commsbots-");
+  const samplePath = fileURLToPath(new URL("./fixtures/contract/comms-muted.sample.json", import.meta.url));
+  const [live] = Object.keys(JSON.parse(readFileSync(samplePath, "utf8")).threads);
+  const mutes = createMuteList({ path: samplePath, log: (m) => s.logs.push(m), now: () => Date.parse("2026-12-11T13:00:00Z") });
+  const rows = [
+    { ...comment(0, 1, { creator: AGENT, content: `${MENTION} secret-bot` }) },
+    { ...comment(0, 2, { creator: STRANGER, content: `${MENTION} secret-stranger` }) },
+    { ...comment(0, 3, { content: "secret-unmentioned" }) },
+  ].map((c) => ({ ...c, id: `cl${c.obj_index}`, thread_id: fromPeer(live) }));
+  const cfg = { groupPolicy: "allowlist", groupAllowFrom: [String(OWNER), String(AGENT)] };
+  const s = await setup({ [fromPeer(live)]: threadWith({ comments: [{ ...comment(0, 0), id: "cl0", thread_id: fromPeer(live) }, ...rows, { ...comment(0, 4, { content: `${MENTION} secret-muted` }), id: "cl4", thread_id: fromPeer(live) }] }) }, {
+    ...rulesOf(cfg), mutes, users: USERS, env: { OPENCLAW_STATE_DIR: stateDir }, cursorFile: { conversations: {}, threads: { [live]: 0 } },
+  });
+  await s.pollThreads();
+  assert.deepEqual(s.queued(), []);
+  const drops = s.logs.filter((l) => /^dropped /.test(l));
+  assert.equal(drops.length, 4, drops.join("\n"));
+  for (const id of [AGENT, STRANGER, OWNER]) assert.ok(drops.some((l) => l.includes(String(id))), `${id}: ${drops.join("\n")}`);
+  assert.ok(drops.some((l) => /muted/.test(l)), drops.join("\n"));
+  for (const l of drops) assert.doesNotMatch(l, /secret/);
+});
+
+// ---------------------------------------------------------------- Task 3 pass 2 (TD2-TD4), taken here
+
+test("TD2 a disabled sweep with an unmoved cursor and a later out-of-order stop each still mark at the cursor", async () => {
+  const s = await setup({ [idOf(1)]: threadWith({ comments: comments(1, 0, 2) }) }, { policy: "disabled", at: { [peerOf(1)]: 2 } });
+  s.api.threads[idOf(1)].stayListed = true;
+  await s.pollThreads();
+  assert.deepEqual(s.api.threadMarked(), [[idOf(1), 2]]);
+  const o = await setup({ [idOf(1)]: threadWith({ last: 4, page: () => [comment(1, 4), comment(1, 4, { id: "cm1x4b" })] }) }, { at: { [peerOf(1)]: 3 } });
+  await o.pollThreads();
+  assert.deepEqual(o.api.threadMarked(), [[idOf(1), 3]]);
+});
+
+test("TD3 the order and failed lines are limited per thread, the first-sight order line too: two stuck threads each log once", async () => {
+  const stuck = (n) => threadWith({ last: 4, page: () => [comment(n, 4), comment(n, 4, { id: `cm${n}x4b` })] });
+  const noId = (n) => threadWith({ comments: [comment(n, 3, { id: "" })] });
+  const s = await setup({ [idOf(1)]: stuck(1), [idOf(2)]: stuck(2), [idOf(3)]: noId(3), [idOf(4)]: noId(4), [idOf(5)]: { ...stuck(5), thread: { ...stuck(5).thread, creator: BOT } } }, {
+    at: { [peerOf(1)]: 3, [peerOf(2)]: 3, [peerOf(3)]: 2, [peerOf(4)]: 2 },
+  });
+  await s.pollThreads();
+  s.clock.t += 60_000;
+  await s.pollThreads();
+  for (const n of [1, 2, 3, 4, 5]) assert.equal(s.logs.filter((l) => l.includes(peerOf(n))).length, 1, `${n}: ${s.logs.join("\n")}`);
 });

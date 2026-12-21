@@ -6,7 +6,7 @@
 // Cursor = refetch bound only. Invariant: it advances only after the enqueue batch is durably persisted, so nothing
 // below a cursor is un-enqueued.
 import { toPeer } from "../comms-api/ids.js";
-import { newInboundItems, advanceCursor, isSelfAuthored } from "./routing.js";
+import { newInboundItems, advanceCursor, isSelfAuthored, contentMentionsBot } from "./routing.js";
 import { named } from "./dms.js";
 import { PAGE_SIZE, readCommentsForward, readForward, readNewest } from "./pages.js";
 
@@ -255,9 +255,41 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
     log(line);
   }
 
-  /** What is never answered in a thread is dropped before it is queued (spec Design 5); the cursor moves over it. */
-  async function answerableInThread(items) {
-    return items;
+  /**
+   * What is never answered in a thread is dropped before it is queued (spec Design 5), in this order: a bot sender, a
+   * sender the policy does not admit, a missing mention where the channel requires one, a muted thread. The cursor
+   * moves over every drop (the caller advances over the raw page). The policy itself was asked before any read.
+   */
+  async function answerableInThread(items, channelPeer) {
+    if (!items.length) return items;
+    await botSenders.prime(items.map((it) => it.senderId), abortSignal);
+    const needsMention = threads.mentionRequired(channelPeer);
+    const notAllowed = [];
+    const unmentioned = [];
+    const kept = items.filter((it) => {
+      if (botSenders.isBot(it.senderId)) {
+        botSenders.noteDropped(it); // its own line, limited per sender
+        return false;
+      }
+      if (!threads.admits(it.senderId)) {
+        notAllowed.push(it.senderId);
+        return false;
+      }
+      if (needsMention && !contentMentionsBot(it.content, botUserId)) {
+        unmentioned.push(it.senderId);
+        return false;
+      }
+      if (mutes?.isMuted(it.peerId)) {
+        mutes.noteDropped(it); // its own line, limited per thread
+        return false;
+      }
+      return true;
+    });
+    // One line per rule per page, with a count and the sender ids, never the text (as the DM rules).
+    for (const [ids, why] of [[notAllowed, "not admitted by groupPolicy"], [unmentioned, "no @mention of the bot"]]) {
+      if (ids.length) log(`dropped ${ids.length} comment(s) in ${items[0].peerId} from ${[...new Set(ids)].join(", ")}: ${why}`);
+    }
+    return kept;
   }
 
   async function sweepThread(row) {
