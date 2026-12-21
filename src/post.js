@@ -1,5 +1,6 @@
-// The one way the plugin posts a message to Comms. No openclaw SDK import.
+// The one way the plugin posts a message to Comms: postToComms to a DM, postToThread to a thread. No openclaw SDK import.
 import { fromPeer, newPostId } from "../comms-api/ids.js";
+import { cleanAudience } from "./audience.js";
 import { isBareCronFailureAlert, stripPreHeaderNarration } from "./routing.js";
 
 /** The API's id of a peer's conversation, or a throw unless it is the bot's DM with someone in allowFrom. */
@@ -38,5 +39,39 @@ export async function postToComms({ client, dms, owners, ownPosts, peer, text, r
   if (answer.id !== id || !Number.isInteger(answer.obj_index)) {
     throw new Error(`todoist-comms: Comms didn't confirm the post to conv:${peer}`);
   }
+  return { messageId: id };
+}
+
+/**
+ * Comment `text` on a thread (a peer) → `{ messageId }`, or `{ messageId: undefined, suppressed: true }` for the bare
+ * cron failure alert. The plugin's one `addComment` (comms-plugin-576). Refused, with nothing sent or recorded:
+ * - while threads are off: `policy()`, read at the call, is anything but "open" or "allowlist" (a policy that throws,
+ *   or none, is off: a post fails safe);
+ * - when the audience, cleaned (whole-number people other than the bot, named groups other than the markers), names
+ *   nobody: a thread post always tells someone, and never the whole channel.
+ * What is sent is the cleaned audience, both lists always. `reply` and the id are as postToComms's.
+ */
+export async function postToThread({ client, ownPosts, policy, botUserId, threadId, text, audience, reply, signal }) {
+  let value;
+  try {
+    value = policy();
+  } catch {
+    value = "disabled";
+  }
+  if (value !== "open" && value !== "allowlist") throw new Error(`todoist-comms: threads are off (groupPolicy ${value}): nothing was sent`);
+  const told = cleanAudience(audience, botUserId);
+  if (told.recipients.length === 0) throw new TypeError("todoist-comms: a thread post needs a person to notify: nothing was sent");
+  if (isBareCronFailureAlert(text)) {
+    console.warn(`[todoist-comms] suppressed bare cron failure alert to thread:${threadId} (redundant with Job Failure Alert): ${String(text).slice(0, 160)}`);
+    return { messageId: undefined, suppressed: true };
+  }
+  const body = stripPreHeaderNarration(text);
+  if (body !== text) {
+    console.warn(`[todoist-comms] stripped ${text.length - body.length} chars of pre-header narration from post to thread:${threadId}`);
+  }
+  const id = newPostId();
+  if (reply !== true) await ownPosts.add(id);
+  const answer = await client.addComment(fromPeer(threadId), body, { id, recipients: told.recipients, groups: told.groups, signal });
+  if (answer?.id !== id) throw new Error(`todoist-comms: Comms didn't confirm the post to thread:${threadId}`);
   return { messageId: id };
 }

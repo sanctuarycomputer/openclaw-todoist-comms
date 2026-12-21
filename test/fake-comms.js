@@ -38,6 +38,8 @@ const THREAD_540 = (() => {
   const { id: _id, last_obj_index: _last, ...rest } = JSON.parse(readFileSync(new URL("../comms-api/fixtures/540/thread.json", import.meta.url), "utf8")).response.body;
   return rest; // every key the SDK reads a thread with, from 540's recorded answer
 })();
+/** 540's recorded comments/add answer, every key the SDK reads a comment with (comms-plugin-576). */
+const COMMENT_540 = JSON.parse(readFileSync(new URL("../comms-api/fixtures/540/add-first.json", import.meta.url), "utf8")).response.body;
 export const threadWith = ({ channel = channelOf(1), creator = OWNER, creator_name = "User B", title = "A thread", content = "opening post", posted_ts = THREAD_540.posted_ts, comments = [], over = {}, ...rest } = {}) => ({
   thread: { ...structuredClone(THREAD_540), channel_id: channel, creator, creator_name, title, content, posted_ts, system_message: null, attachments: [], ...over },
   comments,
@@ -118,11 +120,12 @@ export function fakeComms({ conversations = {}, threads = {}, over = {}, now = D
       else t.unreadAt = body.obj_index + 1;
       return { status: "ok" };
     },
-    "comments/add": ({ body: { id, thread_id, content } }) => {
+    // Answered in 540's recorded shape (comms-plugin-576), the comment as sent: its id, content and audience.
+    "comments/add": ({ body: { id, thread_id, content, recipients, groups } }) => {
       const t = api.threads[thread_id];
       if (!t || t.gone) return notFound();
       const obj_index = 1 + lastOf(t);
-      const posted = { id, thread_id, channel_id: t.thread.channel_id, obj_index, creator: BOT, creator_name: "User A", content, posted_ts: Math.floor(now() / 1000), system_message: null, deleted: false };
+      const posted = { ...structuredClone(COMMENT_540), id, thread_id, channel_id: t.thread.channel_id, obj_index, creator: BOT, creator_name: "User A", content, recipients, groups, posted_ts: Math.floor(now() / 1000), system_message: null, deleted: false };
       t.comments.push(posted);
       return posted;
     },

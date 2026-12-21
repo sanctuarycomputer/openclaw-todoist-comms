@@ -1,17 +1,17 @@
 import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDms } from "../src/dms.js";
 import { createOwnPosts } from "../src/own-posts.js";
-import { assertOwnersDm, postToComms } from "../src/post.js";
+import { assertOwnersDm, postToComms, postToThread } from "../src/post.js";
 import { createOpsAlert } from "../src/ops-alert.js";
 import { createConsumer } from "../src/consumer.js";
 import { createQueueStore } from "../src/queue.js";
 import { isPostId, toPeer } from "../comms-api/ids.js";
-import { BOT, DM, OPEN_CHANNEL, OWNER, PEER, STRANGER, dmWith, fakeComms, idOf } from "./fake-comms.js";
+import { BOT, DM, OPEN_CHANNEL, OWNER, PEER, STRANGER, dmWith, fakeComms, idOf, threadWith } from "./fake-comms.js";
 
 const tempDirs = [];
 const tempDir = () => {
@@ -213,4 +213,84 @@ test("post: a turn the consumer runs again after a failed post sends a new id", 
 
 test("post: src/post.js and src/own-posts.js don't import openclaw", () => {
   for (const f of ["post", "own-posts", "paths", "recap-receipt"]) assert.doesNotMatch(readFileSync(new URL(`../src/${f}.js`, import.meta.url), "utf8"), /from "openclaw/, f);
+});
+
+// ---- comms-plugin-576: postToThread, the plugin's one thread post ----
+
+const THREAD_ID = idOf(41);
+const THREAD_PEER = toPeer(THREAD_ID);
+const BOT_ID = String(BOT);
+/** A thread to post to over the fake API; `post(opts)` posts "hello" to OWNER as a reply unless told otherwise. */
+function threadSetup({ fail } = {}) {
+  const api = fakeComms({ threads: { [THREAD_ID]: threadWith() }, fail });
+  const events = [];
+  const ownPosts = { add: async (id) => { events.push(["own-post", id, api.count("comments/add")]); } };
+  const post = (opts = {}) =>
+    postToThread({ client: api.client, ownPosts, policy: () => "open", botUserId: BOT_ID, threadId: THREAD_PEER, text: "hello", audience: { recipients: [OWNER], groups: [] }, reply: true, ...opts });
+  return { api, events, post };
+}
+
+test("A8 postToThread refuses while threads are off: any policy but open or allowlist, read at the call, sends nothing", async () => {
+  const s = threadSetup();
+  for (const value of ["disabled", undefined, "x", "OPEN"]) {
+    await assert.rejects(s.post({ policy: () => value }), { message: `todoist-comms: threads are off (groupPolicy ${value}): nothing was sent` }, String(value));
+  }
+  await assert.rejects(s.post({ policy: () => { throw new Error("config unreadable"); } }), /threads are off \(groupPolicy disabled\)/, "a policy that throws is off");
+  await assert.rejects(s.post({ policy: undefined }), /threads are off/, "no policy is off");
+  assert.equal(s.api.count("comments/add"), 0);
+  for (const value of ["open", "allowlist"]) {
+    const { messageId } = await s.post({ policy: () => value });
+    assert.ok(isPostId(messageId), value);
+  }
+  assert.equal(s.api.count("comments/add"), 2);
+});
+
+test("N1 postToThread refuses an audience of no person, the bot alone included, before anything is sent", async () => {
+  const s = threadSetup();
+  const cases = [
+    { recipients: [], groups: ["g1"] },
+    { recipients: [BOT], groups: [] },
+    { recipients: ["1000003"], groups: [] },
+    { recipients: undefined, groups: undefined },
+  ];
+  for (const audience of cases) {
+    await assert.rejects(s.post({ audience }), { name: "TypeError", message: "todoist-comms: a thread post needs a person to notify: nothing was sent" }, JSON.stringify(audience));
+  }
+  await assert.rejects(s.post({ audience: null }), { name: "TypeError" }, "no audience at all");
+  assert.equal(s.api.count("comments/add"), 0);
+  assert.deepEqual(s.events, [], "nothing recorded either");
+});
+
+test("N1 postToThread posts one comment to the cleaned audience, under its own id, narration stripped", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const s = threadSetup();
+  const report = "# Digest via [Stacksbot](https://x)\n\nbody";
+  const { messageId } = await s.post({ text: `Let me compose it.\n\n${report}`, audience: { recipients: [OWNER, BOT, OWNER, 1000004], groups: ["g1", "EVERYONE"] } });
+  const [sent] = s.api.commentAdds();
+  assert.equal(s.api.count("comments/add"), 1);
+  assert.equal(sent.thread_id, THREAD_ID);
+  assert.equal(sent.id, messageId);
+  assert.deepEqual([sent.recipients, sent.groups], [[OWNER, 1000004], ["g1"]], "the bot, the repeat and the marker taken out");
+  assert.equal(sent.content, report);
+});
+
+test("N1 postToThread: a bare cron failure alert is suppressed, unsent; a post that isn't a reply is recorded before it goes out", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const s = threadSetup();
+  const alert = '⚠️ Cron job "x" failed: boom';
+  const quiet = await s.post({ text: alert });
+  assert.deepEqual(quiet, { messageId: undefined, suppressed: true });
+  assert.equal(s.api.count("comments/add"), 0);
+  const { messageId } = await s.post({ reply: false });
+  assert.deepEqual(s.events, [["own-post", messageId, 0]], "on the list before the request");
+  await s.post();
+  assert.equal(s.events.length, 1, "a reply's id is never recorded");
+});
+
+test("N1 the one addComment in src/ is postToThread's", () => {
+  const dir = new URL("../src/", import.meta.url);
+  const found = readdirSync(dir)
+    .filter((f) => f.endsWith(".js"))
+    .flatMap((f) => (readFileSync(new URL(f, dir), "utf8").match(/\baddComment\(/g) ?? []).map(() => f));
+  assert.deepEqual(found, ["post.js"]);
 });
