@@ -36,11 +36,17 @@ export function createCursorStore(filePath, { log } = {}) {
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("cursor file is not an object");
         // Read as empty, a bad field would quietly make every conversation first sight; quarantined, it is said once.
-        // Only this field: nothing reads thread cursors yet, and quarantining for them would lose good conversation ones.
-        const { conversations } = parsed;
+                const { conversations } = parsed;
         if (conversations != null && Object.prototype.toString.call(conversations) !== "[object Object]") throw new Error("its conversations field is not an object");
+        // A bad threads field (comms-plugin-555) is read as empty, said once: the good conversations are kept, since
+        // quarantining the file would make every DM first sight to save thread cursors.
+        let { threads } = parsed;
+        if (threads != null && Object.prototype.toString.call(threads) !== "[object Object]") {
+          log?.(`cursor store at ${filePath}: its threads field is not an object, read as empty (every thread is first sight)`);
+          threads = undefined;
+        }
         data = {
-          threads: parsed.threads ?? {},
+          threads: threads ?? {},
           conversations: parsed.conversations ?? {},
         };
       } catch (err) {

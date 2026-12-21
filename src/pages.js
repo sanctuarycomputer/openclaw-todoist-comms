@@ -16,9 +16,15 @@ export const readNewest = (client, conversationId, signal) => client.getConversa
  * The client throws when a page doesn't start at `from`, and says where it starts (`firstObjIndex`); the page is then
  * read once more from there. A second wrong start throws: the conversation waits for the next poll.
  */
-export async function readForward(client, conversationId, from, signal) {
+export const readForward = (client, conversationId, from, signal) =>
+  forward((fromObjIndex) => client.getConversationMessages(conversationId, { limit: PAGE_SIZE, fromObjIndex, signal }), from);
+
+/** A thread's comments, one page forward from `from` (comms-plugin-555): readForward's rules, over getComments. */
+export const readCommentsForward = (client, threadId, from, signal) =>
+  forward((fromObjIndex) => client.getComments(threadId, { limit: PAGE_SIZE, fromObjIndex, signal }), from);
+
+async function forward(read, from) {
   if (!Number.isInteger(from) || from < 0) throw new TypeError("comms: a forward page needs an index, an integer from 0");
-  const read = (fromObjIndex) => client.getConversationMessages(conversationId, { limit: PAGE_SIZE, fromObjIndex, signal });
   const outOfOrder = { rows: [], gaps: [], inOrder: false };
   let rows;
   try {
