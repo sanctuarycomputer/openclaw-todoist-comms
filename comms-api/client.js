@@ -384,10 +384,10 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
       if (!Array.isArray(recipients) || !Array.isArray(groups)) {
         throw new TypeError("comms: addComment needs recipients and groups lists ([] notifies nobody)");
       }
-      // Each one checked, not only the lists (554 FA6): a person is a whole-number user id, a group a named group,
+      // Each one checked, not only the lists (554 FA6): a person is a user id (a safe whole number above 0), a group a named group,
       // and a broadcast marker is never sent, whatever the SDK we run on would let through.
       for (const r of recipients) {
-        if (!Number.isInteger(r)) throw new TypeError(`comms: addComment recipients are whole-number user ids (got ${JSON.stringify(r)})`);
+        if (!Number.isSafeInteger(r) || r <= 0) throw new TypeError(`comms: addComment recipients are user ids, whole numbers above 0 (got ${JSON.stringify(r)})`);
       }
       for (const g of groups) {
         if (typeof g !== "string" || g === "" || BROADCAST_MARKERS.includes(g)) {

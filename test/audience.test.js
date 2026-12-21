@@ -41,7 +41,7 @@ test("A2 a trigger to named people and a group is answered to them, the author t
 });
 
 test("cleanAudience: numbers only, no bot, no marker, no repeat; lists that aren't lists are empty", () => {
-  assert.deepEqual(cleanAudience({ recipients: [1, "2", 2.5, null, BOT, 1], groups: ["a", "", 3, "EVERYONE", "EVERYONE_IN_THREAD", "a"] }, String(BOT)), { recipients: [1], groups: ["a"] });
+  assert.deepEqual(cleanAudience({ recipients: [1, "2", 2.5, null, BOT, 1, 0, -5, 2 ** 53], groups: ["a", "", 3, "EVERYONE", "EVERYONE_IN_THREAD", "a"] }, String(BOT)), { recipients: [1], groups: ["a"] });
   assert.deepEqual(cleanAudience({ recipients: "1", groups: { 0: "a" } }, String(BOT)), { recipients: [], groups: [] });
   assert.deepEqual(cleanAudience(undefined, String(BOT)), { recipients: [], groups: [] });
 });

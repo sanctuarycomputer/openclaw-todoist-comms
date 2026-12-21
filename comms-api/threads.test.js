@@ -534,6 +534,9 @@ test("576 N2 addComment refuses, unsent, a recipient that isn't a whole number o
     { recipients: ["1000003"], groups: [] },
     { recipients: [1.5], groups: [] },
     { recipients: [null], groups: [] },
+    { recipients: [0], groups: [] },
+    { recipients: [-1000003], groups: [] },
+    { recipients: [2 ** 53], groups: [] },
     { recipients: [], groups: [1] },
     { recipients: [], groups: [""] },
     { recipients: [], groups: ["EVERYONE"] },
@@ -548,8 +551,23 @@ test("576 N2 addComment refuses, unsent, a recipient that isn't a whole number o
 test("576 replyRule is the SDK's own getDefaultReplyRecipients, loaded with the SDK", async () => {
   const { calls, client } = setup(recorded("add-first"));
   const rule = await client.replyRule();
+  assert.equal(rule, (await import("./comms-sdk.js")).getDefaultReplyRecipients, "the SDK's function itself, not a copy");
   const thread = { creator: 1000003, recipients: [], groups: ["EVERYONE"], closed: false };
   const comments = [{ creator: 1000003, recipients: [], groups: ["EVERYONE"], deleted: false, systemMessage: null }];
   assert.deepEqual(rule({ thread, comments, currentUserId: 1000001 }), { recipients: [1000003], groups: [], notifyAudience: "channel" });
+  const named = [{ creator: 1000003, recipients: [1000004], groups: ["g1"], deleted: false, systemMessage: null }];
+  assert.deepEqual(rule({ thread, comments: named, currentUserId: 1000001 }), { recipients: [1000003, 1000004], groups: ["g1"], notifyAudience: null }, "a comment to named people: S12 B");
   assert.equal(calls.length, 0, "the rule is local: no request");
+});
+
+test("576 replyRule refuses an SDK without getDefaultReplyRecipients, and getChannel's refusal names channels/getone", async () => {
+  const { CommsApi } = await import("./comms-sdk.js");
+  const bare = setupWith({ loadSdk: async () => ({ CommsApi }) }, recorded("add-first"));
+  await assert.rejects(bare.client.replyRule(), { name: "TypeError", message: /no getDefaultReplyRecipients/ });
+  const { client } = setup(answer(404, { error_code: 110, error_string: "no such channel" }));
+  await assert.rejects(client.getChannel(fixture("channel").request.query.id), (err) => {
+    assert.match(err.message, /channels\/getone/);
+    assert.equal(err.status, 404);
+    return true;
+  });
 });

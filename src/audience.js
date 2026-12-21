@@ -9,12 +9,12 @@ export const MARKERS = ["EVERYONE", "EVERYONE_IN_THREAD"];
 export const arr = (x) => (Array.isArray(x) ? x : []);
 
 /**
- * `{recipients, groups}` with only whole-number ids other than the bot's, and only named groups other than the
+ * `{recipients, groups}` with only user ids (safe whole numbers above 0) other than the bot's, and only named groups other than the
  * markers, each once, in their first order. Anything else is dropped, so the result can always be sent as it is.
  */
 export function cleanAudience(audience, botUserId) {
   const bot = Number(botUserId);
-  const recipients = [...new Set(arr(audience?.recipients).filter((r) => Number.isInteger(r) && r !== bot))];
+  const recipients = [...new Set(arr(audience?.recipients).filter((r) => Number.isSafeInteger(r) && r > 0 && r !== bot))];
   const groups = [...new Set(arr(audience?.groups).filter((g) => typeof g === "string" && g !== "" && !MARKERS.includes(g)))];
   return { recipients, groups };
 }
