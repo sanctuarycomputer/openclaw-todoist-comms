@@ -17,7 +17,7 @@ test("483 I1: package.json is openclaw-todoist-comms 0.1.0, and its package hold
   const pkg = json("package.json");
   assert.equal(pkg.name, "openclaw-todoist-comms");
   assert.equal(pkg.version, "0.1.0");
-  assert.deepEqual(pkg.files, ["index.js", "setup-entry.js", "configured-state.js", "src", "comms-api/client.js", "comms-api/ids.js", "openclaw.plugin.json", "README.md", "LICENSE"]);
+  assert.deepEqual(pkg.files, ["index.js", "setup-entry.js", "configured-state.js", "src", "comms-api/client.js", "comms-api/comms-sdk.js", "comms-api/ids.js", "openclaw.plugin.json", "README.md", "LICENSE"]);
   // Every relative import from a packed file lands on a packed file.
   const packed = pkg.files.flatMap((f) => (f === "src" ? readdirSync(new URL("src/", root)).map((x) => `src/${x}`) : [f])).filter((f) => f.endsWith(".js"));
   for (const f of packed) {

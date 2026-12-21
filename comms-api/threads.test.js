@@ -1,0 +1,420 @@
+import "../test/no-network.js";
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createCommsClient } from "./client.js";
+import { newPostId } from "./ids.js";
+import { scanSdkImports } from "../test/sdk-scan.js";
+
+// 540's recorded calls (comms-api/fixtures/540/, home's scripts-540 fixtures byte for byte), every value synthetic:
+// {request: {method, path, query, body}, response: {status, headers, body}}.
+const fixture = (name) => JSON.parse(fs.readFileSync(new URL(`./fixtures/540/${name}.json`, import.meta.url), "utf8"));
+const BASE = "https://comms.todoist.com/api/v1.0/";
+const TOKEN = ["made", "up", "for", "tests"].join("-");
+const WORKSPACE = fixture("unread-before").request.query.workspace_id;
+const THREAD = fixture("thread").request.query.id;
+
+const answer = (status, body = {}, headers = {}) =>
+  new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers });
+const recorded = (name) => {
+  const { status, body } = fixture(name).response;
+  return answer(status, body);
+};
+/** A fetch that never answers; it rejects with its signal's reason, as fetch does. */
+const hang = (_url, { signal }) =>
+  new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+
+/** A client on a recording fetch: one step per call, the last one repeated. */
+function setup(...steps) {
+  return setupWith({}, ...steps);
+}
+/** As setup, with more options for createCommsClient (a test's own loadSdk). */
+function setupWith(extra, ...steps) {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, ...init });
+    const step = steps[Math.min(calls.length, steps.length) - 1];
+    return typeof step === "function" ? step(url, init) : step.clone();
+  };
+  return { calls, client: createCommsClient({ token: TOKEN, workspaceId: WORKSPACE, fetchImpl, ...extra }) };
+}
+
+/** A sent call in the fixtures' request form, query values as strings. */
+function asRequest({ url, method, body }) {
+  const u = new URL(url);
+  const query = Object.fromEntries(u.searchParams);
+  return {
+    method,
+    path: `${u.origin}${u.pathname}`,
+    query: Object.keys(query).length ? query : null,
+    body: body === undefined || body === null ? null : JSON.parse(body),
+  };
+}
+/** A fixture's request in that form; `extra` adds query keys the probe didn't send. */
+const requestOf = (name, extra = {}) => {
+  const r = fixture(name).request;
+  const q = r.query && { ...r.query, ...extra };
+  return {
+    method: r.method,
+    path: BASE + r.path,
+    query: q && Object.fromEntries(Object.entries(q).map(([k, v]) => [k, String(v)])),
+    body: r.body,
+  };
+};
+
+/** Let every settled promise run; the mocked timers are then up to date. */
+const settle = () => new Promise((r) => setImmediate(r));
+/** Run a call under mocked timers, a second at a time, until it settles. */
+async function drive(t, promise, max = 200) {
+  let done = false;
+  promise.then(() => { done = true; }, () => { done = true; });
+  for (let s = 0; !done; s++) {
+    assert.ok(s < max, `nothing settled in ${max} s`);
+    await settle();
+    if (!done) t.mock.timers.tick(1000);
+  }
+  return promise;
+}
+
+const addFirst = fixture("add-first").request.body;
+const audience = { recipients: [], groups: [] };
+const add = (client, opts = {}) =>
+  client.addComment(addFirst.thread_id, addFirst.content, { id: addFirst.id, ...audience, ...opts });
+const indicesOf = (rows) => rows.map((c) => c.obj_index);
+
+// ---- each method against 540's recorded call ----------------------------------------------------------------
+
+const METHODS = [
+  ["getUnreadThreads", "unread-before", (c, s) => c.getUnreadThreads(s), (body) => body.data],
+  ["getThread", "thread", (c, s) => c.getThread(THREAD, s)],
+  ["addComment", "add-first", (c, s) => add(c, { signal: s })],
+  [
+    "markThreadRead",
+    "mark_read",
+    (c, s) => {
+      const { thread_id, obj_index } = fixture("mark_read").request.body;
+      return c.markThreadRead(thread_id, obj_index, s);
+    },
+  ],
+  ["getWorkspaceGroups", "groups", (c, s) => c.getWorkspaceGroups(s)],
+];
+
+for (const [method, name, call, parse = (body) => body] of METHODS) {
+  test(`T1 ${method} sends 540's recorded ${name} request and returns its answer as Comms sent it`, async () => {
+    const { calls, client } = setup(recorded(name));
+    const result = await call(client);
+    assert.deepEqual(calls.map(asRequest), [requestOf(name)]);
+    assert.deepEqual(result, parse(fixture(name).response.body));
+  });
+
+  test(`T1 ${method} carries only the bot's bearer token, refuses redirects, and hands on the caller's signal`, async () => {
+    const { calls, client } = setup(recorded(name));
+    const controller = new AbortController();
+    await call(client, controller.signal);
+    assert.equal(calls.length, 1);
+    const [{ headers, redirect, signal }] = calls;
+    assert.equal(headers.Authorization, `Bearer ${TOKEN}`);
+    assert.deepEqual(Object.keys(headers).sort(), calls[0].body ? ["Authorization", "Content-Type"] : ["Authorization"]);
+    assert.equal(redirect, "error");
+    controller.abort(new Error("caller gone"));
+    assert.equal(signal.aborted, true, "the caller's abort reaches the request");
+  });
+}
+
+test("T1 getComments sends 540's ASC read with its explicit limit, and returns the page oldest first", async () => {
+  const { calls, client } = setup(recorded("asc"));
+  const rows = await client.getComments(THREAD, { limit: 100 });
+  assert.deepEqual(calls.map(asRequest), [requestOf("asc")]);
+  const raw = fixture("asc").response.body;
+  assert.deepEqual(indicesOf(raw), [2, 1, 0], "540 T3: ASC lists its page newest first");
+  assert.deepEqual(rows, raw.toSorted((a, b) => a.obj_index - b.obj_index));
+  await client.getComments(THREAD);
+  assert.deepEqual(asRequest(calls[1]).query, { thread_id: THREAD, order_by: "ASC", limit: "30" }, "the default page");
+});
+
+test("T1 getComments with fromObjIndex reads forward from it, itself included, always with order_by=ASC", async () => {
+  const { query } = fixture("from_obj_index").request;
+  const { calls, client } = setup(recorded("from_obj_index"), answer(200, [{ obj_index: 0 }]));
+  const rows = await client.getComments(THREAD, { limit: query.limit, fromObjIndex: query.from_obj_index });
+  assert.deepEqual(calls.map(asRequest), [requestOf("from_obj_index", { order_by: "ASC" })]);
+  assert.deepEqual(indicesOf(rows), [1, 2]);
+  assert.deepEqual(rows, fixture("from_obj_index").response.body.toSorted((a, b) => a.obj_index - b.obj_index));
+  await client.getComments(THREAD, { fromObjIndex: 0 });
+  assert.equal(asRequest(calls[1]).query.from_obj_index, "0", "index 0 is a cursor, not an absent one");
+});
+
+test("T2 getComments: a page that doesn't start at its cursor throws with where it did start; an empty page is empty", async () => {
+  const { client } = setup(answer(200, [{ obj_index: 3 }, { obj_index: 2 }]));
+  await assert.rejects(client.getComments(THREAD, { fromObjIndex: 1 }), { name: "CommsError", firstObjIndex: 2 });
+  assert.deepEqual(await setup(answer(200, [])).client.getComments(THREAD, { fromObjIndex: 4 }), []);
+  await assert.rejects(setup(answer(200, [{ id: "x" }])).client.getComments(THREAD), { name: "CommsError", message: /obj_index/ });
+  await assert.rejects(setup(answer(200, { data: [] })).client.getComments(THREAD), { name: "CommsError", message: /not a list/ });
+});
+
+test("T2 getComments refuses, before any request, a cursor of -1 or a limit that isn't a positive whole number", async () => {
+  const { calls, client } = setup(recorded("asc"));
+  for (const fromObjIndex of [-1, 1.5, "1", false]) {
+    await assert.rejects(client.getComments(THREAD, { fromObjIndex }), TypeError, String(fromObjIndex));
+  }
+  for (const limit of [0, -1, 2.5, "30", null]) {
+    await assert.rejects(client.getComments(THREAD, { limit }), TypeError, String(limit));
+  }
+  assert.equal(calls.length, 0);
+});
+
+// ---- addComment's audience ----------------------------------------------------------------------------------
+
+test("A1 addComment refuses a call without both recipients and groups lists, before any request", async () => {
+  const { calls, client } = setup(recorded("add-first"));
+  const cases = [
+    {},
+    { recipients: [] },
+    { groups: [] },
+    { recipients: undefined, groups: [] },
+    { recipients: [], groups: undefined },
+    { recipients: null, groups: [] },
+    { recipients: [], groups: null },
+    { recipients: 1000003, groups: [] },
+    { recipients: [], groups: "EVERYONE" },
+    { recipients: { length: 0 }, groups: [] },
+  ];
+  for (const opts of cases) {
+    await assert.rejects(
+      client.addComment(addFirst.thread_id, "hi", { id: newPostId(), ...opts }),
+      { name: "TypeError", message: /recipients and groups/ },
+      JSON.stringify(opts),
+    );
+  }
+  await assert.rejects(client.addComment(addFirst.thread_id, "hi"), { name: "TypeError" }, "no options at all");
+  assert.equal(calls.length, 0);
+});
+
+test("A2 addComment sends empty lists as empty lists, and a chosen audience as given", async () => {
+  const { calls, client } = setup(recorded("add-first"));
+  await add(client);
+  assert.deepEqual(JSON.parse(calls[0].body), addFirst, "540 T6: [] and [] post quietly");
+  assert.ok(JSON.parse(calls[0].body).recipients && JSON.parse(calls[0].body).groups, "both keys present");
+  await add(client, { recipients: [1000003, 1000001], groups: ["GroupA"] });
+  const sent = JSON.parse(calls[1].body);
+  assert.deepEqual([sent.recipients, sent.groups], [[1000003, 1000001], ["GroupA"]]);
+});
+
+test("A3 addComment never sends a channel-wide marker: EVERYONE or EVERYONE_IN_THREAD in groups is refused unsent", async () => {
+  const { calls, client } = setup(recorded("add-first"));
+  for (const marker of ["EVERYONE", "EVERYONE_IN_THREAD"]) {
+    await assert.rejects(add(client, { groups: [marker] }), /EVERYONE/, marker);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("A4 addComment needs the caller's base58 UUIDv7 post id, and refuses before any request without one", async () => {
+  const { calls, client } = setup(recorded("add-first"));
+  for (const id of [undefined, "", "notanid", 7]) {
+    await assert.rejects(add(client, { id }), TypeError, String(id));
+  }
+  assert.equal(calls.length, 0);
+});
+
+// ---- addComment's own retries keep its id -------------------------------------------------------------------
+
+test("I1 every retry of addComment resends the identical body, same id: after 429, 502, 503 and no answer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { calls, client } = setup(answer(429), answer(502), hang, recorded("add-first"));
+  const result = await drive(t, add(client));
+  assert.equal(calls.length, 4);
+  assert.equal(new Set(calls.map((c) => c.body)).size, 1, "one body for every try");
+  assert.equal(JSON.parse(calls[3].body).id, addFirst.id);
+  assert.deepEqual(result, fixture("add-first").response.body);
+});
+
+test("I2 a comment re-sent with its id is answered with the comment already there, and reads as delivered", async () => {
+  const { calls, client } = setup(recorded("add-first"), recorded("add-repeat"));
+  const first = await add(client);
+  const again = await add(client);
+  assert.equal(calls[0].body, calls[1].body, "the same request twice");
+  assert.equal(first.id, addFirst.id);
+  assert.equal(again.id, addFirst.id, "540 T7: one comment holds the id");
+  assert.equal(again.obj_index, first.obj_index);
+});
+
+test("I3 the SDK never tries again on its own: no answer is 4 tries in all, a failed connection 1", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const timedOut = setup(hang);
+  await assert.rejects(drive(t, add(timedOut.client)), { name: "TimeoutError", message: /comments\/add: no answer within 20000 ms/ });
+  assert.equal(timedOut.calls.length, 4);
+  // Node's own failed connection: a TypeError whose cause carries a network code, which the SDK reads down the chain.
+  const reset = () => new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
+  const refused = setup(() => Promise.reject(reset()));
+  const err = await drive(t, add(refused.client)).catch((e) => e);
+  assert.equal(err.name, "TypeError");
+  assert.equal(err.cause?.code, "ECONNRESET", "the error fetch threw, as the DM path throws it");
+  assert.equal(refused.calls.length, 1);
+  for (const [method, name, call] of METHODS) {
+    const s = setup(hang);
+    await assert.rejects(drive(t, call(s.client)), { name: "TimeoutError" }, method);
+    assert.equal(s.calls.length, 4, `${method} (${name})`);
+  }
+});
+
+test("I4 an abort ends an SDK call before, during or between tries, with the caller's reason", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const step of [hang, answer(503)]) {
+    const controller = new AbortController();
+    const { calls, client } = setup(step);
+    const call = add(client, { signal: controller.signal });
+    call.catch(() => {});
+    await settle();
+    controller.abort(new Error("deadline"));
+    await assert.rejects(drive(t, call), /deadline/);
+    assert.equal(calls.length, 1, "no try after the abort");
+  }
+  const { calls, client } = setup(recorded("add-first"));
+  await assert.rejects(add(client, { signal: AbortSignal.abort(new Error("already gone")) }), /already gone/);
+  assert.equal(calls.length, 0);
+});
+
+// ---- refusals and answers that can't be read ----------------------------------------------------------------
+
+test("E1 a refused comment is a CommsError with 540's status and code, thrown at once: 404/110, 409/217", async () => {
+  const gone = setup(recorded("add-refused"));
+  await assert.rejects(gone.client.addComment(fixture("add-refused").request.body.thread_id, "x", { id: newPostId(), ...audience }), {
+    name: "CommsError",
+    status: 404,
+    error_code: 110,
+  });
+  assert.equal(gone.calls.length, 1);
+  const bad = setup(recorded("malformed"));
+  await assert.rejects(bad.client.getThread(THREAD), { name: "CommsError", status: 409, error_code: 217 });
+  assert.equal(bad.calls.length, 1);
+});
+
+test("E2 an error never shows the token, even when the answer echoes it", async () => {
+  const echo = { error_string: `bad ${TOKEN} and ${TOKEN}`, error_code: 1 };
+  for (const [method, , call] of METHODS) {
+    const err = await call(setup(answer(400, echo)).client).catch((e) => e);
+    assert.equal(err.name, "CommsError", method);
+    assert.ok(!`${err.message} ${err.error_string} ${err.stack}`.includes(TOKEN), method);
+  }
+});
+
+test("E3 a 2xx the SDK can't read is a CommsError, never an empty result", async () => {
+  for (const [method, , call] of METHODS) {
+    for (const body of ["not json", '{"id": 5}', "[1]"]) {
+      await assert.rejects(call(setup(answer(200, body)).client), { name: "CommsError", status: 200 }, `${method} ${body}`);
+    }
+  }
+});
+
+test("E4 a comment answered for another thread is a CommsError: a reused id landed elsewhere", async () => {
+  const other = { ...fixture("add-first").response.body, thread_id: fixture("add-refused").request.body.thread_id };
+  await assert.rejects(add(setup(answer(200, other)).client), { name: "CommsError", message: /another thread/ });
+});
+
+test("E5 a write that landed with an empty 2xx is taken as landed", async () => {
+  assert.deepEqual(await add(setup(answer(200, "")).client), { id: addFirst.id, thread_id: addFirst.thread_id, content: addFirst.content });
+  const { thread_id, obj_index } = fixture("mark_read").request.body;
+  assert.equal(await setup(answer(200, "")).client.markThreadRead(thread_id, obj_index), null);
+});
+
+
+test("E6 a thread id the SDK refuses is a CommsError with status 0, and nothing is sent", async () => {
+  const { calls, client } = setup(recorded("add-first"));
+  await assert.rejects(client.addComment("notanid", "hi", { id: newPostId(), ...audience }), {
+    name: "CommsError",
+    status: 0,
+    message: /base58 UUIDv7/,
+  });
+  assert.equal(calls.length, 0);
+});
+
+// ---- the SDK as loaded: a stand-in module through createCommsClient's loadSdk -----------------------------
+
+/** A stand-in for the SDK module: its CommsApi records its token and fetches what `go` says. */
+function fakeSdk(go) {
+  const made = [];
+  class CommsApi {
+    constructor(token, options) {
+      made.push(token);
+      this.groups = { getGroups: () => go(options.customFetch) };
+    }
+  }
+  return { made, load: async () => ({ CommsApi }) };
+}
+
+test("C1 two calls at once each return their own answer, even when one lands while the other waits", async () => {
+  // The stand-in SDK fetches for groups, then waits on a gate; a thread read lands meanwhile; then the gate opens.
+  let open;
+  const gate = new Promise((r) => { open = r; });
+  class CommsApi {
+    constructor(_token, { customFetch }) {
+      this.groups = { getGroups: async () => { await customFetch(`${BASE}groups/get?workspace_id=${WORKSPACE}`, { method: "GET" }); await gate; } };
+      this.threads = { getThread: async (id) => { await customFetch(`${BASE}threads/getone?id=${id}`, { method: "GET" }); } };
+    }
+  }
+  const { client } = setupWith({ loadSdk: async () => ({ CommsApi }) }, (url) =>
+    (new URL(url).pathname.endsWith("groups/get") ? recorded("groups") : recorded("thread")));
+  const groups = client.getWorkspaceGroups();
+  await settle();
+  const thread = await client.getThread(THREAD);
+  open();
+  assert.deepEqual(thread, fixture("thread").response.body);
+  assert.deepEqual(await groups, fixture("groups").response.body, "the groups call reads its own answer, not the thread's");
+});
+
+test("L1 the SDK never holds the bot's token: our fetch sets the header itself", async () => {
+  const sdk = fakeSdk((f) => f(`${BASE}groups/get?workspace_id=${WORKSPACE}`, { method: "GET", headers: { Authorization: "Bearer x" } }));
+  const { calls, client } = setupWith({ loadSdk: sdk.load }, recorded("groups"));
+  await client.getWorkspaceGroups();
+  assert.equal(sdk.made.length, 1);
+  assert.ok(!sdk.made.some((t) => String(t).includes(TOKEN)), "a placeholder, not the token");
+  assert.equal(calls[0].headers.Authorization, `Bearer ${TOKEN}`);
+});
+
+test("L2 our fetch sends to the Comms API only: any other URL is refused unsent", async () => {
+  for (const url of ["https://example.com/api/v1.0/groups/get", "https://comms.todoist.com/api/v1.0x/groups/get", "https://comms.todoist.com/api/v2/groups/get", "http://comms.todoist.com/api/v1.0/groups/get"]) {
+    const sdk = fakeSdk((f) => f(url, { method: "GET", headers: {} }));
+    const { calls, client } = setupWith({ loadSdk: sdk.load }, recorded("groups"));
+    await assert.rejects(client.getWorkspaceGroups(), { name: "CommsError", message: /not the Comms API/ }, url);
+    assert.equal(calls.length, 0, url);
+  }
+  // The real SDK wraps an error its fetch throws (CommsRequestError, cause the error); the client throws ours unwrapped.
+  const wrapping = fakeSdk(async (f) => {
+    try {
+      await f("https://example.com/api/v1.0/groups/get", { method: "GET" });
+    } catch (err) {
+      throw Object.assign(new Error("Request failed", { cause: err }), { name: "CommsRequestError" });
+    }
+  });
+  const w = setupWith({ loadSdk: wrapping.load }, recorded("groups"));
+  await assert.rejects(w.client.getWorkspaceGroups(), { name: "CommsError", message: /not the Comms API/ });
+  assert.equal(w.calls.length, 0);
+});
+
+test("L3 an SDK that won't load fails the call, is tried again next call, and leaves the DM path working", async () => {
+  let tries = 0;
+  const load = async () => {
+    tries++;
+    if (tries === 1) throw new Error("Cannot find package '@todoist/comms-sdk'");
+    return fakeSdk((f) => f(`${BASE}groups/get?workspace_id=${WORKSPACE}`, { method: "GET", headers: {} })).load();
+  };
+  const { client } = setupWith({ loadSdk: load }, recorded("groups"));
+  await assert.rejects(client.getWorkspaceGroups(), /Cannot find package/);
+  assert.deepEqual(await client.getWorkspaceGroups(), []);
+  assert.equal(tries, 2, "a failed load is not kept");
+  let loads = 0;
+  const dm = setupWith({ loadSdk: async () => { loads++; throw new Error("not installed"); } }, answer(200, []));
+  assert.deepEqual(await dm.client.getWorkspaceUsers(), [], "a DM-path call needs no SDK");
+  assert.equal(loads, 0, "nothing is loaded until an SDK call runs");
+});
+
+test("L4 the SDK is loaded through comms-sdk.js, whose static re-export the plugin's import scan accepts", () => {
+  const root = new URL("..", import.meta.url).pathname;
+  const found = scanSdkImports(root); // throws on a dynamic import of a bare package anywhere in the plugin
+  assert.ok(Array.isArray(found));
+  assert.ok(!found.some((i) => i.file.startsWith("comms-api/")), "no openclaw import in comms-api/");
+  const client = fs.readFileSync(new URL("./client.js", import.meta.url), "utf8");
+  const shim = fs.readFileSync(new URL("./comms-sdk.js", import.meta.url), "utf8");
+  assert.match(client, /import\("\.\/comms-sdk\.js"\)/, "client.js loads the SDK lazily, by its relative file");
+  assert.ok(!/@todoist\/comms-sdk/.test(client.replace(/^\s*(\/\/|\*).*$/gm, "")), "client.js names the package nowhere but comments");
+  assert.match(shim, /^export \{ CommsApi \} from "@todoist\/comms-sdk";$/m);
+});

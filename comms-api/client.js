@@ -1,5 +1,7 @@
-// Thin Todoist Comms REST client for the plugin's DM path. No openclaw coupling. Ids here are the API's base58 ids;
-// callers convert peers with ./ids.js. The token goes in the Authorization header and nowhere else: never in an error,
+// Thin Todoist Comms REST client for the plugin's DMs and, from 554, its threads. No openclaw coupling. Ids here are
+// the API's base58 ids; callers convert peers with ./ids.js. Five thread calls are made by Doist's SDK
+// (@todoist/comms-sdk, loaded through ./comms-sdk.js the first time one runs) under our own fetch: our tries, timeout
+// and headers, and Comms' own answer returned. The DM calls and getComments are our own requests. The token goes in the Authorization header and nowhere else: never in an error,
 // a URL or a returned object.
 // Reading messages from an index expects a message at that index, or none after it. If Comms ever removes a row
 // outright, every read from that index throws a CommsError whose `firstObjIndex` says where the page did start.
@@ -61,6 +63,23 @@ export function isOwnerDm(conversation, { ownerId, botId }) {
   return Array.isArray(users) && users.length === 2 && users.includes(ownerId) && users.includes(botId);
 }
 
+/**
+ * The last try got no answer (a timeout, an abort, a failed connection). Named so that the SDK, which tries again on a
+ * TypeError, a TimeoutError, "network" in a message or a network code on an error or its causes, never does: our
+ * ladder has tried already. The error is kept on `original`, not `cause`, so the SDK's look down the causes finds
+ * nothing.
+ */
+class GaveUp extends Error {
+  constructor(original) {
+    super("comms: no answer");
+    this.name = "CommsGaveUp";
+    this.original = original;
+  }
+}
+
+/** What the SDK is given as a token. It never sends it: our fetch sets the Authorization header itself. */
+const SDK_TOKEN = "unused-our-fetch-sets-the-header";
+
 /** Abortable delay; rejects with the signal's own reason. */
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
@@ -83,8 +102,9 @@ function sleep(ms, signal) {
  * @param {number|string} opts.workspaceId
  * @param {typeof fetch} [opts.fetchImpl]
  * @param {number} [opts.timeoutMs]    per attempt; four attempts and the 1, 2, 4 s waits fit the 120 s poll deadline
+ * @param {() => Promise<{CommsApi: Function}>} [opts.loadSdk] how Doist's SDK is loaded; a test's stand-in, else ./comms-sdk.js
  */
-export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeoutMs = 20_000 }) {
+export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeoutMs = 20_000, loadSdk = () => import("./comms-sdk.js") }) {
   // fetch quotes a bad header value in its error, so a token it would refuse is refused here, unquoted.
   if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) throw new Error("comms: token is missing or malformed");
   if (!workspaceId) throw new Error("comms: workspaceId is required");
@@ -167,6 +187,57 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
     return read(path, answered, { method, list });
   }
 
+  /** The SDK module, loaded the first time a call needs it; a failed load is forgotten, so the next call loads again. */
+  let sdkLoad;
+  function sdkModule() {
+    sdkLoad ??= Promise.resolve()
+      .then(loadSdk)
+      .catch((err) => {
+        sdkLoad = undefined;
+        throw err;
+      });
+    return sdkLoad;
+  }
+
+  /**
+   * One call made by Doist's SDK: it builds the request and checks the answer against its schema, while the request
+   * itself is ours (our tries, timeout, abort, headers) and the answer returned is Comms' own, every key as sent.
+   * Each call has its own CommsApi, so two calls at once never read each other's answer. The SDK holds a placeholder,
+   * never the token: our fetch sets the header.
+   */
+  async function viaSdk(path, thing, { method = "GET", list = false, signal, landed = null }, run) {
+    signal?.throwIfAborted();
+    const { CommsApi } = await sdkModule();
+    let last;
+    const customFetch = async (url, init = {}) => {
+      if (typeof url !== "string" || !url.startsWith(`${BASE}/`)) {
+        throw new CommsError(String(url).split("?")[0], { status: 0, error_string: "not the Comms API" });
+      }
+      try {
+        last = await exchange(url, initOf(init.method ?? method, init.body), path, signal);
+      } catch (err) {
+        throw new GaveUp(err); // the SDK would try a failed connection or a timeout again; ours already has
+      }
+      const { res, text } = last;
+      return { ok: res.ok, status: res.status, statusText: "", headers: res.headers, text: async () => text, json: async () => JSON.parse(text) };
+    };
+    try {
+      await run(new CommsApi(SDK_TOKEN, { customFetch }));
+    } catch (err) {
+      if (err instanceof GaveUp) throw err.original;
+      if (err?.cause instanceof GaveUp) throw err.cause.original;
+      if (err instanceof CommsError) throw err;
+      if (err?.cause instanceof CommsError) throw err.cause; // our fetch's own refusal, wrapped by the SDK
+      if (last && !last.res.ok) return read(path, last, { method }); // throws the refusal as every call does
+      if (last && last.res.ok && method === "POST" && last.text === "") return landed;
+      if (last) throw new CommsError(path, { status: last.res.status, error_string: `the answer is not ${thing}` });
+      if (err?.name === "UuidV7Error") throw new CommsError(path, { status: 0, error_string: "the SDK refuses an id that is not a base58 UUIDv7" });
+      throw err; // refused before any request (a broadcast marker in groups): the caller's own input
+    }
+    const answer = read(path, last, { method, list });
+    return answer === null ? landed : answer;
+  }
+
   const post = (path, body, signal) => request(path, { method: "POST", body, signal });
 
   return {
@@ -238,5 +309,71 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
     addReaction: ({ messageId, reaction }, signal) => post("reactions/add", { reaction, message_id: messageId }, signal),
     removeReaction: ({ messageId, reaction }, signal) =>
       post("reactions/remove", { reaction, message_id: messageId }, signal),
+    // ---- threads (554). Ids are the API's base58 strings; answers are Comms' own, snake_case, every key. ----
+
+    /** Unread threads: [{channel_id, thread_id, obj_index, direct_mention}]; obj_index is the first unread item, -1 the opening post (540 T1, T5). */
+    async getUnreadThreads(signal) {
+      const path = "threads/get_unread";
+      const body = await viaSdk(path, "an unread list", { signal }, (api) => api.threads.getUnread(workspaceId));
+      if (!Array.isArray(body?.data)) throw new CommsError(path, { status: 200, error_string: "the answer has no data list" });
+      return body.data;
+    },
+
+    /** One thread, its opening post (`content`) and `last_obj_index` included. */
+    getThread: (threadId, signal) => viaSdk("threads/getone", "a thread", { signal }, (api) => api.threads.getThread(threadId)),
+
+    /**
+     * A thread's comments, oldest first: from the start, or from `fromObjIndex` (inclusive, 0 or more). Always
+     * order_by=ASC with an explicit limit, which the SDK can't send (540 T2, T3), so this one is our own request.
+     */
+    async getComments(threadId, { limit = 30, fromObjIndex = null, signal } = {}) {
+      if (!Number.isInteger(limit) || limit < 1) throw new TypeError("comms: getComments needs a whole-number limit of 1 or more");
+      if (fromObjIndex !== null && (!Number.isInteger(fromObjIndex) || fromObjIndex < 0)) {
+        throw new TypeError("comms: getComments reads from a whole-number index of 0 or more (the opening post is getThread's)");
+      }
+      const path = "comments/get";
+      const rows = await request(path, {
+        query: { thread_id: threadId, order_by: "ASC", limit, ...(fromObjIndex !== null && { from_obj_index: fromObjIndex }) },
+        signal,
+        list: true,
+      });
+      const page = sortedPage(path, rows, false);
+      if (fromObjIndex !== null && page.length > 0 && page[0].obj_index !== fromObjIndex) {
+        const firstObjIndex = page[0].obj_index;
+        const err = new CommsError(path, { status: 200, error_string: `asked from obj_index ${fromObjIndex}, the page starts at ${firstObjIndex}` });
+        throw Object.assign(err, { firstObjIndex });
+      }
+      return page;
+    },
+
+    /**
+     * Comment on a thread, to exactly `recipients` and `groups`: both lists always, [] notifying nobody, so Comms never
+     * picks a default audience. `id` is the caller's (newPostId); every try sends it, and Comms keeps one comment per id
+     * (540 T7). The broadcast markers are refused by the SDK, unsent.
+     */
+    async addComment(threadId, content, { id, recipients, groups, signal } = {}) {
+      if (!isPostId(id)) throw new TypeError("comms: addComment needs the caller's post id (newPostId)");
+      if (!Array.isArray(recipients) || !Array.isArray(groups)) {
+        throw new TypeError("comms: addComment needs recipients and groups lists ([] notifies nobody)");
+      }
+      const path = "comments/add";
+      const answer = await viaSdk(
+        path,
+        "a comment",
+        { method: "POST", signal, landed: { id, thread_id: threadId, content } },
+        (api) => api.comments.createComment({ threadId, content, id, recipients, groups }),
+      );
+      // A repeated id gets the comment already there, so an id used at two threads would land at the first alone.
+      if (answer.thread_id !== threadId) throw new CommsError(path, { status: 200, error_string: "the answer is another thread's comment" });
+      return answer;
+    },
+
+    /** Mark a thread read up to and including obj_index, the last item read (540 T5). */
+    markThreadRead: (threadId, objIndex, signal) =>
+      viaSdk("threads/mark_read", "a status", { method: "POST", signal }, (api) => api.threads.markRead({ id: threadId, objIndex })),
+
+    /** The workspace's user groups. */
+    getWorkspaceGroups: (signal) =>
+      viaSdk("groups/get", "a list of groups", { list: true, signal }, (api) => api.groups.getGroups(workspaceId)),
   };
 }

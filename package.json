@@ -20,7 +20,7 @@
   "scripts": {
     "test": "node --test"
   },
-  "files": ["index.js", "setup-entry.js", "configured-state.js", "src", "comms-api/client.js", "comms-api/ids.js", "openclaw.plugin.json", "README.md", "LICENSE"],
+  "files": ["index.js", "setup-entry.js", "configured-state.js", "src", "comms-api/client.js", "comms-api/comms-sdk.js", "comms-api/ids.js", "openclaw.plugin.json", "README.md", "LICENSE"],
   "openclaw": {
     "extensions": ["./index.js"],
     "setupEntry": "./setup-entry.js",
