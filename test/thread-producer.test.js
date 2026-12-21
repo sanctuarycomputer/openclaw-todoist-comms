@@ -922,12 +922,14 @@ test("TG5 a cut-off the mark swallows: the loop stops before the next sweep, and
 
 // ---------------------------------------------------------------- comms-plugin-576: the trigger's audience
 
-test("A7 a thread item carries the comment's recipients and groups, the opening post the thread's; a comment without them, []", async () => {
+test("A7 a thread item carries the comment's recipients and groups, the opening post the thread's; a row without them, []", async () => {
   const s = await setup({
     [idOf(1)]: threadWith({
       content: `${MENTION} look`, posted_ts: FRESH_TS + 5, over: { recipients: [1000005], groups: ["EVERYONE"] },
       comments: [comment(1, 0, { content: `${MENTION} hi`, recipients: [1000004], groups: ["g1"] }), comment(1, 1, { content: `${MENTION} again` })],
     }),
+    // A thread answered without the two fields (undefined is left out of the JSON): its opening post's are [] too.
+    [idOf(2)]: threadWith({ content: `${MENTION} bare`, posted_ts: FRESH_TS + 5, over: { recipients: undefined, groups: undefined } }),
   });
   await s.pollThreads();
   const byId = Object.fromEntries(s.queued().map((i) => [i.id, [i.recipients, i.groups]]));
@@ -935,6 +937,7 @@ test("A7 a thread item carries the comment's recipients and groups, the opening 
     [`thread-post:${peerOf(1)}`]: [[1000005], ["EVERYONE"]],
     "thread-comment:cm1x0": [[1000004], ["g1"]],
     "thread-comment:cm1x1": [[], []],
+    [`thread-post:${peerOf(2)}`]: [[], []],
   });
 });
 
