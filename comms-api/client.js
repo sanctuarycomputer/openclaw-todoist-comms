@@ -241,6 +241,15 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
 
   const post = (path, body, signal) => request(path, { method: "POST", body, signal });
 
+  /** A reaction on a thread item through the SDK: one of `threadId`, `commentId` (base58), else refused unsent. */
+  async function threadReaction(path, verb, { threadId, commentId, reaction }, signal) {
+    if ((threadId === undefined) === (commentId === undefined)) {
+      throw new TypeError("comms: a thread reaction names exactly one of threadId and commentId");
+    }
+    const target = threadId === undefined ? { commentId } : { threadId };
+    return viaSdk(path, "a status", { method: "POST", signal }, (api) => api.reactions[verb]({ ...target, reaction }));
+  }
+
   return {
     /** The token's own user (id, names, is_agent), without the `token` field the API can send back. */
     async getSessionUser(signal) {
@@ -359,20 +368,29 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
         throw new TypeError("comms: addComment needs recipients and groups lists ([] notifies nobody)");
       }
       const path = "comments/add";
+      // Copied now, before any await: the audience is the one named at the call, whatever the caller does after.
+      const audience = { recipients: [...recipients], groups: [...groups] };
       const answer = await viaSdk(
         path,
         "a comment",
         { method: "POST", signal, landed: { id, thread_id: threadId, content } },
-        (api) => api.comments.createComment({ threadId, content, id, recipients, groups }),
+        (api) => api.comments.createComment({ threadId, content, id, ...audience }),
       );
       // A repeated id gets the comment already there, so an id used at two threads would land at the first alone.
       if (answer.thread_id !== threadId) throw new CommsError(path, { status: 200, error_string: "the answer is another thread's comment" });
+      if (answer.id !== id) throw new CommsError(path, { status: 200, error_string: "the answer is another comment" });
       return answer;
     },
 
     /** Mark a thread read up to and including obj_index, the last item read (540 T5). */
     markThreadRead: (threadId, objIndex, signal) =>
       viaSdk("threads/mark_read", "a status", { method: "POST", signal }, (api) => api.threads.markRead({ id: threadId, objIndex })),
+
+    /** Add the bot's emoji reaction to a thread comment (`commentId`) or a thread's opening post (`threadId`), exactly one. */
+    addThreadReaction: ({ threadId, commentId, reaction }, signal) => threadReaction("reactions/add", "add", { threadId, commentId, reaction }, signal),
+    /** Remove it, named the same way. */
+    removeThreadReaction: ({ threadId, commentId, reaction }, signal) =>
+      threadReaction("reactions/remove", "remove", { threadId, commentId, reaction }, signal),
 
     /** The workspace's user groups. */
     getWorkspaceGroups: (signal) =>

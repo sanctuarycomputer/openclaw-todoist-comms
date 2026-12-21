@@ -215,6 +215,79 @@ test("A4 addComment needs the caller's base58 UUIDv7 post id, and refuses before
   assert.equal(calls.length, 0);
 });
 
+// ---- 555: the audience is the caller's at the call, the answer is the comment sent (554 FA1, FA7) ----------------
+
+test("C10 addComment sends the audience named at the call: lists changed afterwards don't change who is told", async () => {
+  let open;
+  const gate = new Promise((r) => { open = r; });
+  const loadSdk = async () => { await gate; return import("./comms-sdk.js"); };
+  const { calls, client } = setupWith({ loadSdk }, recorded("add-first"));
+  const recipients = [1000003];
+  const groups = [];
+  const sent = add(client, { recipients, groups });
+  recipients.push(1000004); // after the call, while the SDK is still loading
+  groups.push("someone-else");
+  open();
+  await sent;
+  const body = JSON.parse(calls[0].body);
+  assert.deepEqual([body.recipients, body.groups], [[1000003], []]);
+});
+
+test("C16 addComment refuses a 2xx holding another comment's id: the comment sent is not the one answered", async () => {
+  const other = { ...fixture("add-first").response.body, id: newPostId() };
+  await assert.rejects(add(setup(answer(200, other)).client), { name: "CommsError", status: 200, message: /the answer is another comment/ });
+});
+
+test("A9 addComment sends every group named: two groups, both in the body (554 FA2)", async () => {
+  const { calls, client } = setup(recorded("add-first"));
+  await add(client, { groups: ["GroupA", "GroupB"] });
+  assert.deepEqual(JSON.parse(calls[0].body).groups, ["GroupA", "GroupB"]);
+});
+
+// ---- 555: the thread working mark, through the SDK ----------------------------------------------------------
+
+/** The real SDK, its reactions calls recorded as the client makes them. */
+function spiedSdk() {
+  const sdkCalls = [];
+  const load = async () => {
+    const { CommsApi } = await import("./comms-sdk.js");
+    class Spied extends CommsApi {
+      constructor(...args) {
+        super(...args);
+        const real = this.reactions;
+        this.reactions = {
+          add: (args) => { sdkCalls.push(["add", args]); return real.add(args); },
+          remove: (args) => { sdkCalls.push(["remove", args]); return real.remove(args); },
+        };
+      }
+    }
+    return { CommsApi: Spied };
+  };
+  return { sdkCalls, load };
+}
+
+test("C11 thread reactions go through the SDK: by comment_id as 540 recorded, or by thread_id for an opening post", async () => {
+  const { comment_id, reaction } = fixture("reaction-add").request.body;
+  const spy = spiedSdk();
+  const { calls, client } = setupWith({ loadSdk: spy.load }, recorded("reaction-add"), recorded("reaction-remove"), recorded("reaction-add"));
+  await client.addThreadReaction({ commentId: comment_id, reaction });
+  await client.removeThreadReaction({ commentId: comment_id, reaction });
+  await client.addThreadReaction({ threadId: THREAD, reaction });
+  assert.deepEqual(calls.slice(0, 2).map(asRequest), [requestOf("reaction-add"), requestOf("reaction-remove")]);
+  assert.deepEqual(asRequest(calls[2]).body, { reaction, thread_id: THREAD });
+  assert.deepEqual(spy.sdkCalls.map(([k]) => k), ["add", "remove", "add"], "each mark is the SDK's reactions call");
+});
+
+test("C11 a thread reaction names exactly one of threadId and commentId, else it is refused unsent", async () => {
+  const { calls, client } = setup(recorded("reaction-add"));
+  const reaction = "⏳";
+  for (const which of [{}, { threadId: THREAD, commentId: fixture("reaction-add").request.body.comment_id }]) {
+    await assert.rejects(client.addThreadReaction({ ...which, reaction }), TypeError, JSON.stringify(which));
+    await assert.rejects(client.removeThreadReaction({ ...which, reaction }), TypeError, JSON.stringify(which));
+  }
+  assert.equal(calls.length, 0);
+});
+
 // ---- addComment's own retries keep its id -------------------------------------------------------------------
 
 test("I1 every retry of addComment resends the identical body, same id: after 429, 502, 503 and no answer", async (t) => {
@@ -325,6 +398,27 @@ test("E6 a thread id the SDK refuses is a CommsError with status 0, and nothing 
     message: /base58 UUIDv7/,
   });
   assert.equal(calls.length, 0);
+});
+
+// ---- 555: 554's undecided cases (FA3, FA4, FB1) --------------------------------------------------------------
+
+test("T3 getComments: a page sorted from [2, 1] asked from 2 starts at 1, so it throws with firstObjIndex 1 (554 FA3)", async () => {
+  const { client } = setup(answer(200, [{ obj_index: 2 }, { obj_index: 1 }]));
+  await assert.rejects(client.getComments(THREAD, { fromObjIndex: 2 }), { name: "CommsError", firstObjIndex: 1 });
+});
+
+test("I5 an SDK call answered 503 every time is tried 4 times on the real 1, 2, 4 s waits, then one CommsError 503 (554 FA4)", { timeout: 30_000 }, async () => {
+  const { calls, client } = setup(answer(503));
+  await assert.rejects(client.getThread(THREAD), { name: "CommsError", status: 503 });
+  assert.equal(calls.length, 4);
+});
+
+test("L5 client.js imports comms-sdk.js only lazily: no static import or re-export of it (554 FB1)", () => {
+  const client = fs.readFileSync(new URL("./client.js", import.meta.url), "utf8").replace(/^\s*(\/\/|\*).*$/gm, "");
+  assert.doesNotMatch(client, /import\s[^;(]*?from\s*["']\.\/comms-sdk\.js["']/, "no import … from");
+  assert.doesNotMatch(client, /import\s*["']\.\/comms-sdk\.js["']/, "no bare import");
+  assert.doesNotMatch(client, /export\s[^;]*?from\s*["']\.\/comms-sdk\.js["']/, "no re-export");
+  assert.match(client, /import\("\.\/comms-sdk\.js"\)/, "the lazy load is there");
 });
 
 // ---- the SDK as loaded: a stand-in module through createCommsClient's loadSdk -----------------------------
