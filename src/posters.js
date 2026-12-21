@@ -3,14 +3,12 @@
 import { createCriticalNotifier, criticalTarget } from "./loop-breaker.js";
 import { createOpsAlert } from "./ops-alert.js";
 import { replyLanded } from "./own-posts.js";
-import { readNewest } from "./pages.js";
+import { readNewest, readNewestComments } from "./pages.js";
 import { assertOwnersDm, postToComms, postToThread } from "./post.js";
 import { replyAudience } from "./audience.js";
 import { resolveOutboundTarget } from "./routing.js";
 import { fromPeer } from "../comms-api/ids.js";
 
-/** The newest comments a thread probe reads, as a DM's newest page (pages.js PAGE_SIZE). */
-const PROBE_COMMENTS = 30;
 
 /**
  * @param {object} deps
@@ -30,15 +28,6 @@ export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo
   /** The newest messages of the owner's DM. Another conversation is refused, as a post to it would be. */
   const recent = async (peer, signal) => readNewest(client, await assertOwnersDm({ dms, owners, peer, signal }), signal);
 
-  /** A thread's newest comments: its last index from getThread, then the page up to it. */
-  const newestComments = async (threadPeer) => {
-    const threadId = fromPeer(threadPeer);
-    const thread = await client.getThread(threadId);
-    const last = thread?.last_obj_index;
-    if (!Number.isInteger(last)) throw new Error(`todoist-comms: thread:${threadPeer} has no last_obj_index`);
-    if (last < 0) return [];
-    return client.getComments(threadId, { limit: PROBE_COMMENTS, fromObjIndex: Math.max(0, last - (PROBE_COMMENTS - 1)) });
-  };
 
   /** To the ops target. An incident alert already there within 6 hours is held back; a failed read never holds it. */
   const alert = createOpsAlert({
@@ -99,7 +88,7 @@ export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo
      * answered again. Recovery runs once per process, so a stop doesn't cut its reads short. A thread's are its newest
      * comments (comms-plugin-576), a DM's its newest messages.
      */
-    probe: async (item) => replyLanded(item.kind === "thread" ? await newestComments(item.threadId) : await recent(item.conversationId), {
+    probe: async (item) => replyLanded(item.kind === "thread" ? await readNewestComments(client, fromPeer(item.threadId)) : await recent(item.conversationId), {
       claimedAt: item.claimedAt,
       // Only the index kept for this claim: one from an earlier attempt sits below that attempt's own posts.
       after: item.turnStart && item.turnStart.claimedAt === item.claimedAt ? item.turnStart.objIndex : undefined,

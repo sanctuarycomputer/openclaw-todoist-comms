@@ -57,10 +57,17 @@ test("targets: conv: or dm: and a peer, with or without todoist-comms:, is a con
   }
 });
 
-test("targets: a thread target is refused, and the error says why", () => {
-  for (const to of [`thread:${PEER}`, `todoist-comms:thread:${PEER}`, "thread:7882650", "thread:"]) {
-    assert.throws(() => parseTarget(to), /threads are milestone 2/, to);
+test("targets: a thread target is its peer, with or without the channel's name (contract comms-channel 1.1 §6)", () => {
+  for (const to of [`thread:${PEER}`, `todoist-comms:thread:${PEER}`, ` thread:${PEER} `]) {
+    assert.deepEqual(parseTarget(to), { kind: "thread", id: PEER }, to);
   }
+  for (const to of ["thread:7882650", "thread:", `thread:${PEER.slice(1)}`, `thread:${PEER.toUpperCase()}`, `thread:${PEER}0`]) {
+    assert.throws(() => parseTarget(to), /invalid target/, to);
+  }
+});
+
+test("B7 dm:<peer> stays a DM target: openclaw sends DM deliveries to OriginatingTo, which is dm:<peer> (src/inbound.js; durable-delivery)", () => {
+  for (const to of [`dm:${PEER}`, `todoist-comms:dm:${PEER}`]) assert.deepEqual(parseTarget(to), { kind: "conv", id: PEER }, to);
 });
 
 test("targets: only a 32-character lowercase hex peer is one", () => {
@@ -386,7 +393,11 @@ test("resolveOutboundTarget: explicit target wins, else falls back to defaultTo,
   assert.deepEqual(resolveOutboundTarget(`conv:${PEER}`, `conv:${other}`), { kind: "conv", id: PEER });
   assert.deepEqual(resolveOutboundTarget("", `conv:${other}`), { kind: "conv", id: other });
   assert.deepEqual(resolveOutboundTarget(undefined, ` conv:${other} `), { kind: "conv", id: other });
-  assert.throws(() => resolveOutboundTarget("thread:5", `conv:${other}`), /milestone 2/, "a bad target never falls back");
+  assert.throws(() => resolveOutboundTarget("thread:5", `conv:${other}`), /invalid target/, "a bad target never falls back");
+  assert.deepEqual(resolveOutboundTarget(`thread:${PEER}`, `conv:${other}`), { kind: "thread", id: PEER }, "a thread named by the sender");
+  for (const fallback of [`thread:${PEER}`, `todoist-comms:thread:${PEER}`]) {
+    assert.throws(() => resolveOutboundTarget(undefined, fallback), /defaultTo must be a conv: target/, fallback);
+  }
   assert.throws(() => resolveOutboundTarget("", ""), /no delivery target/);
   assert.throws(() => resolveOutboundTarget(undefined, undefined), /no delivery target/);
 });

@@ -39,6 +39,8 @@ const THREAD_540 = (() => {
   return rest; // every key the SDK reads a thread with, from 540's recorded answer
 })();
 /** 540's recorded comments/add answer, every key the SDK reads a comment with (comms-plugin-576). */
+/** 540's recorded channels/getone answer (comms-plugin-576): a channel case gives only the keys it changes. */
+const CHANNEL_540 = JSON.parse(readFileSync(new URL("../comms-api/fixtures/540/channel.json", import.meta.url), "utf8")).response.body;
 const COMMENT_540 = JSON.parse(readFileSync(new URL("../comms-api/fixtures/540/add-first.json", import.meta.url), "utf8")).response.body;
 export const threadWith = ({ channel = channelOf(1), creator = OWNER, creator_name = "User B", title = "A thread", content = "opening post", posted_ts = THREAD_540.posted_ts, comments = [], over = {}, ...rest } = {}) => ({
   thread: { ...structuredClone(THREAD_540), channel_id: channel, creator, creator_name, title, content, posted_ts, system_message: null, attachments: [], ...over },
@@ -52,8 +54,8 @@ export const threadWith = ({ channel = channelOf(1), creator = OWNER, creator_na
  * @param {Record<string, true|((call: object) => boolean)>} fail paths that answer HTTP 500
  * @param {Record<string, (call: object) => any>} over paths answered by this instead: a body, a whole Response, or a promise of either
  */
-export function fakeComms({ conversations = {}, threads = {}, over = {}, now = Date.now, users = [{ id: OWNER, full_name: "User B", is_agent: false }, { id: BOT, full_name: "User A", is_agent: true }, { id: STRANGER, full_name: "User C", is_agent: false }], fail = {} } = {}) {
-  const api = { conversations, threads, users, fail, over, calls: [], sessionUser: BOT };
+export function fakeComms({ conversations = {}, threads = {}, channels = {}, over = {}, now = Date.now, users = [{ id: OWNER, full_name: "User B", is_agent: false }, { id: BOT, full_name: "User A", is_agent: true }, { id: STRANGER, full_name: "User C", is_agent: false }], fail = {} } = {}) {
+  const api = { conversations, threads, channels, users, fail, over, calls: [], sessionUser: BOT };
   const notFound = () => new Response(JSON.stringify({ error_code: 110, error_string: "no such thread" }), { status: 404 });
   const lastOf = (t) => t.last ?? Math.max(-1, ...t.comments.map((c) => c.obj_index));
   const answers = {
@@ -129,6 +131,8 @@ export function fakeComms({ conversations = {}, threads = {}, over = {}, now = D
       t.comments.push(posted);
       return posted;
     },
+    // A channel by base58 id, in 540's recorded shape with the case's keys over it; an unknown one is a 404.
+    "channels/getone": ({ query }) => (api.channels[query.id] ? { ...structuredClone(CHANNEL_540), id: query.id, ...api.channels[query.id] } : notFound()),
     "workspace_users/get": () => api.users,
     // The token's own user: the bot, unless a case says otherwise (comms-plugin-510).
     "users/get_session_user": () => ({ id: api.sessionUser, full_name: "User A", is_agent: true }),

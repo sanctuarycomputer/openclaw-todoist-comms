@@ -12,7 +12,7 @@ import { ALERT_HEADER } from "./consumer.js";
 import { isLive, peerTarget } from "./mutes.js";
 import { appendUrgentWake, subjectOfPeer } from "./urgent-wakes.js";
 import { emitFailure } from "./failure-line.js";
-import { resolveOutboundTarget } from "./routing.js";
+import { convOnly, resolveOutboundTarget } from "./routing.js";
 
 // The wake writer named by contract comms-channel 1.1 §9.
 export const LOOP_BREAKER_BY = "comms-loop-breaker";
@@ -39,9 +39,11 @@ export function resolveLoopGuardConfig(section = {}) {
   };
 }
 
-/** Where a Critical goes: `criticalTo` when set, else the channel's `defaultTo`. Throws when neither is. */
+/** Where a Critical goes: `criticalTo` when set, else the channel's `defaultTo`, a conversation either way (contract
+ * comms-channel 1.1 §6). Throws when neither is, or when it is a thread. */
 export function criticalTarget(guards, defaultTo) {
-  return resolveOutboundTarget(guards?.criticalTo, defaultTo);
+  const target = resolveOutboundTarget(guards?.criticalTo, defaultTo);
+  return guards?.criticalTo ? convOnly(target, "criticalTo", guards.criticalTo) : target;
 }
 
 const utc = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;

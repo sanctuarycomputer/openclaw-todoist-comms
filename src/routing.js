@@ -8,28 +8,38 @@ export function mentionMarker(botUserId) {
 }
 
 /**
- * Parse an outbound target into {kind,id}: "conv:<peer>" or "dm:<peer>", with or without "todoist-comms:" in front
- * (contract comms-channel 1.0 §6). The peer is the conversation's id as 32 lowercase hex characters (§4).
+ * Parse an outbound target into {kind,id}, with or without "todoist-comms:" in front (contract comms-channel 1.1 §6):
+ * "conv:<peer>" or "dm:<peer>" is a conversation, "thread:<peer>" a thread (comms-plugin-576). The peer is the id as 32
+ * lowercase hex characters (§4). `dm:` stays because openclaw sends a DM turn's deliveries to its OriginatingTo, which
+ * is "dm:<peer>" (src/inbound.js); §6 doesn't name it yet (ruling m-20261221-204529480, contract follow-up
+ * o-20261221-204512787).
+ * @returns {{kind: "conv"|"thread", id: string}}
  */
 export function parseTarget(to) {
   const raw = String(to).trim().replace(/^todoist-comms:/, "");
-  if (raw.startsWith("thread:")) throw new Error(`todoist-comms: can't send to "${to}": threads are milestone 2`);
-  const id = /^(?:conv|dm):([0-9a-f]{32})$/.exec(raw)?.[1];
-  if (!id) throw new Error(`todoist-comms: invalid target "${to}" (expected conv:<peer>, the conversation's id as 32 lowercase hex characters)`);
-  return { kind: "conv", id };
+  const m = /^(conv|dm|thread):([0-9a-f]{32})$/.exec(raw);
+  if (!m) throw new Error(`todoist-comms: invalid target "${to}" (expected conv:<peer> or thread:<peer>, the id as 32 lowercase hex characters)`);
+  return { kind: m[1] === "thread" ? "thread" : "conv", id: m[2] };
 }
 
 /**
  * Resolve the outbound target: an explicit `to` wins; otherwise fall back to the
- * channel's configured `defaultTo`. Throws if neither is present.
- * @returns {{kind:"conv", id:string}}
+ * channel's configured `defaultTo`. Throws if neither is present. `defaultTo` is the ops target, so it is a
+ * conversation, never a thread (contract comms-channel 1.1 §6).
+ * @returns {{kind:"conv"|"thread", id:string}}
  */
 export function resolveOutboundTarget(to, defaultTo) {
   const raw = to == null ? "" : String(to).trim();
   if (raw) return parseTarget(raw);
   const fallback = defaultTo == null ? "" : String(defaultTo).trim();
-  if (fallback) return parseTarget(fallback);
+  if (fallback) return convOnly(parseTarget(fallback), "defaultTo", fallback);
   throw new Error("todoist-comms: no delivery target and no channels.todoist-comms.defaultTo configured");
+}
+
+/** A target that must be a conversation (defaultTo, criticalTo: contract comms-channel 1.1 §6), or an error naming it. */
+export function convOnly(target, name, raw) {
+  if (target.kind !== "conv") throw new Error(`todoist-comms: ${name} must be a conv: target, not "${raw}"`);
+  return target;
 }
 
 /** Rewrite Comms mention markup `[Name](comms-mention://id)` to readable `@Name`. */

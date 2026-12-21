@@ -7,6 +7,18 @@ export const PAGE_SIZE = 30;
 export const readNewest = (client, conversationId, signal) => client.getConversationMessages(conversationId, { limit: PAGE_SIZE, signal });
 
 /**
+ * A thread's newest comments (the API's base58 id; comms-plugin-576): its last index from getThread, then the page of
+ * PAGE_SIZE up to it, oldest first. None when it has none. Throws when the thread can't be read.
+ */
+export async function readNewestComments(client, threadId, signal) {
+  const thread = await client.getThread(threadId, signal);
+  const last = thread?.last_obj_index;
+  if (!Number.isInteger(last)) throw new Error(`todoist-comms: thread ${threadId} has no last_obj_index`);
+  if (last < 0) return [];
+  return client.getComments(threadId, { limit: PAGE_SIZE, fromObjIndex: Math.max(0, last - (PAGE_SIZE - 1)), signal });
+}
+
+/**
  * One page forward from `from`, oldest first → `{ rows, gaps, inOrder }`.
  *
  * The rows should rise by one from `from`. An index that is missing is taken as a row Comms no longer has: it is one

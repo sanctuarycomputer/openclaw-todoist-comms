@@ -43,6 +43,22 @@ export async function postToComms({ client, dms, owners, ownPosts, peer, text, r
 }
 
 /**
+ * Throws unless the thread policy, read now, is "open" or "allowlist": threads are dark otherwise (contract
+ * comms-channel 1.1 §3). A policy that throws, or none, is off. Every thread post is behind it, the outbound send's
+ * reads too (comms-plugin-576).
+ * @param {() => string} policy
+ */
+export function assertThreadsOn(policy) {
+  let value;
+  try {
+    value = policy();
+  } catch {
+    value = "disabled";
+  }
+  if (value !== "open" && value !== "allowlist") throw new Error(`todoist-comms: threads are off (groupPolicy ${value}): nothing was sent`);
+}
+
+/**
  * Comment `text` on a thread (a peer) → `{ messageId }`, or `{ messageId: undefined, suppressed: true }` for the bare
  * cron failure alert. The plugin's one `addComment` (comms-plugin-576). Refused, with nothing sent or recorded:
  * - while threads are off: `policy()`, read at the call, is anything but "open" or "allowlist" (a policy that throws,
@@ -54,13 +70,7 @@ export async function postToComms({ client, dms, owners, ownPosts, peer, text, r
  *   audience: any, reply?: boolean, signal?: AbortSignal }} p
  */
 export async function postToThread({ client, ownPosts, policy, botUserId, threadId, text, audience, reply, signal }) {
-  let value;
-  try {
-    value = policy();
-  } catch {
-    value = "disabled";
-  }
-  if (value !== "open" && value !== "allowlist") throw new Error(`todoist-comms: threads are off (groupPolicy ${value}): nothing was sent`);
+  assertThreadsOn(policy);
   const told = cleanAudience(audience, botUserId);
   if (told.recipients.length === 0) throw new TypeError("todoist-comms: a thread post needs a person to notify: nothing was sent");
   if (isBareCronFailureAlert(text)) {

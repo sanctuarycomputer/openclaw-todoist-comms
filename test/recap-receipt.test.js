@@ -2,7 +2,7 @@ import "./no-network.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { newestSelfPost, findRecentSelfPost, RECENT_SELF_POST_WINDOW_MS } from "../src/recap-receipt.js";
-import { DM, PEER, fakeComms } from "./fake-comms.js";
+import { DM, PEER, fakeComms, idOf, peerOf, threadWith } from "./fake-comms.js";
 
 const BOT = 634870;
 const NOW = Date.parse("2026-09-07T12:24:03Z");
@@ -50,6 +50,15 @@ test("findRecentSelfPost: reads the newest page of the peer's conversation, with
   const api = fakeComms({ conversations: { [DM.id]: { getone: DM, rows: [{ id: "a", obj_index: 4, creator: BOT, posted_ts: secs("2026-09-07T12:24:01Z") }] } } });
   assert.equal((await findRecentSelfPost(api.client, { peer: PEER, botUserId: BOT, nowMs: NOW }))?.messageId, "a");
   assert.deepEqual(api.calls.map((c) => [c.path, c.query]), [["conversation_messages/get", { conversation_id: DM.id, limit: "30", order_by: "DESC" }]]);
+});
+
+test("findRecentSelfPost of a thread reads the thread's newest comments (comms-plugin-576)", async () => {
+  const at = (i, iso, creator = BOT) => ({ id: `c${i}`, thread_id: idOf(1), obj_index: i, creator, creator_name: "User A", posted_ts: secs(iso), content: "x", system_message: null, deleted: false });
+  const comments = [at(0, "2026-09-07T12:10:00Z"), at(1, "2026-09-07T12:14:00Z", 1000003)];
+  const api = fakeComms({ threads: { [idOf(1)]: threadWith({ comments }) } });
+  assert.equal((await findRecentSelfPost(api.client, { peer: peerOf(1), kind: "thread", botUserId: BOT, nowMs: NOW }))?.messageId, "c0");
+  assert.deepEqual(api.calls.map((c) => c.path), ["threads/getone", "comments/get"]);
+  assert.equal(await findRecentSelfPost(api.client, { peer: peerOf(2), kind: "thread", botUserId: BOT, nowMs: NOW }), null, "a thread that can't be read: null");
 });
 
 test("findRecentSelfPost: an API error, no client or no peer resolves to null, never throws", async () => {
