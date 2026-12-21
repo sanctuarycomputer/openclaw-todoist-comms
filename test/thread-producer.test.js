@@ -247,6 +247,7 @@ test("item shape: a thread comment's queued item, every peer 32 lowercase hex", 
     id: "thread-comment:cm1x0", kind: "thread", peerId: `thread:${peerOf(1)}`, threadId: peerOf(1), channelId: peerOf(901),
     messageId: "cm1x0", objIndex: 0, senderId: OWNER, senderName: "User B", content: `${MENTION} hi`, attachmentCount: 1,
     postedTs: FRESH_TS + 10, firstSightBacklog: false, state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: NOW_MS,
+    recipients: [], groups: [],
   });
   for (const p of [item.threadId, item.channelId]) assert.match(p, /^[0-9a-f]{32}$/);
   assert.equal(channelOf(1), idOf(901));
@@ -917,4 +918,32 @@ test("TG5 a cut-off the mark swallows: the loop stops before the next sweep, and
   delete s.api.over["threads/mark_read"];
   await s.pollThreads();
   assert.deepEqual(getones(s).slice(3), [4, 5, 6].map(idOf));
+});
+
+// ---------------------------------------------------------------- comms-plugin-576: the trigger's audience
+
+test("A7 a thread item carries the comment's recipients and groups, the opening post the thread's; a comment without them, []", async () => {
+  const s = await setup({
+    [idOf(1)]: threadWith({
+      content: `${MENTION} look`, posted_ts: FRESH_TS + 5, over: { recipients: [1000005], groups: ["EVERYONE"] },
+      comments: [comment(1, 0, { content: `${MENTION} hi`, recipients: [1000004], groups: ["g1"] }), comment(1, 1, { content: `${MENTION} again` })],
+    }),
+  });
+  await s.pollThreads();
+  const byId = Object.fromEntries(s.queued().map((i) => [i.id, [i.recipients, i.groups]]));
+  assert.deepEqual(byId, {
+    [`thread-post:${peerOf(1)}`]: [[1000005], ["EVERYONE"]],
+    "thread-comment:cm1x0": [[1000004], ["g1"]],
+    "thread-comment:cm1x1": [[], []],
+  });
+});
+
+test("A7 the audience kept is a copy: the row changed after the sweep doesn't change the queued item", async () => {
+  const row = comment(1, 0, { content: `${MENTION} hi`, recipients: [1000004], groups: ["g1"] });
+  const s = await setup({ [idOf(1)]: threadWith({ creator: BOT, creator_name: "User A", comments: [row] }) });
+  await s.pollThreads();
+  row.recipients.push(1000009);
+  row.groups.push("g2");
+  const [item] = s.queued();
+  assert.deepEqual([item.recipients, item.groups], [[1000004], ["g1"]]);
 });
