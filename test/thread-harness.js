@@ -1,0 +1,170 @@
+// The harness of the thread tests (comms-plugin-555, shared since comms-plugin-576): the real monitor, from the poll to
+// the turn, with openclaw stubbed and the Comms API in memory (test/fake-comms.js). Not a test file: node --test loads
+// it, and with no test of its own it counts as one passing file. Every wait here ends within 10 s.
+import "./no-network.js";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createCursorStore } from "../src/state.js";
+import { stubSdk } from "./sdk-stubs.js";
+import { BOT, DM, OWNER, PEER, fakeComms, idOf, peerOf, threadWith } from "./fake-comms.js";
+
+export const asked = (globalThis.askedOf555 = { ingress: [], route: [] });
+export const monitor = stubSdk({
+  "openclaw/plugin-sdk/channel-ingress-runtime": `
+    export const createChannelIngressResolver = () => ({ message: async (m) => {
+      globalThis.askedOf555.ingress.push(m);
+      return { ingress: { admission: "dispatch" }, commandAccess: { authorized: true } };
+    } });
+    export const defineStableChannelIngressIdentity = (x) => x;`,
+  "openclaw/plugin-sdk/inbound-envelope": `
+    export function resolveInboundRouteEnvelopeBuilderWithRuntime(r) {
+      globalThis.askedOf555.route.push(r);
+      return { route: { agentId: "main", sessionKey: "agent:main:todoist-comms:" + r.peer.kind + ":" + r.peer.id, accountId: "default" }, buildEnvelope: ({ body }) => ({ storePath: "/nonexistent", body }) };
+    }`,
+}) ? await import("../src/monitor.js") : null;
+export const runtimeStore = monitor && (await import("../src/runtime.js"));
+
+export const T0 = 1_785_900_000_000;
+export const MENTION = `[User A](comms-mention://${BOT})`;
+export const THREAD = idOf(1);
+export const TPEER = peerOf(1);
+export const CHANNEL_PEER = peerOf(901);
+export const comment = (i, over = {}) => ({
+  id: `cm${i}`, thread_id: THREAD, obj_index: i, creator: OWNER, creator_name: "User B",
+  posted_ts: T0 / 1000 - 5, content: `${MENTION} hello`, attachments: [], system_message: null, deleted: false, ...over,
+});
+export const fresh = (over = {}) => threadWith({ title: "Plans", content: "the opening post", posted_ts: T0 / 1000 - 60, ...over });
+export const SECTION = { token: "fake", workspaceId: 1000002, botUserId: String(BOT), dmPolicy: "allowlist", allowFrom: [String(OWNER)], defaultTo: `conv:${PEER}`, pollIntervalMs: 20 };
+
+/**
+ * The real monitor over the fake. `config` is the section's thread keys; `h.setConfig` replaces the whole config with
+ * a new object, as openclaw does. `dispatch(ctx, delivery)` is the agent's turn (default: it answers "hello"). `queue`, items
+ * by id, is the queue file as the monitor finds it at boot.
+ */
+export async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, loadSdk, at = {}, statusSink, queue } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "commsti-"));
+  // `queue`: items by id, on disk before the monitor starts, as a process that died left them (src/queue.js's shape).
+  if (queue) writeFileSync(join(dir, "queue.json"), JSON.stringify({ items: queue, tombstones: [] }));
+  const clock = { t: T0 };
+  const now = () => clock.t;
+  // The owner's DM, with no unread message: its last index matches its rows, so its sweep reports nothing.
+  const api = fakeComms({ conversations: { [DM.id]: { getone: { ...DM, last_obj_index: -1 }, rows: [] }, ...conversations }, threads, now, fail, over });
+  let current = { channels: { "todoist-comms": { ...SECTION, ...config } } };
+  let broken = false;
+  const contexts = [];
+  const logs = [];
+  asked.ingress.length = 0;
+  asked.route.length = 0;
+  runtimeStore.setCommsRuntime({
+    config: { current: () => { if (broken) throw new Error(typeof broken === "string" ? broken : "the config is being rewritten"); return current; } },
+    logging: { shouldLogVerbose: () => false },
+    channel: {
+      reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
+      inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { contexts.push(ctxPayload); await (dispatch ? dispatch(ctxPayload, delivery) : delivery.deliver({ text: "hello" })); } },
+      session: { recordInboundSession() {} },
+    },
+  });
+  const cursors = createCursorStore(join(dir, "cursors.json"));
+  await cursors.load();
+  for (const [peer, i] of Object.entries(at)) await cursors.setCursor("threads", peer, i);
+  const ended = new AbortController();
+  const { stop } = await monitor.monitorCommsProvider({
+    abortSignal: ended.signal, accountId: "default", config: current, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
+    runtime: { log: (m) => logs.push(m), error: (m) => logs.push(m) }, fetchImpl: api.fetchImpl, now, env: { OPENCLAW_STATE_DIR: dir },
+    ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(loadSdk ? { loadSdk } : {}), ...(statusSink ? { statusSink } : {}),
+  });
+  t.after(() => {
+    stop();
+    ended.abort();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const json = (name) => (existsSync(join(dir, name)) ? JSON.parse(readFileSync(join(dir, name), "utf8")) : {});
+  const h = {
+    dir, api, clock, logs, contexts, cursors, stop,
+    setConfig: (section) => { current = { channels: { "todoist-comms": { ...SECTION, ...section } } }; },
+    /** The whole config replaced, the section included or not. */
+    setWholeConfig: (whole) => { current = whole; },
+    /** Every later config read throws (with `on` as its message when a string), as one caught mid-rewrite might; `false` mends it. */
+    breakConfig: (on = true) => { broken = on; },
+    items: () => Object.values(json("queue.json").items ?? {}),
+    threadItems: () => h.items().filter((i) => i.kind === "thread"),
+    cursor: () => json("cursors.json").threads?.[TPEER],
+    count: (path) => api.calls.filter((c) => c.path === path).length,
+    /** Waits until `ok()` holds, at most 10 s. */
+    async until(ok, what) {
+      for (const from = Date.now(); !ok(); await new Promise((r) => setTimeout(r, 10))) {
+        if (Date.now() - from > 10_000) assert.fail(`${what} not within 10 s: ${JSON.stringify({ calls: api.calls.map((c) => c.path), items: h.items(), logs })}`);
+      }
+    },
+    /** Waits for `n` more cycles: each starts with one conversations/get_unread. */
+    async cycles(n) {
+      const want = h.count("conversations/get_unread") + n;
+      await h.until(() => h.count("conversations/get_unread") >= want, `${n} cycles`);
+    },
+    /**
+     * Walks the thread item down the retry ladder: each time it waits for a retry, the clock moves to just past it.
+     * The clock never moves under a running turn, so no hung-turn alert is raised.
+     */
+    async ladder() {
+      const item = () => h.threadItems()[0];
+      for (let i = 0; i < 12 && item()?.state !== "failed"; i++) {
+        await h.until(() => item() && item().attempts > 0 && item().state !== "processing", "a settled attempt");
+        if (item().state === "queued") {
+          const next = item().nextAttemptAt;
+          h.clock.t = Math.max(h.clock.t, next + 1);
+          await h.until(() => item().state !== "queued" || item().nextAttemptAt !== next, "the next attempt");
+        }
+      }
+    },
+    /** The thread mark_read answered as the fake does, after `then()` runs: a change between a sweep and the next tick. */
+    onMark(then) {
+      api.over["threads/mark_read"] = ({ body }) => {
+        then?.(body);
+        const th = api.threads[body.thread_id];
+        th.marked = body.obj_index;
+        const last = th.last ?? Math.max(-1, ...th.comments.map((c) => c.obj_index));
+        if (!th.stayListed) {
+          if (body.obj_index >= last) th.listed = false;
+          else th.unreadAt = body.obj_index + 1;
+        }
+        return { status: "ok" };
+      };
+    },
+  };
+  return h;
+}
+
+export const ONE = {
+  "threads/getone": () => "threads/getone",
+  "comments/get": () => "comments/get",
+  "reactions/add": (c) => `add ${c.body.reaction} ${c.body.comment_id ? `comment ${c.body.comment_id}` : c.body.thread_id ? `thread ${c.body.thread_id}` : `message ${c.body.message_id}`}`,
+  "reactions/remove": (c) => `remove ${c.body.reaction} ${c.body.comment_id ? `comment ${c.body.comment_id}` : c.body.thread_id ? `thread ${c.body.thread_id}` : `message ${c.body.message_id}`}`,
+  "threads/mark_read": (c) => `mark ${c.body.obj_index}`,
+};
+export const lines = (api) => api.calls.map((c) => ONE[c.path]?.(c) ?? c.path);
+export function inOrder(api, wants) {
+  const calls = lines(api);
+  let at = -1;
+  for (const want of wants) {
+    at = calls.indexOf(want, at + 1);
+    assert.notEqual(at, -1, `"${want}" is missing, or out of order, in:\n${calls.join("\n")}`);
+  }
+}
+
+
+const MARKERS = ["EVERYONE", "EVERYONE_IN_THREAD"];
+/**
+ * Every comment sent tells named people and never the channel (done-when 3): non-empty `recipients` of whole numbers above
+ * 0, `groups` of named groups with no broadcast marker, and no audience key of the SDK's (`notify_audience`).
+ */
+export function assertNeverWide(api) {
+  for (const body of api.commentAdds()) {
+    const where = JSON.stringify(body);
+    assert.ok(Array.isArray(body.recipients) && body.recipients.length > 0, `a comment to nobody: ${where}`);
+    assert.ok(body.recipients.every((r) => Number.isSafeInteger(r) && r > 0), `a recipient that isn't a user id: ${where}`);
+    assert.ok(Array.isArray(body.groups) && body.groups.every((g) => typeof g === "string" && g !== "" && !MARKERS.includes(g)), `a channel-wide group: ${where}`);
+    assert.ok(!("notify_audience" in body) && !("notifyAudience" in body), `an SDK broadcast: ${where}`);
+  }
+}
