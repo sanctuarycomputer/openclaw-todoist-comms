@@ -10,7 +10,8 @@ import { createCursorStore } from "../src/state.js";
 import { stubSdk } from "./sdk-stubs.js";
 import { BOT, DM, OWNER, PEER, fakeComms, idOf, peerOf, threadWith } from "./fake-comms.js";
 
-export const asked = (globalThis.askedOf555 = { ingress: [], route: [] });
+export const asked = { ingress: [], route: [] };
+globalThis.askedOf555 = asked;
 export const monitor = stubSdk({
   "openclaw/plugin-sdk/channel-ingress-runtime": `
     export const createChannelIngressResolver = () => ({ message: async (m) => {

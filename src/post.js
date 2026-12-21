@@ -50,6 +50,8 @@ export async function postToComms({ client, dms, owners, ownPosts, peer, text, r
  * - when the audience, cleaned (whole-number people other than the bot, named groups other than the markers), names
  *   nobody: a thread post always tells someone, and never the whole channel.
  * What is sent is the cleaned audience, both lists always. `reply` and the id are as postToComms's.
+ * @param {{ client: any, ownPosts: any, policy: () => string, botUserId: string|number, threadId: string, text: string,
+ *   audience: any, reply?: boolean, signal?: AbortSignal }} p
  */
 export async function postToThread({ client, ownPosts, policy, botUserId, threadId, text, audience, reply, signal }) {
   let value;

@@ -339,10 +339,11 @@ test("a rejected dispatch takes the ladder: one dispatch per attempt, then the s
   });
   await h.ladder();
   await h.until(() => h.threadItems()[0]?.state === "failed", "the dead letter");
+  // The apology is posted after the item is failed, and the alert after the apology: wait for the alert.
+  await h.until(() => h.count("conversation_messages/add") >= 1, "the alert");
   assert.equal(h.contexts.length, 6);
   assert.ok(lines(h.api).includes("add ❌ comment cm0"));
   assert.deepEqual(h.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[OWNER], []]], "one apology, to its author");
-  await h.until(() => h.count("conversation_messages/add") >= 1, "the alert");
   assert.equal(h.count("conversation_messages/add"), 1, JSON.stringify(h.api.posts().map((x) => x.content)));
   assert.match(h.api.posts()[0].content, /they were told/);
 });
