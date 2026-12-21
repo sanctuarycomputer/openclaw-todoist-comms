@@ -72,6 +72,8 @@ export async function postToThread({ client, ownPosts, policy, botUserId, thread
   const id = newPostId();
   if (reply !== true) await ownPosts.add(id);
   const answer = await client.addComment(fromPeer(threadId), body, { id, recipients: told.recipients, groups: told.groups, signal });
-  if (answer?.id !== id) throw new Error(`todoist-comms: Comms didn't confirm the post to thread:${threadId}`);
+  // The client has checked the answer is this comment, at this thread; an answer without its index (a 2xx with no
+  // comment, which the client gives back as the post sent) shows nothing landed, as a DM's (spec Design 2).
+  if (!Number.isInteger(answer?.obj_index)) throw new Error(`todoist-comms: Comms didn't confirm the post to thread:${threadId}`);
   return { messageId: id };
 }

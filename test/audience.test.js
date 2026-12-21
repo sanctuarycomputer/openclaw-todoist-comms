@@ -16,9 +16,9 @@ const realRule = () =>
 const sorted = (a) => ({ recipients: [...a.recipients].sort(), groups: [...a.groups].sort() });
 
 test("N3 whatever the rule returns, the reply's audience is whole-number people, never the bot, never a marker, and the author", () => {
-  const stub = () => ({ recipients: [BOT, "1000004", 1000004, 2.5], groups: ["EVERYONE", "EVERYONE_IN_THREAD", "g1", "g1", 7], notifyAudience: "channel" });
+  const stub = () => ({ recipients: [BOT, "1000004", 1000004, "1000005", 2.5], groups: ["EVERYONE", "EVERYONE_IN_THREAD", "g1", "g1", 7], notifyAudience: "channel" });
   const got = replyAudience(item(), String(BOT), stub);
-  assert.deepEqual(got, { recipients: [1000004, OWNER], groups: ["g1"] }, "the author added; the rest cleaned");
+  assert.deepEqual(got, { recipients: [1000004, 1000005, OWNER], groups: ["g1"] }, "the author added; the rest cleaned");
   assert.ok(!("notifyAudience" in got), "the rule's broadcast is never carried on");
 });
 
@@ -41,7 +41,7 @@ test("A2 a trigger to named people and a group is answered to them, the author t
 });
 
 test("cleanAudience: numbers only, no bot, no marker, no repeat; lists that aren't lists are empty", () => {
-  assert.deepEqual(cleanAudience({ recipients: [1, "2", 2.5, null, BOT, 1, 0, -5, 2 ** 53], groups: ["a", "", 3, "EVERYONE", "EVERYONE_IN_THREAD", "a"] }, String(BOT)), { recipients: [1], groups: ["a"] });
+  assert.deepEqual(cleanAudience({ recipients: [1, "2", "2x", " 3", 2.5, null, BOT, String(BOT), 1, 0, -5, 2 ** 53], groups: ["a", "", 3, "EVERYONE", "EVERYONE_IN_THREAD", "a"] }, String(BOT)), { recipients: [1, 2], groups: ["a"] }, "a digit string is its number (spec Design 1)");
   assert.deepEqual(cleanAudience({ recipients: "1", groups: { 0: "a" } }, String(BOT)), { recipients: [], groups: [] });
   assert.deepEqual(cleanAudience(undefined, String(BOT)), { recipients: [], groups: [] });
 });
@@ -63,6 +63,7 @@ test("outboundAudience: defaults that are off, or name only the bot, give way to
 
 test("outboundAudience: a bot-made thread telling nobody goes to its participants; nobody at all is null", () => {
   assert.deepEqual(outboundAudience({ channel: null, thread: { creator: BOT, recipients: [], groups: [], participants: [BOT, 1000006] } }, String(BOT)), { recipients: [1000006], groups: [] });
+  assert.deepEqual(outboundAudience({ channel: null, thread: { creator: BOT, recipients: [], groups: ["g1"], participants: [BOT, 1000006] } }, String(BOT)), { recipients: [1000006], groups: [] }, "participants carry no groups");
   assert.deepEqual(outboundAudience({ channel: null, thread: { creator: BOT, recipients: [], groups: ["g1"], participants: [BOT] } }, String(BOT)), null);
   assert.equal(outboundAudience({ channel: null, thread: null }, String(BOT)), null);
 });

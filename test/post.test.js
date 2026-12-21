@@ -250,7 +250,7 @@ test("N1 postToThread refuses an audience of no person, the bot alone included, 
   const cases = [
     { recipients: [], groups: ["g1"] },
     { recipients: [BOT], groups: [] },
-    { recipients: ["1000003"], groups: [] },
+    { recipients: ["user-3", String(BOT)], groups: [] },
     { recipients: undefined, groups: undefined },
   ];
   for (const audience of cases) {
@@ -285,6 +285,24 @@ test("N1 postToThread: a bare cron failure alert is suppressed, unsent; a post t
   assert.deepEqual(s.events, [["own-post", messageId, 0]], "on the list before the request");
   await s.post();
   assert.equal(s.events.length, 1, "a reply's id is never recorded");
+});
+
+test("N1 postToThread: a post that can't be recorded is not sent; the refusals come before the alert check", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const s = threadSetup();
+  const failing = { add: async () => { throw new Error("disk full"); } };
+  await assert.rejects(s.post({ reply: false, ownPosts: failing }), /disk full/);
+  assert.equal(s.api.count("comments/add"), 0, "recorded first, or not sent");
+  const alert = '⚠️ Cron job "x" failed: boom';
+  await assert.rejects(s.post({ text: alert, policy: () => "disabled" }), /threads are off/, "off is refused, never quietly suppressed");
+  await assert.rejects(s.post({ text: alert, audience: { recipients: [], groups: [] } }), /needs a person to notify/);
+});
+
+test("N1 postToThread: an answer that doesn't show the comment landed (no obj_index) is refused, as a DM's", async () => {
+  const s = threadSetup();
+  s.api.over["comments/add"] = () => new Response("", { status: 200 });
+  await assert.rejects(s.post(), /didn't confirm the post to thread:/);
+  assert.equal(s.api.count("comments/add"), 1);
 });
 
 test("N1 the one addComment in src/ is postToThread's", () => {

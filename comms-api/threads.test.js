@@ -516,6 +516,9 @@ test("L4 the SDK is loaded through comms-sdk.js, whose static re-export the plug
   assert.match(client, /import\("\.\/comms-sdk\.js"\)/, "client.js loads the SDK lazily, by its relative file");
   assert.ok(!/@todoist\/comms-sdk/.test(client.replace(/^\s*(\/\/|\*).*$/gm, "")), "client.js names the package nowhere but comments");
   assert.match(shim, /^export \{ CommsApi \} from "@todoist\/comms-sdk";$/m);
+  // Its code is the package's re-exports and nothing else (576 task-1b TB1): replyRule is then the SDK's own function.
+  const code = shim.split("\n").filter((l) => l.trim() && !/^\s*\/\//.test(l));
+  assert.deepEqual(code, ['export { CommsApi } from "@todoist/comms-sdk";', 'export { getDefaultReplyRecipients } from "@todoist/comms-sdk";']);
 });
 
 test("576 B8 getChannel reads channels/getone through the SDK, and returns Comms' answer as sent", async () => {
@@ -541,6 +544,11 @@ test("576 N2 addComment refuses, unsent, a recipient that isn't a whole number o
     { recipients: [], groups: [""] },
     { recipients: [], groups: ["EVERYONE"] },
     { recipients: [], groups: ["EVERYONE_IN_THREAD"] },
+    // A good one first: every element is checked, not the first alone (task-1b TB2).
+    { recipients: [1000003, "1000004"], groups: [] },
+    { recipients: [1000003, 0], groups: [] },
+    { recipients: [], groups: ["g1", "EVERYONE"] },
+    { recipients: [], groups: ["g1", 2] },
   ];
   for (const opts of cases) {
     await assert.rejects(add(client, opts), { name: "TypeError" }, JSON.stringify(opts));
@@ -564,6 +572,11 @@ test("576 replyRule refuses an SDK without getDefaultReplyRecipients, and getCha
   const { CommsApi } = await import("./comms-sdk.js");
   const bare = setupWith({ loadSdk: async () => ({ CommsApi }) }, recorded("add-first"));
   await assert.rejects(bare.client.replyRule(), { name: "TypeError", message: /no getDefaultReplyRecipients/ });
+  const refused = setup(answer(200, { not: "a channel" }));
+  await assert.rejects(refused.client.getChannel(fixture("channel").request.query.id), /channels\/getone: the answer is not a channel/, "a 2xx the SDK can't read names what it isn't");
+  const aborted = setup(recorded("channel"));
+  await assert.rejects(aborted.client.getChannel(fixture("channel").request.query.id, AbortSignal.abort(new Error("caller gone"))), /caller gone/, "getChannel ends on its caller's abort");
+  assert.equal(aborted.calls.length, 0);
   const { client } = setup(answer(404, { error_code: 110, error_string: "no such channel" }));
   await assert.rejects(client.getChannel(fixture("channel").request.query.id), (err) => {
     assert.match(err.message, /channels\/getone/);
