@@ -860,3 +860,23 @@ test("TG6 a row gone from the list leaves the recheck times", async () => {
   await s.pollThreads();
   assert.deepEqual([...s.state.rechecks.keys()], [peerOf(1)]);
 });
+
+test("TG5 a cut-off the mark swallows: the loop stops before the next sweep, and the next poll starts after the cut row", async () => {
+  const budget = new AbortController();
+  const s = await setup(Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [idOf(n), threadWith({ creator: BOT, creator_name: "User A" })])));
+  s.deps.abortSignal = budget.signal;
+  s.api.over["threads/mark_read"] = (call) => {
+    if (call.body.thread_id === idOf(3)) budget.abort(new DOMException("the thread phase's budget", "TimeoutError"));
+    const t = s.api.threads[call.body.thread_id];
+    t.listed = false;
+    return { status: "ok" };
+  };
+  await s.pollThreads();
+  assert.deepEqual(getones(s), [1, 2, 3].map(idOf));
+  assert.equal(s.logs.length, 1, s.logs.join("\n"));
+  assert.match(s.logs[0], /: 3 thread sweeps left$/);
+  s.deps.abortSignal = undefined;
+  delete s.api.over["threads/mark_read"];
+  await s.pollThreads();
+  assert.deepEqual(getones(s).slice(3), [4, 5, 6].map(idOf));
+});
