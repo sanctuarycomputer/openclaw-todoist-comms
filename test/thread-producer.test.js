@@ -644,6 +644,7 @@ test("C22 the cap, round robin: 20 a poll, one 'left' line, the next poll starts
   assert.deepEqual(leftLines(s).length, 1);
   assert.match(leftLines(s)[0], /\b5 threads left/);
   assert.deepEqual(s.queued(), []);
+  assert.equal(s.api.count("comments/get"), 0, "a recheck reads comments only when the end has passed the cursor");
   s.clock.t += 61_000;
   await s.pollThreads();
   assert.deepEqual(getones(s).slice(20), [21, 22, 23, 24, 25, ...Array.from({ length: 15 }, (_, k) => k + 1)].map(idOf));
