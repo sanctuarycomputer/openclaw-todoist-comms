@@ -157,6 +157,7 @@ test("the opening post is an item: thread-post:<peer> at -1, no message id, name
   assert.deepEqual([s.cursor(1), s.cursor(2)], [-1, -1]);
   assert.deepEqual(s.api.threadMarked(), [[idOf(1), -1], [idOf(2), -1]], "marked read at -1 (the -1 probe)");
   assert.equal(s.api.count("comments/get"), 0, "nothing to read past the opening post");
+  assert.deepEqual(s.logs.filter((l) => l.includes(peerOf(2))), [], "the bot's own post is no item, so nothing is dropped or logged for it");
 });
 
 test("first sight is one batch: a comment read that fails queues nothing and leaves the thread at first sight", async () => {
