@@ -324,11 +324,11 @@ test("C25 a thread dead letter: getThread failing at every turn → ❌ by comme
   h.onMark(() => { turns = true; });
   await h.ladder();
   await h.until(() => h.threadItems()[0]?.state === "failed", "the dead letter");
-  await h.until(() => h.count("conversation_messages/add") >= 1, "the alert");
+  await h.until(() => h.deadLetters().length >= 1, "the dead-letter alert");
   assert.ok(lines(h.api).includes("add ❌ comment cm0"));
   assert.deepEqual(h.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[OWNER], []]], "one apology, to its author (comms-plugin-576)");
-  assert.equal(h.count("conversation_messages/add"), 1, JSON.stringify(h.api.posts().map((x) => x.content)));
-  assert.match(h.api.posts()[0].content, /they were told/);
+  assert.equal(h.deadLetters().length, 1, JSON.stringify(h.api.posts().map((x) => x.content)));
+  assert.match(h.deadLetters()[0].content, /they were told/);
 });
 
 test("a rejected dispatch takes the ladder: one dispatch per attempt, then the same dead letter, its apology posted", { skip }, async (t) => {
@@ -340,10 +340,10 @@ test("a rejected dispatch takes the ladder: one dispatch per attempt, then the s
   await h.ladder();
   await h.until(() => h.threadItems()[0]?.state === "failed", "the dead letter");
   // The apology is posted after the item is failed, and the alert after the apology: wait for the alert.
-  await h.until(() => h.count("conversation_messages/add") >= 1, "the alert");
+  await h.until(() => h.deadLetters().length >= 1, "the dead-letter alert");
   assert.equal(h.contexts.length, 6);
   assert.ok(lines(h.api).includes("add ❌ comment cm0"));
   assert.deepEqual(h.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[OWNER], []]], "one apology, to its author");
-  assert.equal(h.count("conversation_messages/add"), 1, JSON.stringify(h.api.posts().map((x) => x.content)));
-  assert.match(h.api.posts()[0].content, /they were told/);
+  assert.equal(h.deadLetters().length, 1, JSON.stringify(h.api.posts().map((x) => x.content)));
+  assert.match(h.deadLetters()[0].content, /they were told/);
 });

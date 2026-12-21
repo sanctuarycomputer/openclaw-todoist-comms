@@ -79,7 +79,7 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
   t.after(() => {
     stop();
     ended.abort();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); // a write stop() let finish (task-4 TG5)
   });
   const json = (name) => (existsSync(join(dir, name)) ? JSON.parse(readFileSync(join(dir, name), "utf8")) : {});
   const h = {
@@ -93,6 +93,10 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
     threadItems: () => h.items().filter((i) => i.kind === "thread"),
     cursor: () => json("cursors.json").threads?.[TPEER],
     count: (path) => api.calls.filter((c) => c.path === path).length,
+    /** The ids on the bot's own-posts list (src/own-posts.js): posts that are not a turn's reply. */
+    ownPosts: () => Object.keys(json("own-posts.json").posts ?? {}),
+    /** The dead-letter alerts sent to the ops DM, known by their own words: never another alert (a hung turn's). */
+    deadLetters: () => api.posts().filter((p) => /has given up on it/.test(p.content)),
     /** Waits until `ok()` holds, at most 10 s. */
     async until(ok, what) {
       for (const from = Date.now(); !ok(); await new Promise((r) => setTimeout(r, 10))) {
@@ -114,6 +118,9 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
         await h.until(() => item() && item().attempts > 0 && item().state !== "processing", "a settled attempt");
         if (item().state === "queued") {
           const next = item().nextAttemptAt;
+          // One more cycle first: the queue says queued before the consumer has let go of the turn, and a clock moved
+          // under a turn it still counts as running raises a hung-turn alert (task-4 TG1).
+          await h.cycles(1);
           h.clock.t = Math.max(h.clock.t, next + 1);
           await h.until(() => item().state !== "queued" || item().nextAttemptAt !== next, "the next attempt");
         }

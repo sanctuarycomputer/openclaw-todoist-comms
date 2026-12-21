@@ -30,6 +30,7 @@ test("A1 a thread mention is answered in its thread, to its author and the peopl
   assert.deepEqual([sorted(sent[0].recipients), sent[0].groups], [[OWNER, 1000004], ["g1"]]);
   assert.ok(lines(h.api).includes("add ✅ comment cm0"), lines(h.api).join("\n"));
   assert.equal(h.count("conversation_messages/add"), 0, "nothing in the owner's DM");
+  assert.ok(!h.ownPosts().includes(sent[0].id), "a reply, so a restart's probe can find it (task-4 TG2)");
   assertNeverWide(h.api);
 });
 
@@ -91,11 +92,12 @@ test("A5 a thread turn that never succeeds ends in an apology to its author alon
   });
   await h.ladder();
   await h.until(() => h.threadItems()[0]?.state === "failed", "the dead letter");
-  await h.until(() => h.count("conversation_messages/add") >= 1, "the alert");
+  await h.until(() => h.deadLetters().length >= 1, "the dead-letter alert");
   const sent = h.api.commentAdds();
   assert.equal(sent.length, 1, JSON.stringify(sent));
   assert.deepEqual([sent[0].recipients, sent[0].groups, sent[0].content], [[OWNER], [], APOLOGY], "the author alone, not the trigger's audience");
-  assert.match(h.api.posts()[0].content, /they were told/);
+  assert.ok(h.ownPosts().includes(sent[0].id), "the apology is not a reply: it is on the own-posts list");
+  assert.match(h.deadLetters()[0].content, /they were told/);
   assertNeverWide(h.api);
 });
 
@@ -106,9 +108,9 @@ test("A5 an apology that can't be posted leaves the alert saying nobody was told
   });
   await h.ladder();
   await h.until(() => h.threadItems()[0]?.state === "failed", "the dead letter");
-  await h.until(() => h.count("conversation_messages/add") >= 1, "the alert");
+  await h.until(() => h.deadLetters().length >= 1, "the dead-letter alert");
   assert.ok(h.count("comments/add") >= 1, "the apology was tried");
-  assert.doesNotMatch(h.api.posts()[0].content, /they were told/);
+  assert.doesNotMatch(h.deadLetters()[0].content, /they were told/);
 });
 
 test("M4 a turn whose context page comes back out of order logs the lost context, and still runs", { skip }, async (t) => {
@@ -135,10 +137,10 @@ test("A8 while threads are off nothing is posted: not a boot-recovery apology, n
   const orphan = queued({ state: "processing", attempts: 6, claimedAt: T0 - 60_000, messageId: "cm0", id: "thread-comment:cm0" });
   const boot = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "disabled" }, queue: { [orphan.id]: orphan } });
   await boot.until(() => boot.threadItems()[0]?.state === "failed", "the dead letter");
-  await boot.until(() => boot.count("conversation_messages/add") >= 1, "the alert");
+  await boot.until(() => boot.deadLetters().length >= 1, "the dead-letter alert");
   assert.ok(lines(boot.api).includes("add ❌ comment cm0"));
   assert.deepEqual(boot.api.commentAdds(), []);
-  assert.doesNotMatch(boot.api.posts()[0].content, /they were told/);
+  assert.doesNotMatch(boot.deadLetters()[0].content, /they were told/);
 
   let h;
   h = await start(t, {
@@ -174,11 +176,13 @@ test("A8 a config that can't be read when a block is posted counts as off: not s
 test("A9 a trigger with no person to tell is skipped before the agent runs: no dispatch, no comment", { skip }, async (t) => {
   const odd = queued({ senderId: "not-a-number" });
   const h = await start(t, {
-    threads: { [THREAD]: fresh() }, config: OPEN, queue: { [odd.id]: odd },
+    // Not listed unread: the producer never reads it, so any thread read is the turn's (task-4 TG3).
+    threads: { [THREAD]: fresh({ listed: false }) }, config: OPEN, queue: { [odd.id]: odd },
     loadSdk: () => import("../comms-api/comms-sdk.js"),
   });
   await h.until(() => h.threadItems()[0]?.state === "skipped", "the skip");
   assert.equal(h.threadItems()[0].reason, "no-audience");
   assert.equal(h.contexts.length, 0);
   assert.deepEqual(h.api.commentAdds(), []);
+  assert.deepEqual([h.count("threads/getone"), h.count("comments/get")], [0, 0], "skipped before the thread is read");
 });
