@@ -530,7 +530,10 @@ test("one log line per rule: a page with two drops of each kind gives four lines
   const drops = s.logs.filter((l) => /^dropped /.test(l));
   assert.equal(drops.length, 4, drops.join("\n"));
   for (const id of [AGENT, STRANGER, OWNER]) assert.ok(drops.some((l) => l.includes(String(id))), `${id}: ${drops.join("\n")}`);
-  assert.equal(drops.filter((l) => /^dropped 2 comment\(s\)/.test(l)).length, 2, drops.join("\n"));
+  const counted = drops.filter((l) => /^dropped 2 comment\(s\)/.test(l));
+  assert.equal(counted.length, 2, drops.join("\n"));
+  // task-4b TF1: two comments from one sender, and the counted line names that sender once.
+  assert.deepEqual(counted.map((l) => / from ([^:]+): /.exec(l)?.[1]), [String(STRANGER), String(OWNER)], drops.join("\n"));
   assert.ok(drops.some((l) => /muted/.test(l)), drops.join("\n"));
   for (const l of drops) assert.doesNotMatch(l, /secret/);
 });
