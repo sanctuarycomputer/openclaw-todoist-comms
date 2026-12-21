@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createTopLevelChannelConfigAdapter } from "openclaw/plugin-sdk/channel-config-helpers";
 import { channelEnabled } from "./flag.js";
 import { resolveLoopGuardConfig } from "./loop-breaker.js";
+import { allowEntry } from "./dms.js";
 
 export const SECTION_KEY = "todoist-comms";
 export const DEFAULT_ACCOUNT_ID = "default";
@@ -96,4 +97,27 @@ export function resolveRequireMention(account, groupId) {
   const wildcard = groups["*"];
   const v = exact?.requireMention ?? wildcard?.requireMention;
   return v === undefined ? true : Boolean(v);
+}
+
+/**
+ * The thread policy (contract comms-channel 1.1 §3): "open" or "allowlist" as given; absent or anything else is
+ * "disabled", so no thread item is read before a config names a policy.
+ */
+export function groupPolicyOf(account) {
+  const v = account?.config?.groupPolicy;
+  return v === "open" || v === "allowlist" ? v : "disabled";
+}
+
+/**
+ * Whether a thread sender may start a turn: under "open" anyone (groupAllowFrom is never read), under "allowlist"
+ * only an id in groupAllowFrom (read as the DM gate reads entries; absent or [] admits nobody), under "disabled" nobody.
+ */
+export function groupAdmits(account, senderId) {
+  const policy = groupPolicyOf(account);
+  if (policy === "open") return true;
+  if (policy !== "allowlist") return false;
+  const list = account.config.groupAllowFrom;
+  if (!Array.isArray(list)) return false;
+  const sender = allowEntry(senderId);
+  return sender !== null && list.some((v) => allowEntry(v) === sender);
 }

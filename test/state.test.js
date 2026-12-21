@@ -179,3 +179,20 @@ test("510: resetCursor moves a cursor down only, only to an integer from -1 up, 
   assert.equal(await held.resetCursor("conversations", "p", 0), false);
   assert.equal(JSON.parse(readFileSync(bad, "utf8")).conversations.p, "x");
 });
+
+test("C24 (555): a threads field that is not a plain object reads as empty with one log line; conversations kept, a thread cursor saved", async () => {
+  for (const threads of ["x", [3], 5]) {
+    const path = freshPath();
+    writeFileSync(path, JSON.stringify({ conversations: { p: 3 }, threads }));
+    const logs = [];
+    const store = createCursorStore(path, { log: (m) => logs.push(m) });
+    await store.load(T0);
+    assert.equal(logs.length, 1, JSON.stringify(threads));
+    assert.match(logs[0], /threads/);
+    assert.equal(existsSync(`${path}.corrupt-${T0}`), false, "the file is not quarantined");
+    assert.equal(store.getCursor("conversations", "p"), 3);
+    assert.equal(store.isFirstSight("threads", "t"), true);
+    assert.equal(await store.setCursor("threads", "t", 4), true);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { threads: { t: 4 }, conversations: { p: 3 } });
+  }
+});

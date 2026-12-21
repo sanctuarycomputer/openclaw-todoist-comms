@@ -311,3 +311,33 @@ test("probe: a conversation that is no longer the owner's DM is not read; the it
 });
 
 test("the peer in a fixture's DM is the one these tests use", () => assert.equal(toPeer(DM.id), PEER));
+
+// ---------------------------------------------------------------- comms-plugin-555: thread items
+
+const threadItem = (over = {}) => ({
+  id: "thread-comment:cmt1", kind: "thread", peerId: `thread:${peerOf(1)}`, threadId: peerOf(1), channelId: peerOf(901),
+  messageId: "cmt1", objIndex: 0, senderId: OWNER, senderName: "User B", content: "hi", postedTs: T0 / 1000 - 60,
+  firstSightBacklog: false, state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: T0, ...over,
+});
+const threadPost = () => threadItem({ id: `thread-post:${peerOf(1)}`, messageId: null, objIndex: -1 });
+const bodies = (api) => api.calls.filter((c) => c.path.startsWith("reactions/")).map((c) => c.body);
+
+test("C11 react: a thread comment by comment_id, an opening post by its base58 thread_id, a DM by message_id", async () => {
+  const s = await setup();
+  await s.posters.react(threadItem(), "add", "⏳");
+  await s.posters.react(threadPost(), "remove", "⏳");
+  await s.posters.react(item(1), "add", "✅");
+  assert.deepEqual(bodies(s.api), [
+    { comment_id: "cmt1", reaction: "⏳" },
+    { thread_id: idOf(1), reaction: "⏳" },
+    { message_id: idOf(1), reaction: "✅" },
+  ]);
+  assert.deepEqual(s.logs, []);
+});
+
+test("C29 apology for a thread item is a rejected promise and no Comms call; probe of one resolves false with no read", async () => {
+  const s = await setup();
+  await assert.rejects(s.posters.apology(threadItem(), "sorry"), /no thread replies before comms-plugin-576/);
+  assert.equal(await s.posters.probe(threadItem({ claimedAt: T0 })), false);
+  assert.deepEqual(s.api.calls, []);
+});

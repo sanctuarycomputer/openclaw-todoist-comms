@@ -141,12 +141,6 @@
               "properties": {
                 "requireMention": {
                   "type": "boolean"
-                },
-                "enabled": {
-                  "type": "boolean"
-                },
-                "systemPrompt": {
-                  "type": "string"
                 }
               }
             }

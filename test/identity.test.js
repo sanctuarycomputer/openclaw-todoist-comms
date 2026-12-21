@@ -208,7 +208,11 @@ test("485: every call goes through the client: fetch is only ever handed to crea
 test("485: the Twist client is gone", async () => {
   await assert.rejects(import("../src/twist-client.js"), { code: "ERR_MODULE_NOT_FOUND" });
   const read = [...readdirSync(new URL("src/", root)).map((f) => `src/${f}`), "index.js", "setup-entry.js", "configured-state.js"].map(text).join("\n");
-  assert.doesNotMatch(read, /api\.twist\.com|markThreadRead|threads\/get|comments\/get/);
+  // comms-plugin-555: markThreadRead, threads/get and comments/get are Comms' own thread calls now, so the rule names
+  // only what is Twist's: its API host and its client module.
+  const TWIST = /api\.twist\.com|twist-client/;
+  assert.doesNotMatch(read, TWIST);
+  for (const sample of ["const BASE = \"https://api.twist.com/x\";", "import \"./twist-client.js\";"]) assert.match(sample, TWIST, sample);
 });
 
 test("485: the README says what 0.1.0 does", () => {

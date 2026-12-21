@@ -6,13 +6,28 @@
 // Cursor = refetch bound only. Invariant: it advances only after the enqueue batch is durably persisted, so nothing
 // below a cursor is un-enqueued.
 import { toPeer } from "../comms-api/ids.js";
-import { newInboundItems, advanceCursor } from "./routing.js";
+import { newInboundItems, advanceCursor, isSelfAuthored, contentMentionsBot } from "./routing.js";
 import { named } from "./dms.js";
-import { PAGE_SIZE, readForward, readNewest } from "./pages.js";
+import { PAGE_SIZE, readCommentsForward, readForward, readNewest } from "./pages.js";
 
 // Bound on how much history one poll walks per conversation. A truncated poll is not lossy: the cursor only advances
 // over pages that were fetched and enqueued, so the next poll resumes exactly where this one stopped.
 export const MAX_PAGES_PER_POLL = 10;
+
+// ---- threads (comms-plugin-555): limits of the thread phase, and the state that outlives each cycle's producer ----
+export const MAX_THREADS_PER_POLL = 20;
+/** A row still listed at -1 after its mark is read again at most this often (spec Design 3's backstop). */
+export const RECHECK_MENTIONED_MS = 60_000;
+export const RECHECK_QUIET_MS = 600_000;
+/** The thread list failing, and the "threads left" line: at most one line per this long. */
+export const LIST_LOG_MS = 600_000;
+/** A listed thread that answers 404: at most one line per thread per this long. */
+export const GONE_LOG_MS = 3_600_000;
+
+/** Made once by the monitor and handed to every cycle's producer: the round robin's place, rechecks, log limits. */
+export function createThreadState() {
+  return { last: null, rechecks: new Map(), logged: new Map() };
+}
 
 // Link previews share the attachments list; only files count. A number only, so queue.json never holds a file name or link.
 const fileCount = (attachments) => (Array.isArray(attachments) ? attachments.filter((a) => typeof a?.file_name === "string" && a.file_size != null).length : 0);
@@ -28,8 +43,11 @@ const fileCount = (attachments) => (Array.isArray(attachments) ? attachments.fil
  *   Best-effort "we've seen you" side effect, fired once per newly-enqueued, non-backlog item right after its batch
  *   is durably persisted, so the ⏳ a person waits for doesn't depend on queue depth. The injected implementation
  *   decides which items get a reaction. Defaults to a no-op.
+ * @param {{ policy: () => string, admits: (senderId: number) => boolean, mentionRequired: (channelPeer: string) => boolean,
+ *   state: ReturnType<typeof createThreadState> }} [deps.threads] the thread rules, as the monitor reads them each cycle;
+ *   omitted = pollThreads reads nothing (comms-plugin-555)
  */
-export function createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal, dms, admits, reports, botSenders, mutes, fastAck = async () => {} }) {
+export function createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal, dms, admits, reports, botSenders, mutes, fastAck = async () => {}, threads = null }) {
   const isBacklog = (firstSight, postedTs) => firstSight && !(typeof postedTs === "number" && postedTs >= freshSinceTs);
   /** A call cut off by this poll's own signal: the client rejects it with the signal's reason (comms-api/client.js). */
   const isCutOff = (err) => abortSignal?.aborted === true && err === abortSignal.reason;
@@ -80,8 +98,8 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
    * Acks are awaited in order: a burst of reaction calls is what a rate limiter punishes. Each one is contained, and
    * the loop checks the abort signal, because on shutdown the items are already durable.
    */
-  async function enqueueAcked(items, member) {
-    const fresh = (await answerable(items, member)).filter((it) => !queue.has(it.id));
+  async function enqueueAcked(items, member, keep = (its) => answerable(its, member)) {
+    const fresh = (await keep(items)).filter((it) => !queue.has(it.id));
     await queue.enqueueAll(fresh, now());
     // Unconditionally, including when we added nothing. The caller advances the cursor right after this returns, and
     // when two sweeps overlap (a cycle past its deadline still winding down) "we added nothing" can mean "the other
@@ -224,6 +242,254 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
     return 0;
   }
 
+  // ---------------------------------------------------------------- threads (comms-plugin-555)
+  //
+  // A thread's cursor is the last obj_index taken, the opening post -1 (540 T1, T10). Thread and channel ids stay base58
+  // in the client calls; what is queued, stored or logged carries their hex peers (contract comms-channel 1.1 §4).
+
+  /** One line per `key` per `everyMs`, kept in the thread state so it outlives this cycle's producer. */
+  function logLimited(key, everyMs, line) {
+    const at = threads.state.logged.get(key);
+    if (at !== undefined && now() - at < everyMs) return;
+    threads.state.logged.set(key, now());
+    log(line);
+  }
+
+  /**
+   * What is never answered in a thread is dropped before it is queued (spec Design 5), in this order: a bot sender, a
+   * sender the policy does not admit, a missing mention where the channel requires one, a muted thread. The cursor
+   * moves over every drop (the caller advances over the raw page). The policy itself was asked before any read.
+   */
+  async function answerableInThread(items, channelPeer) {
+    if (!items.length) return items;
+    await botSenders.prime(items.map((it) => it.senderId), abortSignal);
+    const needsMention = threads.mentionRequired(channelPeer);
+    const notAllowed = [];
+    const unmentioned = [];
+    const kept = items.filter((it) => {
+      if (botSenders.isBot(it.senderId)) {
+        botSenders.noteDropped(it); // its own line, limited per sender
+        return false;
+      }
+      if (!threads.admits(it.senderId)) {
+        notAllowed.push(it.senderId);
+        return false;
+      }
+      if (needsMention && !contentMentionsBot(it.content, botUserId)) {
+        unmentioned.push(it.senderId);
+        return false;
+      }
+      if (mutes?.isMuted(it.peerId)) {
+        mutes.noteDropped(it); // its own line, limited per thread
+        return false;
+      }
+      return true;
+    });
+    // One line per rule per page, with a count and the sender ids, never the text (as the DM rules).
+    for (const [ids, why] of [[notAllowed, "not admitted by groupPolicy"], [unmentioned, "no @mention of the bot"]]) {
+      if (ids.length) log(`dropped ${ids.length} comment(s) in ${items[0].peerId} from ${[...new Set(ids)].join(", ")}: ${why}`);
+    }
+    return kept;
+  }
+
+  async function sweepThread(row) {
+    const threadId = row?.thread_id;
+    const peer = toPeer(threadId);
+    const channelPeer = toPeer(row.channel_id);
+    const cursor = cursors.getCursor("threads", peer);
+    if (cursor === "bad") {
+      log(`thread:${peer} is not read: its cursor in the cursor file is not an integer from -1 up`);
+      return;
+    }
+    const firstSight = cursors.isFirstSight("threads", peer);
+    let at = firstSight ? null : cursor;
+
+    /** Mark read where the sweep ended, -1 included (the -1 probe); a listed thread is unread, so it is sent again. */
+    async function markRead() {
+      if (at === null) return;
+      try {
+        await client.markThreadRead(threadId, at, abortSignal);
+      } catch (err) {
+        if (!isCutOff(err)) log(`thread:${peer} could not be marked read at ${at}: ${String(err)}`);
+      }
+    }
+
+    const policy = threads.policy();
+    try {
+      if (policy !== "open" && policy !== "allowlist") {
+        // Disabled reads no comment: the cursor goes to the thread's end, so only what is posted after a policy opens is read.
+        const last = (await client.getThread(threadId, abortSignal))?.last_obj_index;
+        if (!Number.isInteger(last) || last < -1) throw new Error(`thread:${peer} has no last_obj_index`);
+        if (firstSight || last > at) {
+          await cursors.setCursor("threads", peer, last);
+          at = last;
+        }
+        return;
+      }
+      const withId = (raw) => {
+        if (typeof raw.id !== "string" || raw.id === "") throw new Error(`the comment at ${raw.obj_index} has no id`);
+        return raw;
+      };
+      const base = { kind: "thread", peerId: `thread:${peer}`, threadId: peer, channelId: channelPeer };
+      const toItem = (raw) => ({
+        id: `thread-comment:${raw.id}`, ...base,
+        messageId: raw.id, objIndex: raw.obj_index,
+        senderId: raw.creator, senderName: raw.creator_name ?? String(raw.creator),
+        content: raw.content ?? "", attachmentCount: fileCount(raw.attachments), postedTs: raw.posted_ts ?? 0,
+        firstSightBacklog: isBacklog(firstSight, raw.posted_ts),
+        state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: now(),
+      });
+      const keep = (its) => answerableInThread(its, channelPeer);
+
+      if (firstSight) {
+        // One batch: the opening post and the newest page of comments are queued together before the cursor moves.
+        const thread = await client.getThread(threadId, abortSignal);
+        const last = thread?.last_obj_index;
+        if (!Number.isInteger(last) || last < -1) throw new Error(`thread:${peer} has no last_obj_index`);
+        const items = [];
+        if (!isSelfAuthored(thread.creator, botUserId) && thread.system_message == null) {
+          items.push({
+            id: `thread-post:${peer}`, ...base,
+            messageId: null, objIndex: -1,
+            senderId: thread.creator,
+            senderName: thread.creator_name ?? (await botSenders.nameOf?.(thread.creator)) ?? String(thread.creator),
+            content: thread.content ?? "", attachmentCount: fileCount(thread.attachments), postedTs: thread.posted_ts ?? 0,
+            firstSightBacklog: isBacklog(true, thread.posted_ts),
+            state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: now(),
+          });
+        }
+        let rows = [];
+        if (last >= 0) {
+          const page = await readCommentsForward(client, threadId, Math.max(0, last - (PAGE_SIZE - 1)), abortSignal);
+          if (!page.inOrder) {
+            logLimited(`order:${peer}`, LIST_LOG_MS, `thread:${peer}: its newest comments came out of order: read again next poll`);
+            return;
+          }
+          rows = page.rows;
+          logGaps(peer, page.gaps);
+        }
+        items.push(...newInboundItems(rows, -1, botUserId).map(withId).map(toItem));
+        await enqueueAcked(items, null, keep);
+        const next = advanceCursor(-1, rows);
+        await cursors.setCursor("threads", peer, next);
+        at = next;
+        return;
+      }
+
+      // A row still listed at -1 after its cursor was set is a recheck (spec Design 3's backstop): the thread is asked
+      // for its end, and comments are read only when the end has passed the cursor.
+      if (row.obj_index === -1) {
+        const last = (await client.getThread(threadId, abortSignal))?.last_obj_index;
+        if (!Number.isInteger(last) || last < -1) throw new Error(`thread:${peer} has no last_obj_index`);
+        if (last <= at) return;
+      }
+
+      for (let page = 0; page < MAX_PAGES_PER_POLL; page++) {
+        const { rows, gaps, inOrder } = await readCommentsForward(client, threadId, at + 1, abortSignal);
+        if (!inOrder) {
+          logLimited(`order:${peer}`, LIST_LOG_MS, `thread:${peer}: comments from ${at + 1} came out of order: read again next poll`);
+          return;
+        }
+        if (rows.length === 0) return;
+        await enqueueAcked(newInboundItems(rows, at, botUserId).map(withId).map(toItem), null, keep);
+        const next = advanceCursor(at, rows);
+        await cursors.setCursor("threads", peer, next);
+        at = next;
+        logGaps(peer, gaps);
+        if (rows.length < PAGE_SIZE) return;
+      }
+      log(`thread:${peer} hit the ${MAX_PAGES_PER_POLL}-page cap at cursor ${at}: resuming next poll`);
+    } catch (err) {
+      // A sweep that threw sends no mark: the thread stays listed and is read again, and a thread gone since (404 on
+      // every call, 540 T9) is not sent a mark, nor logged for it, every poll.
+      at = null;
+      throw err;
+    } finally {
+      await markRead();
+    }
+  }
+
+  /** Comments Comms no longer has: logged, never posted (the DM reports name a DM's person). */
+  function logGaps(peer, gaps) {
+    if (gaps.length) log(`thread:${peer}: comments missing at ${gaps.map((g) => (g.from === g.to ? g.from : `${g.from}-${g.to}`)).join(", ")}`);
+  }
+
+  /** A row's place in the round robin: its thread peer, or its id as given after every peer when it is not one. */
+  function rowKey(row) {
+    try {
+      return toPeer(row?.thread_id);
+    } catch {
+      return `~${String(row?.thread_id)}`;
+    }
+  }
+
+  /**
+   * Whether a row is due. Only a row listed at -1 whose cursor is already set waits: it is the backstop of spec Design
+   * 3, rechecked at most once a RECHECK_MENTIONED_MS while it has direct_mention, else once a RECHECK_QUIET_MS, timed
+   * from its last sweep. A check that failed or was cut counts as the check (the time is kept when a sweep starts), so
+   * a row that answers 404 or hangs is not asked every poll; after one such check a quiet row may wait twice the time.
+   */
+  function isDue(row, key) {
+    if (row?.obj_index !== -1) return true;
+    if (!Number.isInteger(cursors.getCursor("threads", key))) return true;
+    const last = threads.state.rechecks.get(key);
+    if (!last) return true;
+    return now() - last.at >= (row.direct_mention === true ? RECHECK_MENTIONED_MS : RECHECK_QUIET_MS);
+  }
+
+  /**
+   * The listed rows in sweep order: by thread peer, starting after the one swept last (threads.state.last), wrapping
+   * round; a row waiting for its recheck is passed over and takes no place.
+   */
+  function sweepOrder(rows) {
+    const keyed = rows.map((row) => ({ row, key: rowKey(row) })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const listed = new Set(keyed.map((k) => k.key));
+    for (const key of threads.state.rechecks.keys()) if (!listed.has(key)) threads.state.rechecks.delete(key);
+    const last = threads.state.last;
+    const after = last === null ? 0 : keyed.findIndex((k) => k.key > last);
+    const start = after === -1 ? 0 : after;
+    return [...keyed.slice(start), ...keyed.slice(0, start)].filter(({ row, key }) => isDue(row, key));
+  }
+
+  /**
+   * Sweep the due rows, at most MAX_THREADS_PER_POLL, until the signal fires. A row counts as taken when its sweep
+   * starts, so one the budget cuts is not first again. → the sweeps cut off or never started
+   */
+  async function sweepThreads(rows) {
+    const due = sweepOrder(rows);
+    const take = due.slice(0, MAX_THREADS_PER_POLL);
+    const leftOver = due.length - take.length;
+    for (let i = 0; i < take.length; i++) {
+      if (abortSignal?.aborted) return take.length - i;
+      const { row, key } = take[i];
+      threads.state.last = key;
+      threads.state.rechecks.set(key, { at: now(), mentioned: row?.direct_mention === true });
+      try {
+        await sweepThread(row);
+      } catch (err) {
+        if (isCutOff(err)) return take.length - i;
+        if (err?.status === 404) {
+          logLimited(`gone:${row?.thread_id}`, GONE_LOG_MS, `thread ${threadName(row?.thread_id)} is listed unread but answers 404 (deleted since): skipped`);
+        } else {
+          // At most one line per thread per LIST_LOG_MS: a thread that cannot heal (a comment with no id) stays listed.
+          logLimited(`failed:${row?.thread_id}`, LIST_LOG_MS, `thread ${threadName(row?.thread_id)} was not swept: ${String(err)}`);
+        }
+      }
+    }
+    // A cut the last mark swallowed ends the loop by itself: the stop line is the phase's one line then (TH2).
+    if (leftOver > 0 && !abortSignal?.aborted) logLimited("left", LIST_LOG_MS, `${leftOver} ${leftOver === 1 ? "thread" : "threads"} left for the next poll (at most ${MAX_THREADS_PER_POLL} a poll)`);
+    return 0;
+  }
+
+  /** A thread named by its peer, or as given when it is not an id Comms makes. */
+  function threadName(id) {
+    try {
+      return `thread:${toPeer(id)}`;
+    } catch {
+      return `"${String(id).slice(0, 40)}" (not a thread id)`;
+    }
+  }
+
   return {
     /**
      * One sweep of the unread conversations. Once the signal has fired, no further sweep starts, no gap is posted
@@ -242,5 +508,29 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
       if (abortSignal?.aborted) return stopPoll(`${left} conversation ${left === 1 ? "sweep" : "sweeps"} left`);
       await reports.retryGaps();
     },
+
+    /**
+     * One sweep of the unread threads (comms-plugin-555), after the DM tick. Once the signal fires, no further sweep
+     * starts and the phase logs one line; a cut sweep moves no cursor past what it had queued.
+     */
+    async pollThreads() {
+      if (!threads) return;
+      let rows;
+      try {
+        rows = await client.getUnreadThreads(abortSignal);
+      } catch (err) {
+        if (isCutOff(err)) return stopThreads("unread threads not read");
+        // Contained (spec Design 1): a 5xx after the ladder, an SDK refusal, the package missing. DMs go on.
+        logLimited(`list:${String(err)}`, LIST_LOG_MS, `the unread threads could not be read: ${String(err)}`);
+        return;
+      }
+      const left = await sweepThreads(Array.isArray(rows) ? rows : []);
+      if (abortSignal?.aborted) stopThreads(`${left} thread ${left === 1 ? "sweep" : "sweeps"} left`);
+    },
   };
+
+  /** The thread phase's one line once its signal has fired: its budget, the cycle's deadline, or shutdown. */
+  function stopThreads(left) {
+    log(`thread phase stopped (${String(abortSignal.reason)}): ${left}`);
+  }
 }

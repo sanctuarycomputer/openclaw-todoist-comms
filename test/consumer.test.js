@@ -41,7 +41,7 @@ function baseItem(id, over = {}) {
     firstSightBacklog: false, state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: T0, ...over,
   };
 }
-async function harness({ items = [], clock = { t: T0 }, runTurn, probe, classifyPeer, admission, queue: sharedQueue, inFlight, calls: sharedCalls, isBotSender, isMuted, loopBreaker, log = () => {} } = {}) {
+async function harness({ items = [], clock = { t: T0 }, runTurn, probe, classifyPeer, admission, queue: sharedQueue, inFlight, calls: sharedCalls, isBotSender, isMuted, loopBreaker, threadNeedsMention, log = () => {} } = {}) {
   const dir = tempDir("twistc-");
   const queue = sharedQueue ?? createQueueStore(join(dir, "queue.json"));
   if (!sharedQueue) await queue.load();
@@ -53,6 +53,7 @@ async function harness({ items = [], clock = { t: T0 }, runTurn, probe, classify
     ...(isBotSender ? { isBotSender } : {}),
     ...(isMuted ? { isMuted } : {}),
     ...(loopBreaker ? { loopBreaker } : {}),
+    ...(threadNeedsMention ? { threadNeedsMention } : {}),
     classifyPeer: classifyPeer ?? (async () => "groupdm"),
     admission: admission ?? (async () => ({ admit: true, admission: "dispatch", commandAuthorized: false })),
     runTurn: runTurn ?? (async (item) => { calls.turns.push(item.id); }),
@@ -807,4 +808,79 @@ test("507: a retried empty skip adds no reaction", async () => {
   assert.deepEqual(calls.turns, []);
   assert.deepEqual(calls.reacts.filter((r) => r[1] !== "remove" || r[0] !== "conv-msg:old" || r[2] !== "⏳"), []);
   assert.ok(calls.reacts.length >= 1, "the old item's ⏳ is removed");
+});
+
+// ---------------------------------------------------------------- comms-plugin-555: thread items
+
+const PEER_HEX = (n) => `0000000000007000a${String(n).padStart(15, "0")}`;
+const threadItem = (id, over = {}) => baseItem(id, { kind: "thread", peerId: `thread:${PEER_HEX(1)}`, threadId: PEER_HEX(1), channelId: PEER_HEX(901), messageId: id.split(":")[1], ...over });
+
+test("C8 a thread loop trips the breaker: the third turn is skipped muted, the file mutes the thread, the wake names it", async () => {
+  const { createLoopBreaker } = await import("../src/loop-breaker.js");
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const dir = tempDir("twistc-");
+  const clock = { t: T0 };
+  const mutes = createMuteList({ path: join(dir, "comms-muted.json"), log: () => {}, now: () => clock.t });
+  const wakes = [];
+  const loopBreaker = createLoopBreaker({
+    mutes, notify: async () => ({ kind: "conv", messageId: "m1" }), config: { enabled: true, maxTurns: 2, windowMinutes: 10, muteHours: 6 },
+    log: () => {}, now: () => clock.t, env: { OPENCLAW_STATE_DIR: dir }, appendWake: (row) => { wakes.push(row); return true; }, failureSink: () => {},
+  });
+  const items = [1, 2, 3].map((n) => threadItem(`thread-comment:c${n}`, { objIndex: n }));
+  const { queue, consumer, calls } = await harness({ items, loopBreaker, isMuted: (item) => mutes.isMuted(item.peerId) });
+  for (let i = 0; i < 4; i++) { await drain(consumer); clock.t += 1000; }
+  assert.deepEqual(calls.turns, ["thread-comment:c1", "thread-comment:c2"]);
+  assert.equal(queue.get("thread-comment:c3").reason, "muted");
+  const file = JSON.parse(readFileSync(join(dir, "comms-muted.json"), "utf8"));
+  assert.equal(file.threads[PEER_HEX(1)].by, "comms-loop-breaker");
+  assert.equal(file.threads[PEER_HEX(1)].kind, "thread");
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0].subject, `comms:thread:${PEER_HEX(1)}`);
+  assert.deepEqual(wakes[0].facts.lever_args, { channel: "comms", thread: PEER_HEX(1) });
+  assert.ok(readdirSync(dir).length > 0);
+});
+
+test("threadNeedsMention false keeps an unmentioned thread item, at syncSkipReason and at the policy", async () => {
+  const quiet = threadItem("thread-comment:q1", { content: "no mention" });
+  assert.equal(syncSkipReason(quiet, T0, BOT), "no-mention");
+  assert.equal(syncSkipReason(quiet, T0, BOT, () => false, () => false, () => false), null);
+  assert.equal(syncSkipReason(quiet, T0, BOT, () => false, () => false, () => true), "no-mention");
+  const { queue, consumer, calls } = await harness({ items: [quiet], threadNeedsMention: (item) => item.kind !== "thread" });
+  await drain(consumer);
+  assert.deepEqual(calls.turns, ["thread-comment:q1"]);
+  assert.equal(queue.get("thread-comment:q1").state, "done");
+  const kept = await harness({ items: [threadItem("thread-comment:q2", { content: "no mention" })] });
+  await drain(kept.consumer);
+  assert.equal(kept.queue.get("thread-comment:q2").reason, "no-mention", "the default still needs the mention");
+});
+
+test("a group DM still needs its mention whatever threadNeedsMention says", async () => {
+  const { queue, consumer, calls } = await harness({ items: [baseItem("conv-msg:7", { content: "no mention here" })], threadNeedsMention: () => false });
+  await drain(consumer);
+  assert.equal(queue.get("conv-msg:7").reason, "no-mention");
+  assert.deepEqual(calls.turns, []);
+});
+
+test("an error with skipReason is settled at once: skipped with that reason, ⏳ removed, no ❌, apology or alert, not retried", async () => {
+  const clock = { t: T0 };
+  let runs = 0;
+  const { queue, consumer, calls } = await harness({
+    clock, items: [threadItem("thread-comment:s1")],
+    runTurn: async () => { runs++; throw Object.assign(new Error("thread answer not posted: replies come with comms-plugin-576"), { skipReason: "no-thread-replies" }); },
+  });
+  await drain(consumer);
+  clock.t += 2 * 3600_000;
+  await drain(consumer);
+  assert.equal(runs, 1);
+  const done = queue.get("thread-comment:s1");
+  assert.deepEqual([done.state, done.reason], ["skipped", "no-thread-replies"]);
+  assert.deepEqual(calls.reacts.map((r) => `${r[1]}:${r[2]}`), ["add:⏳", "remove:⏳"]);
+  assert.deepEqual([calls.alerts, calls.replies], [[], []]);
+});
+
+test("C25 the thread dead letter's alert does not say they were told; a DM's still does", async () => {
+  const { deadLetterAlertText } = await import("../src/consumer.js");
+  assert.doesNotMatch(deadLetterAlertText(threadItem("thread-comment:d1"), 6, "boom"), /they were told/);
+  assert.match(deadLetterAlertText(threadItem("thread-comment:d1"), 6, "boom"), /thread/);
+  assert.match(deadLetterAlertText(baseItem("conv-msg:d2"), 6, "boom"), /they were told/);
 });

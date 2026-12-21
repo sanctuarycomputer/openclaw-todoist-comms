@@ -6,6 +6,10 @@ import { replyLanded } from "./own-posts.js";
 import { readNewest } from "./pages.js";
 import { assertOwnersDm, postToComms } from "./post.js";
 import { resolveOutboundTarget } from "./routing.js";
+import { fromPeer } from "../comms-api/ids.js";
+
+/** Until comms-plugin-576 nothing is posted to a thread: not an answer, not an apology. */
+const NO_THREAD_POSTS = "todoist-comms: no thread replies before comms-plugin-576";
 
 /**
  * @param {object} deps
@@ -43,15 +47,24 @@ export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo
   return {
     alert,
     critical,
-    /** Tells the sender, in place, that their message won't be answered. */
-    apology: (item, text) => send(item.conversationId, text, { reply: false }),
+    /** Tells the sender, in place, that their message won't be answered. Never in a thread until 576. */
+    apology: (item, text) => (item.kind === "thread" ? Promise.reject(new Error(NO_THREAD_POSTS)) : send(item.conversationId, text, { reply: false })),
     /** A turn's answer. */
     reply: (peer, text) => send(peer, text, { reply: true }),
 
-    /** Add or remove an emoji on the item's message. Best effort: a reaction must never fail, and so repeat, a turn. */
+    /**
+     * Add or remove an emoji on the item's message: a DM's by message id, a thread comment by comment id, an opening
+     * post by its thread (comms-plugin-555; 540 T8). Best effort: a reaction must never fail, and so repeat, a turn.
+     */
     async react(item, verb, reaction, signal = stopped) {
-      const target = { messageId: item.messageId, reaction };
       try {
+        if (item.kind === "thread") {
+          const target = item.messageId == null ? { threadId: fromPeer(item.threadId), reaction } : { commentId: item.messageId, reaction };
+          if (verb === "add") await client.addThreadReaction(target, signal);
+          else await client.removeThreadReaction(target, signal);
+          return;
+        }
+        const target = { messageId: item.messageId, reaction };
         if (verb === "add") await client.addReaction(target, signal);
         else await client.removeReaction(target, signal);
       } catch (err) {
@@ -61,9 +74,10 @@ export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo
 
     /**
      * Boot recovery: was this item answered before the process died? Throws when that can't be read, and the item is then
-     * answered again. Recovery runs once per process, so a stop doesn't cut its reads short.
+     * answered again. Recovery runs once per process, so a stop doesn't cut its reads short. A thread item was never
+     * answered (no thread replies before 576), so it is false with no read.
      */
-    probe: async (item) => replyLanded(await recent(item.conversationId), {
+    probe: async (item) => item.kind === "thread" ? false : replyLanded(await recent(item.conversationId), {
       claimedAt: item.claimedAt,
       // Only the index kept for this claim: one from an earlier attempt sits below that attempt's own posts.
       after: item.turnStart && item.turnStart.claimedAt === item.claimedAt ? item.turnStart.objIndex : undefined,
