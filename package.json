@@ -15,7 +15,7 @@
   "keywords": ["openclaw", "openclaw-plugin", "openclaw-channel", "todoist", "comms", "chatops"],
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "scripts": {
     "test": "node --test"
@@ -49,5 +49,8 @@
   },
   "peerDependencies": {
     "openclaw": ">=2026.6.6"
+  },
+  "dependencies": {
+    "@todoist/comms-sdk": "7.1.0"
   }
 }
