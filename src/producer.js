@@ -43,6 +43,9 @@ const fileCount = (attachments) => (Array.isArray(attachments) ? attachments.fil
  *   Best-effort "we've seen you" side effect, fired once per newly-enqueued, non-backlog item right after its batch
  *   is durably persisted, so the ⏳ a person waits for doesn't depend on queue depth. The injected implementation
  *   decides which items get a reaction. Defaults to a no-op.
+ * @param {{ policy: () => string, admits: (senderId: number) => boolean, mentionRequired: (channelPeer: string) => boolean,
+ *   state: ReturnType<typeof createThreadState> }} [deps.threads] the thread rules, as the monitor reads them each cycle;
+ *   omitted = pollThreads reads nothing (comms-plugin-555)
  */
 export function createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal, dms, admits, reports, botSenders, mutes, fastAck = async () => {}, threads = null }) {
   const isBacklog = (firstSight, postedTs) => firstSight && !(typeof postedTs === "number" && postedTs >= freshSinceTs);
@@ -239,7 +242,6 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
     return 0;
   }
 
-
   // ---------------------------------------------------------------- threads (comms-plugin-555)
   //
   // A thread's cursor is the last obj_index taken, the opening post -1 (540 T1, T10). Thread and channel ids stay base58
@@ -328,7 +330,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         if (last >= 0) {
           const page = await readCommentsForward(client, threadId, Math.max(0, last - (PAGE_SIZE - 1)), abortSignal);
           if (!page.inOrder) {
-            log(`thread:${peer}: its newest comments came out of order: read again next poll`);
+            logLimited(`order:${peer}`, LIST_LOG_MS, `thread:${peer}: its newest comments came out of order: read again next poll`);
             return;
           }
           rows = page.rows;
@@ -345,7 +347,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
       for (let page = 0; page < MAX_PAGES_PER_POLL; page++) {
         const { rows, gaps, inOrder } = await readCommentsForward(client, threadId, at + 1, abortSignal);
         if (!inOrder) {
-          log(`thread:${peer}: comments from ${at + 1} came out of order: read again next poll`);
+          logLimited(`order:${peer}`, LIST_LOG_MS, `thread:${peer}: comments from ${at + 1} came out of order: read again next poll`);
           return;
         }
         if (rows.length === 0) return;
@@ -357,6 +359,11 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         if (rows.length < PAGE_SIZE) return;
       }
       log(`thread:${peer} hit the ${MAX_PAGES_PER_POLL}-page cap at cursor ${at}: resuming next poll`);
+    } catch (err) {
+      // A sweep that threw sends no mark: the thread stays listed and is read again, and a thread gone since (404 on
+      // every call, 540 T9) is not sent a mark, nor logged for it, every poll.
+      at = null;
+      throw err;
     } finally {
       await markRead();
     }
@@ -380,7 +387,8 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
           const key = `gone:${row?.thread_id}`;
           logLimited(key, GONE_LOG_MS, `thread ${threadName(row?.thread_id)} is listed unread but answers 404 (deleted since): skipped`);
         } else {
-          log(`thread ${threadName(row?.thread_id)} was not swept: ${String(err)}`);
+          // At most one line per thread per LIST_LOG_MS: a thread that cannot heal (a comment with no id) stays listed.
+          logLimited(`failed:${row?.thread_id}`, LIST_LOG_MS, `thread ${threadName(row?.thread_id)} was not swept: ${String(err)}`);
         }
       }
     }

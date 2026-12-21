@@ -29,15 +29,17 @@ export const channelOf = (n) => idOf(900 + n);
 
 /**
  * A thread (comms-plugin-555), by base58 id: `thread` is threads/getone's answer less `id` and `last_obj_index`,
- * `comments` its comments. Listed unread until marked read at any index, unless `stayListed`; `unreadAt` is the row's
- * obj_index (-1 by default), `directMention` its flag; `last` overrides last_obj_index; `page` a comments answer.
+ * `comments` its comments. Listed unread as 540 recorded (findings T5): a mark below the thread's last index keeps it
+ * listed at the index after the mark, a mark at or past it takes it off, unless `stayListed` (the -1 backstop).
+ * `unreadAt` is the row's obj_index (-1 by default), `directMention` its flag; `last` overrides last_obj_index; `page`
+ * a comments answer; `gone` a thread still listed that answers every call 404 (540 T9).
  */
 const THREAD_540 = (() => {
   const { id: _id, last_obj_index: _last, ...rest } = JSON.parse(readFileSync(new URL("../comms-api/fixtures/540/thread.json", import.meta.url), "utf8")).response.body;
   return rest; // every key the SDK reads a thread with, from 540's recorded answer
 })();
-export const threadWith = ({ channel = channelOf(1), creator = OWNER, creator_name = "User B", title = "A thread", content = "opening post", posted_ts = THREAD_540.posted_ts, comments = [], ...rest } = {}) => ({
-  thread: { ...structuredClone(THREAD_540), channel_id: channel, creator, creator_name, title, content, posted_ts, system_message: null, attachments: [] },
+export const threadWith = ({ channel = channelOf(1), creator = OWNER, creator_name = "User B", title = "A thread", content = "opening post", posted_ts = THREAD_540.posted_ts, comments = [], over = {}, ...rest } = {}) => ({
+  thread: { ...structuredClone(THREAD_540), channel_id: channel, creator, creator_name, title, content, posted_ts, system_message: null, attachments: [], ...over },
   comments,
   ...rest,
 });
@@ -99,7 +101,7 @@ export function fakeComms({ conversations = {}, threads = {}, over = {}, now = D
     // ASC from from_obj_index with a limit, answered newest first as 540 recorded (the client sorts).
     "comments/get": ({ query }) => {
       const t = api.threads[query.thread_id];
-      if (!t) return notFound();
+      if (!t || t.gone) return notFound();
       if (t.page) return t.page(query);
       const from = query.from_obj_index === undefined ? 0 : Number(query.from_obj_index);
       const rows = [...t.comments].sort((a, b) => a.obj_index - b.obj_index).filter((c) => c.obj_index >= from);
@@ -109,14 +111,16 @@ export function fakeComms({ conversations = {}, threads = {}, over = {}, now = D
     "threads/mark_read": ({ body }) => {
       if (!body?.thread_id) return new Response(JSON.stringify({ error_code: 19, error_string: "Argument `thread_id` is required" }), { status: 400 });
       const t = api.threads[body.thread_id];
-      if (!t) return notFound();
+      if (!t || t.gone) return notFound();
       t.marked = body.obj_index;
-      if (!t.stayListed) t.listed = false;
+      if (t.stayListed) return { status: "ok" };
+      if (body.obj_index >= lastOf(t)) t.listed = false;
+      else t.unreadAt = body.obj_index + 1;
       return { status: "ok" };
     },
     "comments/add": ({ body: { id, thread_id, content } }) => {
       const t = api.threads[thread_id];
-      if (!t) return notFound();
+      if (!t || t.gone) return notFound();
       const obj_index = 1 + lastOf(t);
       const posted = { id, thread_id, channel_id: t.thread.channel_id, obj_index, creator: BOT, creator_name: "User A", content, posted_ts: Math.floor(now() / 1000), system_message: null, deleted: false };
       t.comments.push(posted);
