@@ -10,14 +10,22 @@ export const readNewest = (client, conversationId, signal) => client.getConversa
 
 /**
  * A thread's newest comments (the API's base58 id; comms-plugin-576): its last index from getThread, then the page of
- * PAGE_SIZE up to it, oldest first. None when it has none. Throws when the thread can't be read.
+ * PAGE_SIZE up to it, oldest first. None when it has none. A page that starts later than asked (a row Comms no longer
+ * has) is read again from where it starts, as forward() does (final-1 FA3). Throws when the thread can't be read.
  */
 export async function readNewestComments(client, threadId, signal) {
   const thread = await client.getThread(threadId, signal);
   const last = thread?.last_obj_index;
   if (!Number.isInteger(last)) throw new Error(`todoist-comms: thread:${toPeer(threadId)} has no last_obj_index`);
   if (last < 0) return [];
-  return client.getComments(threadId, { limit: PAGE_SIZE, fromObjIndex: Math.max(0, last - (PAGE_SIZE - 1)), signal });
+  const from = Math.max(0, last - (PAGE_SIZE - 1));
+  const read = (fromObjIndex) => client.getComments(threadId, { limit: PAGE_SIZE, fromObjIndex, signal });
+  try {
+    return await read(from);
+  } catch (err) {
+    if (!Number.isInteger(err?.firstObjIndex) || err.firstObjIndex <= from) throw err;
+    return read(err.firstObjIndex);
+  }
 }
 
 /**

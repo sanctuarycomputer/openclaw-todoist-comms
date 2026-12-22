@@ -39,13 +39,14 @@ const item = (n, over = {}) => ({
 
 /** One process over the files in `dir`: new stores, new posters, a new consumer. */
 async function boot(dir, { api, clock, logs = [], runTurn = async () => {}, breaker = {}, guards = {}, defaultTo = `conv:${PEER}`, signal, ownPostsPath = join(dir, "own-posts.json"), policy = () => "open" }) {
+  // `policy: "omit"` builds the posters with no policy at all, as a caller that forgets it would.
   const now = () => clock.t;
   const log = (m) => logs.push(m);
   const queue = createQueueStore(join(dir, "queue.json"));
   await queue.load();
   const ownPosts = createOwnPosts({ path: ownPostsPath, now, log });
   const dms = createDms({ client: api.client, botUserId: String(BOT), log, now });
-  const posters = createPosters({ client: api.client, dms, owners: new Set([String(OWNER)]), ownPosts, guards, defaultTo, botUserId: String(BOT), log, now, signal, policy });
+  const posters = createPosters({ client: api.client, dms, owners: new Set([String(OWNER)]), ownPosts, guards, defaultTo, botUserId: String(BOT), log, now, signal, ...(policy === "omit" ? {} : { policy }) });
   const mutes = createMuteList({ path: join(dir, "comms-muted.json"), log, now });
   const loopBreaker = createLoopBreaker({ mutes, notify: posters.critical, config: { enabled: true, maxTurns: 100, windowMinutes: 10, muteHours: 6, ...breaker }, log, now, env: { OPENCLAW_STATE_DIR: dir } });
   const consumer = createConsumer({
@@ -340,9 +341,11 @@ test("C29 apology for a thread item is one comment to its author alone, recorded
   const { messageId } = await s.posters.apology(threadItem(), "sorry");
   assert.deepEqual(s.api.commentAdds().map((c) => [c.thread_id, c.recipients, c.groups, c.content]), [[idOf(1), [OWNER], [], "sorry"]]);
   assert.ok(s.ownPosts.has(messageId), "not a reply: on the own-posts list");
-  const off = await setup({ threads: { [idOf(1)]: threadWith() }, policy: () => "disabled" });
-  await assert.rejects(off.posters.apology(threadItem(), "sorry"), /threads are off/);
-  assert.equal(off.api.count("comments/add"), 0);
+  for (const policy of [() => "disabled", "omit"]) {
+    const off = await setup({ threads: { [idOf(1)]: threadWith() }, policy });
+    await assert.rejects(off.posters.apology(threadItem(), "sorry"), /threads are off/, "posters built without a policy are off (final-1 FA4, final-1b FB5)");
+    assert.equal(off.api.count("comments/add"), 0);
+  }
 });
 
 test("A6 probe of a thread reads its newest comments: a bot comment past the turn's start is a landed reply", async () => {
@@ -356,6 +359,13 @@ test("A6 probe of a thread reads its newest comments: a bot comment past the tur
   assert.equal(await before.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 1 } })), false, "a bot comment from before the turn is not its reply");
   const none = await setup({ threads: { [idOf(1)]: threadWith({ comments: [owner] }) } });
   assert.equal(await none.posters.probe(turn), false);
+  // The opening post's answer is the thread's one comment, at index 0 (final-1 FA2).
+  const first = await setup({ threads: { [idOf(1)]: threadWith({ comments: [bot(0)] }) } });
+  assert.equal(await first.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: -1 } })), true, "a reply at index 0");
+  // A row Comms no longer has where the newest page starts: read on from where it starts (final-1 FA3).
+  const holed = [...Array.from({ length: 40 }, (_, i) => ({ ...owner, id: `co${i}`, obj_index: i })).filter((c) => c.obj_index !== 11), bot(40)];
+  const gap = await setup({ threads: { [idOf(1)]: threadWith({ comments: holed }) } });
+  assert.equal(await gap.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 39 } })), true, "index 11 missing");
   const empty = await setup({ threads: { [idOf(1)]: threadWith() } });
   assert.equal(await empty.posters.probe(turn), false, "a thread with no comments: none read");
   assert.deepEqual(empty.api.paths(), ["threads/getone"]);

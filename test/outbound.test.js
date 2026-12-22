@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createOwnPosts } from "../src/own-posts.js";
-import { toPeer } from "../comms-api/ids.js";
+import { fromPeer, toPeer } from "../comms-api/ids.js";
 import { skip, stubSdk } from "./sdk-stubs.js";
 import { BOT, DM, OPEN_CHANNEL, OWNER, PEER, STRANGER, channelOf, dmWith, fakeComms, idOf, peerOf, threadWith } from "./fake-comms.js";
 import { assertNeverWide } from "./thread-harness.js";
@@ -189,6 +189,22 @@ test("B4 a cron recap to a thread posts nothing: the bot's comment there 10 minu
   for (const x of [s, none]) {
     assert.equal(x.api.count("comments/add"), 0);
     assertNeverWide(x.api);
+  }
+});
+
+test("B4 a recap that names the thread it posted to, by its peer, posts nothing there, as a DM's does (final-1b FB1)", { skip }, async (t) => {
+  // A peer that starts with a letter, so no Twist thread number ("thread" and six digits) can match by accident.
+  const peer = "a19b2f3a7c4d7e8fa1b2c3d4e5f60718";
+  const id = fromPeer(peer);
+  const texts = [
+    `✅ Batch Grade Creative Network done — posted the run summary to thread:${peer}`,
+    `Observations Digest delivered to thread:${peer}.`,
+    `Digest posted to todoist-comms:thread:${peer}.`,
+  ];
+  for (const text of texts) {
+    const s = setup(t, { threads: { [id]: threadWith({ comments: [comment(0, { thread_id: id })] }) }, channels: { [channelOf(1)]: DEFAULTS }, section: OPEN });
+    assert.deepEqual(await s.send(`thread:${peer}`, text), { messageId: "cb0", suppressed: true }, text);
+    assert.equal(s.api.count("comments/add"), 0, text);
   }
 });
 

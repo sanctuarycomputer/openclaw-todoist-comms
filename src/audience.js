@@ -24,13 +24,16 @@ export function cleanAudience(audience, botUserId) {
  * A reply's audience: whom the SDK's own reply rule (`rule`, getDefaultReplyRecipients) would tell for a reply to
  * this trigger, its author always among them. The rule sees the trigger alone, as the newest comment of a thread by
  * its author; its `notifyAudience` (a broadcast, for an EVERYONE trigger) is dropped, so such a trigger is answered to
- * its author. The author is added before cleaning, so an author that isn't a whole-number id is dropped too.
+ * its author. The author is added before cleaning, so an author that isn't a whole-number id is dropped too. The
+ * trigger's own lists are cleaned before the rule sees them: the rule reads a recipient with Number() ("1e3" would be
+ * user 1000) and throws on a group that isn't a string (final-1 FA7, final-1b FB3).
  */
 export function replyAudience(item, botUserId, rule) {
   const author = item?.senderId;
+  const told = cleanAudience({ recipients: item?.recipients, groups: item?.groups }, botUserId);
   const answer = rule({
     thread: { creator: author, recipients: [], groups: [], closed: false },
-    comments: [{ creator: author, recipients: arr(item?.recipients), groups: arr(item?.groups), deleted: false, systemMessage: null }],
+    comments: [{ creator: author, recipients: told.recipients, groups: told.groups, deleted: false, systemMessage: null }],
     currentUserId: Number(botUserId),
   });
   return cleanAudience({ recipients: [...arr(answer?.recipients), author], groups: arr(answer?.groups) }, botUserId);

@@ -85,6 +85,14 @@ test("A4 an answer whose first block landed is delivered, as a DM's: the second 
   assertNeverWide(h.api);
 });
 
+test("a thread answer that reads like a cron recap is still posted: only an outbound send drops a recap (final-1 FA8)", { skip }, async (t) => {
+  const text = `The report was already posted to thread:${TPEER} — delivered to the correct thread.`;
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN, dispatch: async (_, d) => d.deliver({ text }) });
+  await h.until(() => settled(h), "the answer");
+  assert.deepEqual(h.api.commentAdds().map((c) => c.content), [text]);
+  assertNeverWide(h.api);
+});
+
 test("A4 a turn whose only output is openclaw's incomplete-turn placeholder is tried again, nothing posted (task-4b TH1)", { skip }, async (t) => {
   const h = await start(t, {
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN,

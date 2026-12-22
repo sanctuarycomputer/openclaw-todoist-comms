@@ -387,7 +387,7 @@ const META_RECAP_MAX_CHARS = 1500;
 // the cron delivery re-posted "✅ Batch Grade Creative Network done — posted the run
 // summary to G3D: Hiring thread 7080480" four seconds after the job's own summary.
 const META_RECAP_OPENER = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:(?:Delivered|Run complete|Understood|Got it|Digest delivered|Report delivered|Summary delivered|Already (?:posted|delivered)|The (?:report|digest|summary|message)(?:'s| is| was| has been)? already)\b|[^\n—–-]{0,80}?\b(?:done|complete|completed|finished)\b\s*[—–:-]\s*(?:posted|delivered|already|report (?:already )?(?:posted|delivered)|summary (?:already )?(?:posted|delivered)))/iu;
-const META_RECAP_EVIDENCE = /\b(already (been )?(posted|delivered)|delivered to (the )?(correct|designated|deliver[- ]to)|posted to (the )?(correct|designated|deliver[- ]to)|Deliver[- ]To (target|thread|field|destination)|delivered — |delivered to (todoist )?comms\b|(?:conv|dm):[0-9a-f]{32}\b|thread:? ?\d{6,})/i;
+const META_RECAP_EVIDENCE = /\b(already (been )?(posted|delivered)|delivered to (the )?(correct|designated|deliver[- ]to)|posted to (the )?(correct|designated|deliver[- ]to)|Deliver[- ]To (target|thread|field|destination)|delivered — |delivered to (todoist )?comms\b|(?:conv|dm|thread):[0-9a-f]{32}\b|thread:? ?\d{6,})/i;
 
 /**
  * True for a header-less cron final message whose first paragraph says the real

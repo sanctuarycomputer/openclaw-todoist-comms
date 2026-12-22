@@ -40,6 +40,12 @@ test("A2 a trigger to named people and a group is answered to them, the author t
   assert.deepEqual(sorted(got), sorted({ recipients: [OWNER, 1000004], groups: ["g1"] }));
 });
 
+test("the trigger's lists are cleaned before the SDK's rule reads them: no number made from a string, no throw on a group (final-1 FA7, final-1b FB3)", async () => {
+  const rule = await realRule();
+  const got = replyAudience(item({ recipients: ["1e3", " 12 ", "0x10", [5], "1000004"], groups: [null, 5, {}, "g1"] }), String(BOT), rule);
+  assert.deepEqual(sorted(got), sorted({ recipients: [OWNER, 1000004], groups: ["g1"] }));
+});
+
 test("cleanAudience: numbers only, no bot, no marker, no repeat; lists that aren't lists are empty", () => {
   assert.deepEqual(cleanAudience({ recipients: [1, "2", "2x", " 3", 2.5, null, BOT, String(BOT), 1, 0, -5, 2 ** 53], groups: ["a", "", 3, "EVERYONE", "EVERYONE_IN_THREAD", "a"] }, String(BOT)), { recipients: [1, 2], groups: ["a"] }, "a digit string is its number (spec Design 1)");
   assert.deepEqual(cleanAudience({ recipients: "1", groups: { 0: "a" } }, String(BOT)), { recipients: [], groups: [] });
@@ -57,6 +63,9 @@ test("outboundAudience: defaults that are off, or name only the bot, give way to
   const want = { recipients: [1000005, OWNER], groups: [] };
   assert.deepEqual(outboundAudience({ channel: { use_default_recipients: true, default_recipients: [BOT] }, thread }, String(BOT)), want, "defaults of only the bot");
   assert.deepEqual(outboundAudience({ channel: { use_default_recipients: false, default_recipients: [1000004] }, thread }, String(BOT)), want, "defaults off");
+  for (const on of ["true", 1, {}]) {
+    assert.deepEqual(outboundAudience({ channel: { use_default_recipients: on, default_recipients: [1000004] }, thread }, String(BOT)), want, `${JSON.stringify(on)} is not true (final-1 FA9)`);
+  }
   assert.deepEqual(outboundAudience({ channel: null, thread }, String(BOT)), want, "no channel read");
   assert.deepEqual(outboundAudience({ channel: null, thread: { ...thread, groups: ["g2"] } }, String(BOT)), { recipients: [1000005, OWNER], groups: ["g2"] }, "a named group kept");
 });

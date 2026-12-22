@@ -302,6 +302,14 @@ test("content mention backstop matches comms-mention markup", () => {
   assert.equal(contentMentionsBot("", BOT), false);
 });
 
+test("a recap naming a Comms thread target is a recap, as one naming a DM is (final-1b FB1)", () => {
+  const peer = "a19b2f3a7c4d7e8fa1b2c3d4e5f60718";
+  for (const to of [`thread:${peer}`, `todoist-comms:thread:${peer}`, `conv:${peer}`]) {
+    assert.equal(isCronMetaRecap(`Digest posted to ${to}.`), true, to);
+  }
+  assert.equal(isCronMetaRecap(`Digest posted to thread:${peer.slice(1)}.`), false, "not a peer: no evidence");
+});
+
 test("M1 a mention is whole markup with the bot's exact id, outside quotes, code and escapes (comms-plugin-576; 555 TE6, FA2)", () => {
   const me = `[User A](comms-mention://${BOT})`;
   const not = [
@@ -318,6 +326,10 @@ test("M1 a mention is whole markup with the bot's exact id, outside quotes, code
     [`(comms-mention://${BOT})`, "a link with no name"],
     [`[User A](comms-group-mention://${BOT})`, "a group mention"],
     [`[User A\\](comms-mention://${BOT})`, "the closing bracket alone escaped"],
+    [`[User A](comms-mention://${BOT}x)`, "an id with a letter after it (final-1 FA5)"],
+    [`[User A](comms-mention://${BOT}`, "no closing parenthesis (final-1 FA5)"],
+    [`[User A](comms-mention://0${BOT})`, "a leading zero: not the same id as written (final-1 FA5)"],
+    [`[User A](comms-mention://${String(BOT).slice(0, -1)})`, "a shorter id the bot's starts with (final-1b FB4)"],
     [`a\\\\\\${me}`, "three backslashes: an escaped backslash, then an escaped bracket"],
     [`\`\`\` \`\n${me}\n\` \`\`\``, "a fence holding backticks: fences go before spans (task-6c TM2)"],
     [`a \`\`\`\n> b \`\`\` ${me}`, "on a quoted line, though a fence opens on the line before it"],
