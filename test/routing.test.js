@@ -311,6 +311,10 @@ test("M1 a mention is whole markup with the bot's exact id, outside quotes, code
     [`comms-mention://${BOT}`, "a bare link"],
     [`(comms-mention://${BOT})`, "a link with no name"],
     [`[User A](comms-group-mention://${BOT})`, "a group mention"],
+    [`[User A\\](comms-mention://${BOT})`, "the closing bracket alone escaped"],
+    [`\`\`\`\nopen ${me}`, "an unclosed fence: code to the end"],
+    [`~~~\n${me}\n~~~`, "a ~~~ fence"],
+    [`${"[".repeat(5)}x](comms-mention://${BOT}5)`, "brackets before a lookalike id"],
   ];
   for (const [content, why] of not) assert.equal(contentMentionsBot(content, BOT), false, why);
   const yes = [
@@ -320,9 +324,21 @@ test("M1 a mention is whole markup with the bot's exact id, outside quotes, code
     [`\`code\` then ${me}`, "markup after a code span"],
     [`\`\`\`\nblock\n\`\`\`\n${me}`, "markup after a fenced block"],
     [`[User \\] A](comms-mention://${BOT})`, "an escaped bracket inside the name"],
+    [`\`a\n${me}\nb\``, "backticks on different lines are no span"],
+    [`\`\`\`\nx\n\`\`\`\n${me}\n\`\`\`\ny\n\`\`\``, "between two fenced blocks"],
+    [`a\\\\${me}`, "after an escaped backslash"],
+    [`see \\\`code\` ${me}`, "after code next to a backslash: code leaves a space"],
+    [`\`x\`${me}`, "straight after a code span"],
+    [`[[User A](comms-mention://${BOT})`, "after a stray opening bracket: no name holds a bracket, so the markup starts at the second"],
   ];
   for (const [content, why] of yes) assert.equal(contentMentionsBot(content, BOT), true, why);
   assert.equal(contentMentionsBot(`hey ${me}`, String(BOT)), true, "the id as a string");
+  // Linear on adversarial text (task-6 TK1): 200,000 of each kind in well under a second.
+  for (const junk of ["[".repeat(200_000), "[\\a".repeat(200_000), "\\".repeat(200_000) + me, "```".repeat(100_000)]) {
+    const t0 = performance.now();
+    contentMentionsBot(junk, BOT);
+    assert.ok(performance.now() - t0 < 1000, `${junk.slice(0, 6)}… took ${Math.round(performance.now() - t0)} ms`);
+  }
 });
 
 test("newInboundItems returns only newer, non-self items in order", () => {

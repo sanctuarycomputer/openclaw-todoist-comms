@@ -380,6 +380,23 @@ test("M3 a hung thread call never holds the next cycle's DM: a DM posted during 
   const dm = h.api.conversations[DM.id];
   dm.rows.push({ ...dmRow });
   dm.getone.last_obj_index = 0;
+  // Every thread read hangs, so the one turn is the DM's: counted as it starts, not when its post lands (task-6 TK6).
+  await h.until(() => h.contexts.length >= 1, "the DM's turn");
+  assert.ok(h.count("threads/get_unread") < 3, `started in cycle 2, before a third thread list (${h.count("threads/get_unread")})`);
   await h.until(() => dmAnswered(h), "the DM answered");
-  assert.ok(h.count("threads/get_unread") < 3, `answered by cycle 2, before a third thread list (${h.count("threads/get_unread")})`);
+});
+
+test("WasMentioned asks the raw content, as the producer and the consumer do, never the cleaned text (task-6 TK4)", { skip }, async (t) => {
+  // Cleaning rewrites the inner markup to "@[x" and leaves markup with the bot's id the raw text doesn't have.
+  const odd = `[[x](comms-mention://1000004)](comms-mention://${BOT}) hello`;
+  const plain = `${MENTION} hello`;
+  const h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0, { content: odd }), comment(1, { id: "cm1", content: plain })] }) },
+    config: { groupPolicy: "open", groups: { [CHANNEL_PEER]: { requireMention: false } } },
+  });
+  // The opening post is a turn too: the channel doesn't require the mention.
+  const of = (sid) => h.contexts.find((c) => c.MessageSid === sid);
+  await h.until(() => of("cm0") && of("cm1"), "both comments' turns");
+  assert.deepEqual([of("cm0").WasMentioned, of("cm1").WasMentioned], [false, true]);
+  assert.match(of("cm0").BodyForAgent, /\[x\]\(comms-mention:\/\/1000001\)/, "the cleaned text the old rule read: markup with the bot's id");
 });

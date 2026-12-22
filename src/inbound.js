@@ -51,7 +51,8 @@ export async function admissionVerdict({ message, account, cfg }) {
     core.channel?.commands?.shouldHandleTextCommands?.({ cfg, surface: CHANNEL_ID }) ?? false;
   const hasControlCommand = core.channel?.text?.hasControlCommand?.(rawBody, cfg) ?? false;
 
-  const wasMentioned = Boolean(message.directMention) || contentMentionsBot(rawBody, account.botUserId);
+  // The raw text, as the producer and the consumer read it: the cleaned one has no markup left, or markup the cleaning made.
+  const wasMentioned = Boolean(message.directMention) || contentMentionsBot(message.text, account.botUserId);
   const requireMention = message.isGroup ? resolveRequireMention(account, message.groupId) : false;
 
   const access = await createChannelIngressResolver({
@@ -120,7 +121,7 @@ export async function handleCommsInbound({ message, account, cfg, runtime, reply
     return;
   }
   const commandAuthorized = verdict.commandAuthorized;
-  const wasMentioned = Boolean(message.directMention) || contentMentionsBot(rawBody, account.botUserId);
+  const wasMentioned = Boolean(message.directMention) || contentMentionsBot(message.text, account.botUserId);
 
   const { route, buildEnvelope } = resolveInboundRouteEnvelopeBuilderWithRuntime({
     cfg,

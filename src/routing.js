@@ -2,11 +2,6 @@
 // be unit-tested in isolation. These functions decide WHETHER and HOW Stacksbot
 // should respond to a given Comms unread item, and how to advance read cursors.
 
-/** Comms mention markup for a user id, e.g. `[Name](comms-mention://634870)`. */
-export function mentionMarker(botUserId) {
-  return `comms-mention://${botUserId}`;
-}
-
 /**
  * Parse an outbound target into {kind,id}, with or without "todoist-comms:" in front (contract comms-channel 1.1 §6):
  * "conv:<peer>" or "dm:<peer>" is a conversation, "thread:<peer>" a thread (comms-plugin-576). The peer is the id as 32
@@ -58,22 +53,28 @@ export function classifyConversation(participantCount) {
   return participantCount > 2 ? "groupdm" : "dm";
 }
 
-/** Whole mention markup, `[Name](comms-mention://<id>)`, its opening bracket not escaped; the id is group 1. */
-const MENTION_MARKUP = /(?<!\\)\[(?:[^\]\\\n]|\\.)+\]\(comms-mention:\/\/(\d+)\)/g;
+/**
+ * Whole mention markup, `[Name](comms-mention://<id>)`, its opening bracket not escaped; the id is group 1. A name holds
+ * no unescaped bracket, so a run of `[` with no `]` is read once, never tried from each `[` (task-6 TK1: linear).
+ */
+const MENTION_MARKUP = /(?<!\\)\[(?:[^[\]\\\n]|\\.)+\]\(comms-mention:\/\/(\d+)\)/g;
 
 /**
  * Whether `content` mentions the bot (comms-plugin-576; 555 TE6, FA2): whole mention markup whose id is the bot's
  * exactly, outside a fenced code block, an inline code span and a line starting `>` (a quote), with neither bracket
- * escaped. The one mention rule: the producer, the consumer, the ⏳ and the agent's WasMentioned all ask it, so they
- * agree. Independent of Comms' `direct_mention` flag.
+ * escaped. A fence is ``` or ~~~, to its match or, unclosed, to the end; a span is one line. Code is replaced by a
+ * space, never joined to what follows, and an escaped backslash is a backslash, so `\\[` opens markup (task-6 TK3).
+ * The one mention rule: the producer, the consumer, the ⏳ and the agent's WasMentioned all ask it, so they agree.
+ * Independent of Comms' `direct_mention` flag.
  */
 export function contentMentionsBot(content, botUserId) {
   if (typeof content !== "string" || !content) return false; // not text: no mention, and never a throw
   const bot = String(botUserId ?? "");
   if (!bot) return false;
   const said = content
-    .replace(/```[\s\S]*?```/g, "")
-    .replace(/`[^`\n]+`/g, "")
+    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, " ")
+    .replace(/`[^`\n]+`/g, " ")
+    .replace(/\\\\/g, "  ")
     .split("\n")
     .filter((line) => !/^\s*>/.test(line))
     .join("\n");
