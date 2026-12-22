@@ -38,9 +38,9 @@ const THREAD_540 = (() => {
   const { id: _id, last_obj_index: _last, ...rest } = JSON.parse(readFileSync(new URL("../comms-api/fixtures/540/thread.json", import.meta.url), "utf8")).response.body;
   return rest; // every key the SDK reads a thread with, from 540's recorded answer
 })();
-/** 540's recorded comments/add answer, every key the SDK reads a comment with (comms-plugin-576). */
 /** 540's recorded channels/getone answer (comms-plugin-576): a channel case gives only the keys it changes. */
 const CHANNEL_540 = JSON.parse(readFileSync(new URL("../comms-api/fixtures/540/channel.json", import.meta.url), "utf8")).response.body;
+/** 540's recorded comments/add answer, every key the SDK reads a comment with (comms-plugin-576). */
 const COMMENT_540 = JSON.parse(readFileSync(new URL("../comms-api/fixtures/540/add-first.json", import.meta.url), "utf8")).response.body;
 export const threadWith = ({ channel = channelOf(1), creator = OWNER, creator_name = "User B", title = "A thread", content = "opening post", posted_ts = THREAD_540.posted_ts, comments = [], over = {}, ...rest } = {}) => ({
   thread: { ...structuredClone(THREAD_540), channel_id: channel, creator, creator_name, title, content, posted_ts, system_message: null, attachments: [], ...over },

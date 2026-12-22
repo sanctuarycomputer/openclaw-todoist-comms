@@ -1,6 +1,8 @@
 // The two ways the plugin reads messages, kept apart. The newest page takes no index, ever. A forward page takes an
 // index and is checked row by row, because what it skips would never be read again.
 
+import { toPeer } from "../comms-api/ids.js";
+
 export const PAGE_SIZE = 30;
 
 /** The newest messages of a conversation (the API's base58 id), newest first. */
@@ -13,7 +15,7 @@ export const readNewest = (client, conversationId, signal) => client.getConversa
 export async function readNewestComments(client, threadId, signal) {
   const thread = await client.getThread(threadId, signal);
   const last = thread?.last_obj_index;
-  if (!Number.isInteger(last)) throw new Error(`todoist-comms: thread ${threadId} has no last_obj_index`);
+  if (!Number.isInteger(last)) throw new Error(`todoist-comms: thread:${toPeer(threadId)} has no last_obj_index`);
   if (last < 0) return [];
   return client.getComments(threadId, { limit: PAGE_SIZE, fromObjIndex: Math.max(0, last - (PAGE_SIZE - 1)), signal });
 }
