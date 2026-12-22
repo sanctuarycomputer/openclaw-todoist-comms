@@ -136,8 +136,10 @@ test("556 C6 loop-breaker Critical: one comms-inbox-loop-breaker line", async ()
   assert.deepEqual([l.what, l.class, l.alerted], ["loop-breaker", "loop-trip", true]);
 });
 test("556 C9 no line carries message text, a sender name, error text or a token", async () => {
-  const all = [];
-  for (const run of Object.values(scenarios)) all.push(...(await run()));
+  // Each scenario's rows are kept apart: the parser drops a repeated fid, and two scenarios' lines can share a clock ms.
+  const runs = [];
+  for (const run of Object.values(scenarios)) runs.push(await run());
+  const all = runs.flat();
   // Needles first, over each line's JSON without its random fid and its time (a short needle can sit in a fid), lowercased
   // as checkWhat lowercases what; then the set of six sources by the parser.
   for (const { message } of all) {
@@ -145,9 +147,9 @@ test("556 C9 no line carries message text, a sender name, error text or a token"
     delete o.fid;
     delete o.at;
     const low = JSON.stringify(o).toLowerCase();
-    for (const s of [TEXT, SECRET, "Ada", "socket hang up", "ENOSPC", "deposit", P(1), P(3)]) assert.ok(!low.includes(s.toLowerCase()), `${s} in ${low}`);
+    for (const s of [TEXT, SECRET, "Ada", "socket hang up", "ENOSPC", "deposit", P(1), P(2), P(3)]) assert.ok(!low.includes(s.toLowerCase()), `${s} in ${low}`);
   }
-  assert.deepEqual([...new Set(valid(all).map((l) => l.source))].sort(), ["comms-inbox-backlog", "comms-inbox-dead-letter", "comms-inbox-hung-turn", "comms-inbox-loop-breaker", "comms-inbox-retry", "comms-inbox-storage"]);
+  assert.deepEqual([...new Set(runs.flatMap((rows) => valid(rows).map((l) => l.source)))].sort(), ["comms-inbox-backlog", "comms-inbox-dead-letter", "comms-inbox-hung-turn", "comms-inbox-loop-breaker", "comms-inbox-retry", "comms-inbox-storage"]);
 });
 test("556 C9b the formatter keeps a token and message text out of every field", () => {
   const line = FL.failureLine({ kind: "inbox", source: "comms-inbox-retry", what: SECRET, class: "retry", cause: TEXT, alerted: false, note: TEXT });
