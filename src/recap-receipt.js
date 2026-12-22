@@ -44,6 +44,8 @@ export function newestSelfPost(items, { botUserId, nowMs = Date.now(), windowMs 
  * The bot's newest recent post in a peer's conversation, or with `kind: "thread"` among a thread's newest comments
  * (comms-plugin-576). Any error resolves to null: a failed lookup must never become a made-up receipt, nor a thrown
  * delivery error.
+ * @param {any} client
+ * @param {{ peer?: string, kind?: "conv"|"thread", botUserId?: string|number, nowMs?: number, windowMs?: number }} [options]
  */
 export async function findRecentSelfPost(client, { peer, kind = "conv", botUserId, nowMs, windowMs } = {}) {
   try {
