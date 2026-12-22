@@ -167,6 +167,12 @@ test("fastAckDecision acknowledges only what the bot will actually answer", () =
   // A stale DM message must not even reach the (network) classification.
   assert.equal(decide({ kind: "conv", content: "any news?", postedTs: SEC - 25 * 3600 }), "none");
   assert.equal(decide({ postedTs: undefined }), "none");               // no timestamp reads as ancient
+  // The ⏳ asks the one mention rule (task-6c TM1): never for a lookalike the agent won't be told is a mention.
+  const me = `[Bot](comms-mention://${BOT})`;
+  for (const content of [`> ${me} said`, `see \`${me}\``, `\`\`\`\n${me}\n\`\`\``, `[Bot](comms-mention://${BOT}5) hi`, `\\${me}`, `comms-mention://${BOT}`]) {
+    assert.equal(decide({ content }), "none", content);
+  }
+  assert.equal(decide({ content: `> quoted\n${me} hi` }), "ack", "a mention after a quoted line");
 });
 
 // Delivered live as if it were the answer, which recorded the item `done` — a transient
@@ -313,6 +319,7 @@ test("M1 a mention is whole markup with the bot's exact id, outside quotes, code
     [`[User A](comms-group-mention://${BOT})`, "a group mention"],
     [`[User A\\](comms-mention://${BOT})`, "the closing bracket alone escaped"],
     [`a\\\\\\${me}`, "three backslashes: an escaped backslash, then an escaped bracket"],
+    [`\`\`\` \`\n${me}\n\` \`\`\``, "a fence holding backticks: fences go before spans (task-6c TM2)"],
     [`a \`\`\`\n> b \`\`\` ${me}`, "on a quoted line, though a fence opens on the line before it"],
     [`> quoted \`x\` ${me}`, "on a quoted line with code on it"],
     [`\`\`\`\nopen ${me}`, "an unclosed fence: code to the end"],
