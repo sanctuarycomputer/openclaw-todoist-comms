@@ -296,6 +296,35 @@ test("content mention backstop matches comms-mention markup", () => {
   assert.equal(contentMentionsBot("", BOT), false);
 });
 
+test("M1 a mention is whole markup with the bot's exact id, outside quotes, code and escapes (comms-plugin-576; 555 TE6, FA2)", () => {
+  const me = `[User A](comms-mention://${BOT})`;
+  const not = [
+    [`hey [User D](comms-mention://${BOT}5) look`, "a longer id that starts with the bot's"],
+    [`hey [User D](comms-mention://5${BOT}) look`, "a longer id that ends with the bot's"],
+    [`> ${me} said this`, "a quoted line"],
+    [`   > ${me} said this`, "a quoted line, indented"],
+    [`see \`${me}\` here`, "an inline code span"],
+    [`\`\`\`\n${me}\n\`\`\``, "a fenced block"],
+    [`text\n\`\`\`js\nfoo ${me}\n\`\`\`\nmore`, "a fenced block with a language"],
+    [`\\[User A\\](comms-mention://${BOT})`, "both brackets escaped"],
+    [`\\[User A](comms-mention://${BOT})`, "the opening bracket alone escaped"],
+    [`comms-mention://${BOT}`, "a bare link"],
+    [`(comms-mention://${BOT})`, "a link with no name"],
+    [`[User A](comms-group-mention://${BOT})`, "a group mention"],
+  ];
+  for (const [content, why] of not) assert.equal(contentMentionsBot(content, BOT), false, why);
+  const yes = [
+    [`hey ${me} help`, "plain markup"],
+    [`> a quoted line\n${me} help`, "markup after a quoted line"],
+    [`[User B](comms-mention://427360) and ${me}`, "the bot's id among other mentions"],
+    [`\`code\` then ${me}`, "markup after a code span"],
+    [`\`\`\`\nblock\n\`\`\`\n${me}`, "markup after a fenced block"],
+    [`[User \\] A](comms-mention://${BOT})`, "an escaped bracket inside the name"],
+  ];
+  for (const [content, why] of yes) assert.equal(contentMentionsBot(content, BOT), true, why);
+  assert.equal(contentMentionsBot(`hey ${me}`, String(BOT)), true, "the id as a string");
+});
+
 test("newInboundItems returns only newer, non-self items in order", () => {
   const items = [
     { obj_index: 9, creator: 427360, content: "c" },

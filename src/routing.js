@@ -58,14 +58,27 @@ export function classifyConversation(participantCount) {
   return participantCount > 2 ? "groupdm" : "dm";
 }
 
+/** Whole mention markup, `[Name](comms-mention://<id>)`, its opening bracket not escaped; the id is group 1. */
+const MENTION_MARKUP = /(?<!\\)\[(?:[^\]\\\n]|\\.)+\]\(comms-mention:\/\/(\d+)\)/g;
+
 /**
- * Backstop mention check against raw content, independent of Comms'
- * `direct_mention` flag. Used to corroborate the flag and to catch mentions in
- * fetched message bodies.
+ * Whether `content` mentions the bot (comms-plugin-576; 555 TE6, FA2): whole mention markup whose id is the bot's
+ * exactly, outside a fenced code block, an inline code span and a line starting `>` (a quote), with neither bracket
+ * escaped. The one mention rule: the producer, the consumer, the ⏳ and the agent's WasMentioned all ask it, so they
+ * agree. Independent of Comms' `direct_mention` flag.
  */
 export function contentMentionsBot(content, botUserId) {
   if (typeof content !== "string" || !content) return false; // not text: no mention, and never a throw
-  return content.includes(mentionMarker(botUserId));
+  const bot = String(botUserId ?? "");
+  if (!bot) return false;
+  const said = content
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/`[^`\n]+`/g, "")
+    .split("\n")
+    .filter((line) => !/^\s*>/.test(line))
+    .join("\n");
+  for (const m of said.matchAll(MENTION_MARKUP)) if (m[1] === bot) return true;
+  return false;
 }
 
 /**

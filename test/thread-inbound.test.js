@@ -10,6 +10,15 @@ import { skip } from "./sdk-stubs.js";
 import { BOT, DM, OWNER, STRANGER, idOf } from "./fake-comms.js";
 import { CHANNEL_PEER, MENTION, T0, THREAD, TPEER, asked, comment, fresh, inOrder, lines, start } from "./thread-harness.js";
 
+/** A thread item as the producer queues it, put in the queue file by hand. */
+const queuedItem = (over = {}) => ({
+  id: "thread-comment:cmq", kind: "thread", peerId: `thread:${TPEER}`, threadId: TPEER, channelId: CHANNEL_PEER,
+  messageId: "cmq", objIndex: 0, senderId: OWNER, senderName: "User B", content: `${MENTION} hello`, attachmentCount: 0,
+  postedTs: T0 / 1000 - 5, firstSightBacklog: false, state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: T0,
+  recipients: [], groups: [], ...over,
+});
+const QUOTED = `> ${MENTION} asked this earlier\nwhat do you all think?`;
+
 test("C1 a thread mention reaches the agent: read, acked by comment id, marked, dispatched to the thread's group session", { skip }, async (t) => {
   const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" } });
   await h.until(() => h.contexts.length === 1, "the dispatch");
@@ -346,4 +355,31 @@ test("a rejected dispatch takes the ladder: one dispatch per attempt, then the s
   assert.deepEqual(h.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[OWNER], []]], "one apology, to its author");
   assert.equal(h.deadLetters().length, 1, JSON.stringify(h.api.posts().map((x) => x.content)));
   assert.match(h.deadLetters()[0].content, /they were told/);
+});
+
+test("M2 the producer and the consumer agree: a comment whose only mention is quoted is not queued, and skipped no-mention when queued by hand", { skip }, async (t) => {
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0, { content: QUOTED })] }) }, config: { groupPolicy: "open" } });
+  await h.until(() => h.cursor() >= 0, "the cursor past it");
+  await h.cycles(2);
+  assert.deepEqual(h.threadItems(), [], "not queued");
+  assert.equal(h.contexts.length, 0);
+  const q = await start(t, { threads: { [THREAD]: fresh({ listed: false }) }, config: { groupPolicy: "open" }, queue: { "thread-comment:cmq": queuedItem({ content: QUOTED }) } });
+  await q.until(() => q.threadItems()[0]?.state === "skipped", "the skip");
+  assert.equal(q.threadItems()[0].reason, "no-mention");
+  assert.equal(q.contexts.length, 0);
+  assert.equal(q.api.count("comments/add"), 0);
+});
+
+test("M3 a hung thread call never holds the next cycle's DM: a DM posted during cycle 1's thread phase is answered in cycle 2 (555 FA3)", { skip }, async (t) => {
+  const h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, threadPhaseMs: 200,
+    over: { "threads/getone": (call) => new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(call.signal.reason), { once: true })) },
+  });
+  await h.until(() => h.count("threads/getone") >= 1, "cycle 1's hung thread read");
+  assert.equal(h.count("threads/get_unread"), 1, "still in cycle 1's thread phase");
+  const dm = h.api.conversations[DM.id];
+  dm.rows.push({ ...dmRow });
+  dm.getone.last_obj_index = 0;
+  await h.until(() => dmAnswered(h), "the DM answered");
+  assert.ok(h.count("threads/get_unread") < 3, `answered by cycle 2, before a third thread list (${h.count("threads/get_unread")})`);
 });
