@@ -58,9 +58,11 @@ Outbound targets are `conv:<peer>` or `dm:<peer>`, optionally prefixed `todoist-
 
 ## State files
 
-- `.state/cursors.json`: per-conversation fetch cursors, a refetch bound only.
-- `.state/own-posts.json`: the ids of the bot's posts that were not replies, kept 7 days, so a restart can tell a reply from an alert.
-- `.state/queue.json`: the durable queue, the record of what was seen and its outcome. A corrupt file is quarantined and the queue starts empty.
+The first three are in `$OPENCLAW_STATE_DIR/comms-state/`, or in the plugin's own `.state/` when that variable is not set. openclaw runs the plugin from a copy it makes anew at each boot, so nothing is kept beside the code there.
+
+- `cursors.json`: per-conversation fetch cursors, a refetch bound only.
+- `own-posts.json`: the ids of the bot's posts that were not replies, kept 7 days, so a restart can tell a reply from an alert.
+- `queue.json`: the durable queue, the record of what was seen and its outcome. A corrupt file is quarantined and the queue starts empty.
 - `$OPENCLAW_STATE_DIR/comms-muted.json`: the mute list.
 - `$OPENCLAW_STATE_DIR/urgent/wakes-YYYY-MM-DD.jsonl` and `urgent/bots-comms.json`: for Stacksbot's Urgent runner.
 
