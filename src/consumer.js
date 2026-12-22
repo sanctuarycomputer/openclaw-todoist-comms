@@ -1,7 +1,7 @@
 // State-machine orchestration. All effects are injected; nothing here touches
 // the network or the SDK directly, so the whole delivery guarantee is testable.
 import { contentMentionsBot, fastAckDecision, isEmptyMessage } from "./routing.js";
-import { createRateLimiter, emitFailure, failureCause } from "./failure-line.js";
+import { createRateLimiter, emitFailure, failureCause, stdoutSink } from "./failure-line.js";
 
 export const BACKOFF_MS = [30_000, 120_000, 600_000, 3_600_000, 3_600_000];
 export const MAX_ATTEMPTS = 6;
@@ -131,11 +131,11 @@ export function syncSkipReason(item, nowMs, botUserId, isBotSender = () => false
  * @param {ReturnType<typeof import("./loop-breaker.js").createLoopBreaker>} [deps.loopBreaker]
  *   Asked once per turn, right before it is dispatched; `false` means this turn tripped it and
  *   the peer is now muted, so the item is skipped as `muted` instead. Omitted = no breaker.
- * @param {(line: string) => unknown} [deps.failureSink] where the failure lines go (failure-line.js); none by default,
- *   so nothing is written (contract comms-channel 1.0 §11: no Comms failure lines in milestone 1).
+ * @param {(line: string) => unknown} [deps.failureSink] where the failure lines go (failure-line.js); stdout by default
+ *   (contract failure-line §5; comms-channel 1.1 §11).
  * @param {ReturnType<typeof createRateLimiter>} [deps.failureLimiter] rate-limits the retry lines; a fresh one by default.
  */
-export function createConsumer({ queue, botUserId, now, log, classifyPeer, admission, runTurn, probe, react, alert, replyInPlace, inFlight = new Map(), isBotSender = () => false, isMuted = () => false, threadNeedsMention = () => true, loopBreaker, failureSink = undefined, failureLimiter = createRateLimiter() }) {
+export function createConsumer({ queue, botUserId, now, log, classifyPeer, admission, runTurn, probe, react, alert, replyInPlace, inFlight = new Map(), isBotSender = () => false, isMuted = () => false, threadNeedsMention = () => true, loopBreaker, failureSink = stdoutSink, failureLimiter = createRateLimiter() }) {
   const settlePromises = new Set(); // test-only visibility into in-flight settle() work; see idle()
   let highWaterAlerted = false;
   let storageAlerted = false; // one storage alert per process; monitor's alert() dedupes across restarts
@@ -162,7 +162,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
     const waiting = waitingItems();
     if (item && !syncSkipReason(item, now(), botUserId, isBotSender, isMuted, threadNeedsMention) && !waiting.some((w) => w.id === item.id)) waiting.push(item);
     const alerted = (await safeAlert(storageAlertText(waiting))) !== false;
-    emitLine({ source: "twist-inbox-storage", what: "storage", class: "storage", cause: failureCause(String(err)), alerted, at });
+    emitLine({ source: "comms-inbox-storage", what: "storage", class: "storage", cause: failureCause(String(err)), alerted, at });
   }
   let ticking = false; // reentrancy guard: tick() must never run two claim passes concurrently
 
@@ -247,7 +247,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
     await queue.transition(item.id, { state: "failed", lastError: errText }, now());
     const told = await replyInPlace(item, "I hit an error answering this and have exhausted retries — it's been flagged for review.").then(() => true, () => false);
     const alerted = await alert(deadLetterAlertText(item, attempts, errText, { told })).then((r) => r !== false, () => true);
-    emitLine({ source: "twist-inbox-dead-letter", what: "dead-letter", class: "dead-letter", cause: failureCause(errText), alerted, at });
+    emitLine({ source: "comms-inbox-dead-letter", what: "dead-letter", class: "dead-letter", cause: failureCause(errText), alerted, at });
   }
 
   // Bookkeeping ON TOP OF an already-failed turn: classify the error and record the verdict
@@ -277,7 +277,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
     // reaction is idempotent, so the retry's claim-time add is a no-op.
     const delay = BACKOFF_MS[Math.min(attempts - 1, BACKOFF_MS.length - 1)];
     log(`turn failed for ${item.id} (attempt ${attempts}), retrying in ${delay}ms: ${String(err)}`);
-    emitLine({ source: "twist-inbox-retry", what: "consumer", class: "retry", cause: failureCause(String(err)), alerted: false, attempt: attempts, at: now() }, failureLimiter);
+    emitLine({ source: "comms-inbox-retry", what: "consumer", class: "retry", cause: failureCause(String(err)), alerted: false, attempt: attempts, at: now() }, failureLimiter);
     await queue.transition(item.id, { state: "queued", nextAttemptAt: now() + delay, lastError: String(err) }, now());
   }
 
@@ -423,7 +423,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
           highWaterAlerted = true;
           const at = now();
           const alerted = (await safeAlert(backlogAlertText(waiting, at))) !== false;
-          emitLine({ source: "twist-inbox-backlog", what: "backlog", class: "backlog", cause: "none", alerted, at });
+          emitLine({ source: "comms-inbox-backlog", what: "backlog", class: "backlog", cause: "none", alerted, at });
         }
         for (const [peerId, f] of inFlight) {
           if (!f.hungAlerted && now() - f.startedAt > HUNG_TURN_ALERT_MS) {
@@ -431,7 +431,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
             const at = now();
             log(`turn for ${f.id} (${peerId}) running > ${HUNG_TURN_ALERT_MS / 60000}min`);
             const alerted = await alert(hungTurnAlertText(HUNG_TURN_ALERT_MS / 60000)).then((r) => r !== false, () => true);
-            emitLine({ source: "twist-inbox-hung-turn", what: "watchdog", class: "hung-turn", cause: "none", alerted, at });
+            emitLine({ source: "comms-inbox-hung-turn", what: "watchdog", class: "hung-turn", cause: "none", alerted, at });
           }
         }
         // Drain first, claim second: the whole point is that an unanswerable backlog never

@@ -1,9 +1,10 @@
 // failure-line.js — the failure line: one `STACKSBOT_FAILURE {json}` line per failure, written to the
 // gateway's stdout so Stacksbot's System Health Review can count the inbox's failures.
 //
-// Vendored from sanctuarycomputer/stacksbot scripts/lib/failure-line.mjs at a3bf1f5a (contract
-// docs/contracts/failure-line.md 1.0). Change it only with that file; test/failure-line.test.js pins it to the
-// contract's fixture lines. SOURCES is home's scripts/lib/failure-producers.mjs list, written out here.
+// Vendored from sanctuarycomputer/stacksbot scripts/lib/failure-line.mjs at ee157bcc79 (contract
+// docs/contracts/failure-line.md 1.5): the formatter, rate limiter, stdout sink and parser. Left out: fileSink, pid1Sink
+// (a plugin writes to stdout, contract §5) and SIGNATURE_MAP (unused here). Change it only with that file;
+// test/failure-line.test.js pins it. SOURCES is home's registry list, written out.
 //
 // The line is closed by construction: the formatter reads each known field once, validates that snapshot
 // against a closed vocabulary or a narrow pattern, and writes only it. No message text, secret, session key,
@@ -18,6 +19,7 @@ export const SOURCES = Object.freeze([
   "spend-guard-session",
   "spend-guard-credit",
   "fix-run-flagged",
+  "quickbooks-check",
   "twist-inbox-dead-letter",
   "twist-inbox-storage",
   "twist-inbox-backlog",
@@ -27,6 +29,14 @@ export const SOURCES = Object.freeze([
   "job-delivery",
   "twist-inbox-retry",
   "gateway",
+  "chat-post",
+  "chat-no-place",
+  "comms-inbox-retry",
+  "comms-inbox-dead-letter",
+  "comms-inbox-storage",
+  "comms-inbox-backlog",
+  "comms-inbox-hung-turn",
+  "comms-inbox-loop-breaker",
 ]);
 export const KINDS = Object.freeze(["job", "sync", "check", "inbox", "tool", "turn", "model"]);
 export const CLASSES = Object.freeze([
@@ -368,4 +378,96 @@ export function emitFailure(fields, { sink, now = Date.now, rand = Math.random, 
     unadmit();
     return false;
   }
+}
+
+const MARKER = "STACKSBOT_FAILURE";
+// None, a plugin console timestamp, the timestamp then [plugins], or a piped bootstrap subshell's tag (§6).
+const WRAPPED_RE =
+  /^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d (?:\[plugins\] )?|\[bootstrap\] [^:\n]{1,40}: )?STACKSBOT_FAILURE \{/;
+
+/** The end (exclusive) of the balanced object starting at `start`, with strings and escapes respected; -1 if none. */
+function objectEnd(text, start) {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === "\\") i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+/** The first problem with a parsed line object, or null; the order is §3's. */
+function lineProblem(o) {
+  if (o.v !== VERSION) return "version";
+  if (typeof o.fid !== "string" || !FID_RE.test(o.fid)) return "field:fid";
+  if (typeof o.at !== "string" || isoOf(o.at) !== o.at) return "field:at";
+  if (oneOf(KINDS, o.kind) === undefined) return "field:kind";
+  if (oneOf(SOURCES, o.source) === undefined) return "field:source";
+  if (o.what !== "?" && checkWhat(o.kind, o.what) !== o.what) return "field:what";
+  if (oneOf(CLASSES, o.class) === undefined) return "field:class";
+  if (oneOf(CAUSES, o.cause) === undefined) return "field:cause";
+  if (typeof o.alerted !== "boolean") return "field:alerted";
+  for (const [key, rule] of Object.entries(OPTIONAL_RULES)) {
+    if (Object.hasOwn(o, key) && rule(o[key]) === undefined) return `field:${key}`;
+  }
+  return null;
+}
+
+/**
+ * Read failure lines out of Render log rows (`{ timestamp, message }`), contract §6. Rows without the prefix
+ * are skipped; every other row is one line or one malformed row (counted with its first problem, never its text).
+ * Lines are re-projected to §3's fields and deduped on `fid`, the first kept; a line's `timestamp` is the row's,
+ * as `toISOString()`.
+ */
+export function parseFailureLines(rows) {
+  const lines = [];
+  const malformed = { count: 0, rows: [] };
+  const seen = new Set();
+  const bad = (index, problem) => {
+    malformed.count++;
+    malformed.rows.push({ index, problem });
+  };
+  for (const [index, row] of (Array.isArray(rows) ? rows : []).entries()) {
+    const message = row?.message;
+    if (typeof message !== "string" || !message.includes(MARKER)) continue;
+    const head = WRAPPED_RE.exec(message);
+    if (!head) {
+      bad(index, "position");
+      continue;
+    }
+    const start = head[0].length - 1;
+    const end = objectEnd(message, start);
+    let object;
+    try {
+      object = end < 0 ? undefined : JSON.parse(message.slice(start, end));
+    } catch {
+      object = undefined;
+    }
+    if (object === undefined) {
+      bad(index, "json");
+      continue;
+    }
+    const problem = lineProblem(object);
+    if (problem) {
+      bad(index, problem);
+      continue;
+    }
+    const ts = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : Number.NaN;
+    const at = Date.parse(object.at);
+    if (!Number.isFinite(ts) || at - ts > SKEW_MS || ts - at > MAX_DELAY_MS) {
+      bad(index, "time");
+      continue;
+    }
+    if (seen.has(object.fid)) continue;
+    seen.add(object.fid);
+    const line = {};
+    for (const key of FIELD_ORDER) if (Object.hasOwn(object, key)) line[key] = object[key];
+    lines.push({ line, timestamp: new Date(ts).toISOString() });
+  }
+  return { lines, malformed };
 }

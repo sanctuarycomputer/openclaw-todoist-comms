@@ -11,7 +11,7 @@
 import { ALERT_HEADER } from "./consumer.js";
 import { isLive, peerTarget } from "./mutes.js";
 import { appendUrgentWake, subjectOfPeer } from "./urgent-wakes.js";
-import { emitFailure } from "./failure-line.js";
+import { emitFailure, stdoutSink } from "./failure-line.js";
 import { convOnly, resolveOutboundTarget } from "./routing.js";
 
 // The wake writer named by contract comms-channel 1.1 §9.
@@ -112,10 +112,10 @@ export function createCriticalNotifier({ post, fallback, log, to }) {
  * @param {{enabled:boolean, maxTurns:number, windowMinutes:number, muteHours:number}} deps.config
  * @param {object} [deps.env] where the Urgent wake goes ($OPENCLAW_STATE_DIR); process.env by default
  * @param {typeof appendUrgentWake} [deps.appendWake] injectable for tests
- * @param {(line: string) => unknown} [deps.failureSink] where each trip's STACKSBOT_FAILURE line goes; none by
- *   default, so nothing is written (contract comms-channel 1.0 §11: no Comms failure lines in milestone 1)
+ * @param {(line: string) => unknown} [deps.failureSink] where each trip's STACKSBOT_FAILURE line goes; stdout by
+ *   default (contract failure-line §5; comms-channel 1.1 §11)
  */
-export function createLoopBreaker({ mutes, notify, config = DEFAULT_LOOP_BREAKER, log, now = Date.now, env = process.env, appendWake = appendUrgentWake, failureSink = undefined }) {
+export function createLoopBreaker({ mutes, notify, config = DEFAULT_LOOP_BREAKER, log, now = Date.now, env = process.env, appendWake = appendUrgentWake, failureSink = stdoutSink }) {
   const windowMs = config.windowMinutes * 60_000;
   const muteMs = config.muteHours * 3600_000;
   const turns = new Map(); // peerId -> dispatch times inside the window, oldest first
@@ -136,7 +136,7 @@ export function createLoopBreaker({ mutes, notify, config = DEFAULT_LOOP_BREAKER
   function emitTrip(at, alertedOf) {
     try {
       emitFailure(
-        { kind: "inbox", source: "twist-inbox-loop-breaker", what: "loop-breaker", class: "loop-trip", cause: "none", alerted: alertedOf() === true, at },
+        { kind: "inbox", source: "comms-inbox-loop-breaker", what: "loop-breaker", class: "loop-trip", cause: "none", alerted: alertedOf() === true, at },
         { sink: failureSink, now: () => at },
       );
     } catch {

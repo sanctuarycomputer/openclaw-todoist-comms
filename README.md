@@ -29,7 +29,7 @@ A reply that triggers a reply never stops on its own. Three guards, cheapest fir
 
 Each trip also appends one wake for Stacksbot's Urgent runner to `$OPENCLAW_STATE_DIR/urgent/wakes-YYYY-MM-DD.jsonl` (contract comms-channel 1.1 §9, urgent 1.3): `source: "floor"`, `signal: 8`, subject `comms:conv:<peer>`, `facts.by: "comms-loop-breaker"`, and a `mute-conversation` lever with `{ channel: "comms", conversation }` when the trip wrote the mute, else `propose`. When the Critical posted as a DM, the wake names it (`dm_posted: true`, `dm_service: "comms"`, `anchors: { comms: <message id> }`), so the runner adopts that DM instead of sending the owner a second one in Comms; otherwise `dm_posted` is `false`. Each successful bot lookup replaces `urgent/bots-comms.json` (`{ at, ids }`).
 
-This version writes no `STACKSBOT_FAILURE` lines (contract §11): the emitter is kept, with no sink. Alerts to the ops target still go out.
+A retry, a dead letter, the storage, backlog and hung-turn alerts and a loop-breaker trip each write a `STACKSBOT_FAILURE` line to the gateway's stdout (contract failure-line 1.5; comms-channel 1.1 §11), with the sources `comms-inbox-retry`, `-dead-letter`, `-storage`, `-backlog`, `-hung-turn` and `-loop-breaker`; retries are rate-limited (one per cause a minute). No line holds message text, a person's name, a message or conversation id, or a token. Alerts to the ops target still go out.
 
 ## Configuration
 
