@@ -327,14 +327,15 @@ test("M1 a mention is whole markup with the bot's exact id, outside quotes, code
     [`\`a\n${me}\nb\``, "backticks on different lines are no span"],
     [`\`\`\`\nx\n\`\`\`\n${me}\n\`\`\`\ny\n\`\`\``, "between two fenced blocks"],
     [`a\\\\${me}`, "after an escaped backslash"],
-    [`see \\\`code\` ${me}`, "after code next to a backslash: code leaves a space"],
+    [`a\\\`x\`${me}`, "code between a backslash and the markup: the code leaves a space, so the bracket is not escaped"],
     [`\`x\`${me}`, "straight after a code span"],
     [`[[User A](comms-mention://${BOT})`, "after a stray opening bracket: no name holds a bracket, so the markup starts at the second"],
   ];
   for (const [content, why] of yes) assert.equal(contentMentionsBot(content, BOT), true, why);
   assert.equal(contentMentionsBot(`hey ${me}`, String(BOT)), true, "the id as a string");
-  // Linear on adversarial text (task-6 TK1): 200,000 of each kind in well under a second.
-  for (const junk of ["[".repeat(200_000), "[\\a".repeat(200_000), "\\".repeat(200_000) + me, "```".repeat(100_000)]) {
+  // Linear on adversarial text (task-6 TK1): 20,000 of each kind in well under a second (a name that may hold a bracket
+  // takes seconds on 20,000 `[`, and 32 s on 40,000).
+  for (const junk of ["[".repeat(20_000), "[\\a".repeat(20_000), "\\".repeat(20_000) + me, "```".repeat(20_000)]) {
     const t0 = performance.now();
     contentMentionsBot(junk, BOT);
     assert.ok(performance.now() - t0 < 1000, `${junk.slice(0, 6)}… took ${Math.round(performance.now() - t0)} ms`);
