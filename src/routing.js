@@ -62,7 +62,8 @@ const MENTION_MARKUP = /(?<!\\)\[(?:[^[\]\\\n]|\\.)+\]\(comms-mention:\/\/(\d+)\
 /**
  * Whether `content` mentions the bot (comms-plugin-576; 555 TE6, FA2): whole mention markup whose id is the bot's
  * exactly, outside a fenced code block, an inline code span and a line starting `>` (a quote), with neither bracket
- * escaped. A fence is ``` or ~~~, to its match or, unclosed, to the end; a span is one line. Code is replaced by a
+ * escaped. A quote is a line, as written, whose first non-space character is `>`. A fence is ``` or ~~~, to its
+ * match or, unclosed, to the end; a span is one line. Code is replaced by a
  * space, never joined to what follows, and an escaped backslash is a backslash, so `\\[` opens markup (task-6 TK3).
  * The one mention rule: the producer, the consumer, the ⏳ and the agent's WasMentioned all ask it, so they agree.
  * Independent of Comms' `direct_mention` flag.
@@ -71,13 +72,15 @@ export function contentMentionsBot(content, botUserId) {
   if (typeof content !== "string" || !content) return false; // not text: no mention, and never a throw
   const bot = String(botUserId ?? "");
   if (!bot) return false;
+  // Quoted lines go first, read as written: stripping code first could make a line look quoted, or hide a quote
+  // (task-6b TL1).
   const said = content
-    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, " ")
-    .replace(/`[^`\n]+`/g, " ")
-    .replace(/\\\\/g, "  ")
     .split("\n")
     .filter((line) => !/^\s*>/.test(line))
-    .join("\n");
+    .join("\n")
+    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, " ")
+    .replace(/`[^`\n]+`/g, " ")
+    .replace(/\\\\/g, "  ");
   for (const m of said.matchAll(MENTION_MARKUP)) if (m[1] === bot) return true;
   return false;
 }

@@ -391,12 +391,15 @@ test("WasMentioned asks the raw content, as the producer and the consumer do, ne
   const odd = `[[x](comms-mention://1000004)](comms-mention://${BOT}) hello`;
   const plain = `${MENTION} hello`;
   const h = await start(t, {
-    threads: { [THREAD]: fresh({ comments: [comment(0, { content: odd }), comment(1, { id: "cm1", content: plain })] }) },
+    // The bot's own opening post: no turn of its own, so the two turns are the two comments'.
+    threads: { [THREAD]: fresh({ creator: BOT, creator_name: "User A", comments: [comment(0, { content: odd }), comment(1, { id: "cm1", content: plain })] }) },
     config: { groupPolicy: "open", groups: { [CHANNEL_PEER]: { requireMention: false } } },
   });
-  // The opening post is a turn too: the channel doesn't require the mention.
   const of = (sid) => h.contexts.find((c) => c.MessageSid === sid);
   await h.until(() => of("cm0") && of("cm1"), "both comments' turns");
   assert.deepEqual([of("cm0").WasMentioned, of("cm1").WasMentioned], [false, true]);
+  assert.deepEqual(h.contexts.map((c) => c.MessageSid), ["cm0", "cm1"]);
+  // openclaw's gate is told the same at admission (inbound.js admissionVerdict; task-6b TL3), one ask a turn.
+  assert.deepEqual(asked.ingress.map((m) => m.mentionFacts?.wasMentioned), [false, true], "start() clears the record");
   assert.match(of("cm0").BodyForAgent, /\[x\]\(comms-mention:\/\/1000001\)/, "the cleaned text the old rule read: markup with the bot's id");
 });
