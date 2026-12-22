@@ -166,10 +166,10 @@ test("own posts: one store per file in a process, logging to whoever opened it l
   assert.equal(open(join(tempDir(), "own-posts.json")).has("tool"), false, "another path is another store");
 });
 
-/** The state files' paths as a new process with this env has them. */
+/** The state files' paths as a new process with this env has them, run from a folder that isn't the plugin's. */
 const pathsWith = (env) => {
   const code = `import(${JSON.stringify(new URL("../src/paths.js", import.meta.url).href)}).then((m) => console.log(JSON.stringify([m.CURSORS_FILE, m.QUEUE_FILE, m.OWN_POSTS_FILE])))`;
-  const { status, stdout, stderr } = spawnSync(process.execPath, ["-e", code], { env, encoding: "utf8" });
+  const { status, stdout, stderr } = spawnSync(process.execPath, ["-e", code], { env, cwd: tempDir(), encoding: "utf8" });
   assert.equal(status, 0, stderr);
   return JSON.parse(stdout);
 };
