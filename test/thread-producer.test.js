@@ -247,6 +247,7 @@ test("item shape: a thread comment's queued item, every peer 32 lowercase hex", 
     id: "thread-comment:cm1x0", kind: "thread", peerId: `thread:${peerOf(1)}`, threadId: peerOf(1), channelId: peerOf(901),
     messageId: "cm1x0", objIndex: 0, senderId: OWNER, senderName: "User B", content: `${MENTION} hi`, attachmentCount: 1,
     postedTs: FRESH_TS + 10, firstSightBacklog: false, state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: NOW_MS,
+    recipients: [], groups: [],
   });
   for (const p of [item.threadId, item.channelId]) assert.match(p, /^[0-9a-f]{32}$/);
   assert.equal(channelOf(1), idOf(901));
@@ -918,3 +919,25 @@ test("TG5 a cut-off the mark swallows: the loop stops before the next sweep, and
   await s.pollThreads();
   assert.deepEqual(getones(s).slice(3), [4, 5, 6].map(idOf));
 });
+
+// ---------------------------------------------------------------- comms-plugin-576: the trigger's audience
+
+test("A7 a thread item carries the comment's recipients and groups, the opening post the thread's; a row without them, []", async () => {
+  const s = await setup({
+    [idOf(1)]: threadWith({
+      content: `${MENTION} look`, posted_ts: FRESH_TS + 5, over: { recipients: [1000005], groups: ["EVERYONE"] },
+      comments: [comment(1, 0, { content: `${MENTION} hi`, recipients: [1000004], groups: ["g1"] }), comment(1, 1, { content: `${MENTION} again` })],
+    }),
+    // A thread answered without the two fields (undefined is left out of the JSON): its opening post's are [] too.
+    [idOf(2)]: threadWith({ content: `${MENTION} bare`, posted_ts: FRESH_TS + 5, over: { recipients: undefined, groups: undefined } }),
+  });
+  await s.pollThreads();
+  const byId = Object.fromEntries(s.queued().map((i) => [i.id, [i.recipients, i.groups]]));
+  assert.deepEqual(byId, {
+    [`thread-post:${peerOf(1)}`]: [[1000005], ["EVERYONE"]],
+    "thread-comment:cm1x0": [[1000004], ["g1"]],
+    "thread-comment:cm1x1": [[], []],
+    [`thread-post:${peerOf(2)}`]: [[], []],
+  });
+});
+

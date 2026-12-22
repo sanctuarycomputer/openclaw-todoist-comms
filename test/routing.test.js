@@ -57,10 +57,17 @@ test("targets: conv: or dm: and a peer, with or without todoist-comms:, is a con
   }
 });
 
-test("targets: a thread target is refused, and the error says why", () => {
-  for (const to of [`thread:${PEER}`, `todoist-comms:thread:${PEER}`, "thread:7882650", "thread:"]) {
-    assert.throws(() => parseTarget(to), /threads are milestone 2/, to);
+test("targets: a thread target is its peer, with or without the channel's name (contract comms-channel 1.1 §6)", () => {
+  for (const to of [`thread:${PEER}`, `todoist-comms:thread:${PEER}`, ` thread:${PEER} `]) {
+    assert.deepEqual(parseTarget(to), { kind: "thread", id: PEER }, to);
   }
+  for (const to of ["thread:7882650", "thread:", `thread:${PEER.slice(1)}`, `thread:${PEER.toUpperCase()}`, `thread:${PEER}0`]) {
+    assert.throws(() => parseTarget(to), /invalid target/, to);
+  }
+});
+
+test("B7 dm:<peer> stays a DM target: openclaw sends DM deliveries to OriginatingTo, which is dm:<peer> (src/inbound.js; durable-delivery)", () => {
+  for (const to of [`dm:${PEER}`, `todoist-comms:dm:${PEER}`]) assert.deepEqual(parseTarget(to), { kind: "conv", id: PEER }, to);
 });
 
 test("targets: only a 32-character lowercase hex peer is one", () => {
@@ -160,6 +167,12 @@ test("fastAckDecision acknowledges only what the bot will actually answer", () =
   // A stale DM message must not even reach the (network) classification.
   assert.equal(decide({ kind: "conv", content: "any news?", postedTs: SEC - 25 * 3600 }), "none");
   assert.equal(decide({ postedTs: undefined }), "none");               // no timestamp reads as ancient
+  // The ⏳ asks the one mention rule (task-6c TM1): never for a lookalike the agent won't be told is a mention.
+  const me = `[Bot](comms-mention://${BOT})`;
+  for (const content of [`> ${me} said`, `see \`${me}\``, `\`\`\`\n${me}\n\`\`\``, `[Bot](comms-mention://${BOT}5) hi`, `\\${me}`, `comms-mention://${BOT}`]) {
+    assert.equal(decide({ content }), "none", content);
+  }
+  assert.equal(decide({ content: `> quoted\n${me} hi` }), "ack", "a mention after a quoted line");
 });
 
 // Delivered live as if it were the answer, which recorded the item `done` — a transient
@@ -289,6 +302,70 @@ test("content mention backstop matches comms-mention markup", () => {
   assert.equal(contentMentionsBot("", BOT), false);
 });
 
+test("a recap naming a Comms thread target is a recap, as one naming a DM is (final-1b FB1)", () => {
+  const peer = "a19b2f3a7c4d7e8fa1b2c3d4e5f60718";
+  for (const to of [`thread:${peer}`, `todoist-comms:thread:${peer}`, `conv:${peer}`]) {
+    assert.equal(isCronMetaRecap(`Digest posted to ${to}.`), true, to);
+  }
+  assert.equal(isCronMetaRecap(`Digest posted to thread:${peer.slice(1)}.`), false, "not a peer: no evidence");
+});
+
+test("M1 a mention is whole markup with the bot's exact id, outside quotes, code and escapes (comms-plugin-576; 555 TE6, FA2)", () => {
+  const me = `[User A](comms-mention://${BOT})`;
+  const not = [
+    [`hey [User D](comms-mention://${BOT}5) look`, "a longer id that starts with the bot's"],
+    [`hey [User D](comms-mention://5${BOT}) look`, "a longer id that ends with the bot's"],
+    [`> ${me} said this`, "a quoted line"],
+    [`   > ${me} said this`, "a quoted line, indented"],
+    [`see \`${me}\` here`, "an inline code span"],
+    [`\`\`\`\n${me}\n\`\`\``, "a fenced block"],
+    [`text\n\`\`\`js\nfoo ${me}\n\`\`\`\nmore`, "a fenced block with a language"],
+    [`\\[User A\\](comms-mention://${BOT})`, "both brackets escaped"],
+    [`\\[User A](comms-mention://${BOT})`, "the opening bracket alone escaped"],
+    [`comms-mention://${BOT}`, "a bare link"],
+    [`(comms-mention://${BOT})`, "a link with no name"],
+    [`[User A](comms-group-mention://${BOT})`, "a group mention"],
+    [`[User A\\](comms-mention://${BOT})`, "the closing bracket alone escaped"],
+    [`[User A](comms-mention://${BOT}x)`, "an id with a letter after it (final-1 FA5)"],
+    [`[User A](comms-mention://${BOT}`, "no closing parenthesis (final-1 FA5)"],
+    [`[User A](comms-mention://0${BOT})`, "a leading zero: not the same id as written (final-1 FA5)"],
+    [`[User A](comms-mention://${String(BOT).slice(0, -1)})`, "a shorter id the bot's starts with (final-1b FB4)"],
+    [`a\\\\\\${me}`, "three backslashes: an escaped backslash, then an escaped bracket"],
+    [`\`\`\` \`\n${me}\n\` \`\`\``, "a fence holding backticks: fences go before spans (task-6c TM2)"],
+    [`a \`\`\`\n> b \`\`\` ${me}`, "on a quoted line, though a fence opens on the line before it"],
+    [`> quoted \`x\` ${me}`, "on a quoted line with code on it"],
+    [`\`\`\`\nopen ${me}`, "an unclosed fence: code to the end"],
+    [`~~~\n${me}\n~~~`, "a ~~~ fence"],
+    [`${"[".repeat(5)}x](comms-mention://${BOT}5)`, "brackets before a lookalike id"],
+  ];
+  for (const [content, why] of not) assert.equal(contentMentionsBot(content, BOT), false, why);
+  const yes = [
+    [`hey ${me} help`, "plain markup"],
+    [`> a quoted line\n${me} help`, "markup after a quoted line"],
+    [`[User B](comms-mention://427360) and ${me}`, "the bot's id among other mentions"],
+    [`\`code\` then ${me}`, "markup after a code span"],
+    [`\`\`\`\nblock\n\`\`\`\n${me}`, "markup after a fenced block"],
+    [`[User \\] A](comms-mention://${BOT})`, "an escaped bracket inside the name"],
+    [`\`a\n${me}\nb\``, "backticks on different lines are no span"],
+    [`\`\`\`\nx\n\`\`\`\n${me}\n\`\`\`\ny\n\`\`\``, "between two fenced blocks"],
+    [`a\\\\${me}`, "after an escaped backslash"],
+    [`a\\\\\\\\${me}`, "after four backslashes: two escaped backslashes"],
+    [`\`x\`> ${me}`, "after code and a >: the line, as written, is not a quote"],
+    [`a\\\`x\`${me}`, "code between a backslash and the markup: the code leaves a space, so the bracket is not escaped"],
+    [`\`x\`${me}`, "straight after a code span"],
+    [`[[User A](comms-mention://${BOT})`, "after a stray opening bracket: no name holds a bracket, so the markup starts at the second"],
+  ];
+  for (const [content, why] of yes) assert.equal(contentMentionsBot(content, BOT), true, why);
+  assert.equal(contentMentionsBot(`hey ${me}`, String(BOT)), true, "the id as a string");
+  // Linear on adversarial text (task-6 TK1): 20,000 of each kind in well under a second (a name that may hold a bracket
+  // takes seconds on 20,000 `[`, and 32 s on 40,000).
+  for (const junk of ["[".repeat(20_000), "[\\a".repeat(20_000), "\\".repeat(20_000) + me, "```".repeat(20_000)]) {
+    const t0 = performance.now();
+    contentMentionsBot(junk, BOT);
+    assert.ok(performance.now() - t0 < 1000, `${junk.slice(0, 6)}… took ${Math.round(performance.now() - t0)} ms`);
+  }
+});
+
 test("newInboundItems returns only newer, non-self items in order", () => {
   const items = [
     { obj_index: 9, creator: 427360, content: "c" },
@@ -386,7 +463,11 @@ test("resolveOutboundTarget: explicit target wins, else falls back to defaultTo,
   assert.deepEqual(resolveOutboundTarget(`conv:${PEER}`, `conv:${other}`), { kind: "conv", id: PEER });
   assert.deepEqual(resolveOutboundTarget("", `conv:${other}`), { kind: "conv", id: other });
   assert.deepEqual(resolveOutboundTarget(undefined, ` conv:${other} `), { kind: "conv", id: other });
-  assert.throws(() => resolveOutboundTarget("thread:5", `conv:${other}`), /milestone 2/, "a bad target never falls back");
+  assert.throws(() => resolveOutboundTarget("thread:5", `conv:${other}`), /invalid target/, "a bad target never falls back");
+  assert.deepEqual(resolveOutboundTarget(`thread:${PEER}`, `conv:${other}`), { kind: "thread", id: PEER }, "a thread named by the sender");
+  for (const fallback of [`thread:${PEER}`, `todoist-comms:thread:${PEER}`]) {
+    assert.throws(() => resolveOutboundTarget(undefined, fallback), /defaultTo must be a conv: target/, fallback);
+  }
   assert.throws(() => resolveOutboundTarget("", ""), /no delivery target/);
   assert.throws(() => resolveOutboundTarget(undefined, undefined), /no delivery target/);
 });

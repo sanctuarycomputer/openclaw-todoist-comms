@@ -13,7 +13,7 @@
 // without a receipt, so the ledger keeps saying not-delivered (which is then correct).
 // This module has no openclaw-SDK imports so it is testable in the plugin's own suite.
 import { fromPeer } from "../comms-api/ids.js";
-import { readNewest } from "./pages.js";
+import { readNewest, readNewestComments } from "./pages.js";
 import { isMessage } from "./routing.js";
 
 /** How far back a bot post still counts as "the deliverable this recap refers to". */
@@ -41,12 +41,16 @@ export function newestSelfPost(items, { botUserId, nowMs = Date.now(), windowMs 
 }
 
 /**
- * The bot's newest recent post in a peer's conversation. Any error resolves to null: a failed lookup must never become
- * a made-up receipt, nor a thrown delivery error.
+ * The bot's newest recent post in a peer's conversation, or with `kind: "thread"` among a thread's newest comments
+ * (comms-plugin-576). Any error resolves to null: a failed lookup must never become a made-up receipt, nor a thrown
+ * delivery error.
+ * @param {any} client
+ * @param {{ peer?: string, kind?: "conv"|"thread", botUserId?: string|number, nowMs?: number, windowMs?: number }} [options]
  */
-export async function findRecentSelfPost(client, { peer, botUserId, nowMs, windowMs } = {}) {
+export async function findRecentSelfPost(client, { peer, kind = "conv", botUserId, nowMs, windowMs } = {}) {
   try {
-    return newestSelfPost(await readNewest(client, fromPeer(peer)), { botUserId, nowMs, windowMs });
+    const items = kind === "thread" ? await readNewestComments(client, fromPeer(peer)) : await readNewest(client, fromPeer(peer));
+    return newestSelfPost(items, { botUserId, nowMs, windowMs });
   } catch {
     return null;
   }

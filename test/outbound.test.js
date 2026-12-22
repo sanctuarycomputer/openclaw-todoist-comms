@@ -6,9 +6,10 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createOwnPosts } from "../src/own-posts.js";
-import { toPeer } from "../comms-api/ids.js";
+import { fromPeer, toPeer } from "../comms-api/ids.js";
 import { skip, stubSdk } from "./sdk-stubs.js";
-import { BOT, DM, OPEN_CHANNEL, OWNER, PEER, STRANGER, dmWith, fakeComms, idOf } from "./fake-comms.js";
+import { BOT, DM, OPEN_CHANNEL, OWNER, PEER, STRANGER, channelOf, dmWith, fakeComms, idOf, peerOf, threadWith } from "./fake-comms.js";
+import { assertNeverWide } from "./thread-harness.js";
 
 const outbound = stubSdk() ? await import("../src/outbound.js") : null;
 
@@ -25,9 +26,9 @@ after(() => {
 const RECAP = "Digest delivered to the owner's DM. Already posted to the Deliver To target.";
 const GETONE = "conversations/getone";
 
-function setup(t, { conversations = {}, section = {} } = {}) {
+function setup(t, { conversations = {}, section = {}, threads = {}, channels = {} } = {}) {
   const warned = t.mock.method(console, "warn", () => {});
-  const api = fakeComms({ conversations: { [DM.id]: { getone: DM, rows: [] }, ...conversations } });
+  const api = fakeComms({ conversations: { [DM.id]: { getone: DM, rows: [] }, ...conversations }, threads, channels });
   const ownPostsPath = join(tempDir(), "own-posts.json");
   const cfg = { channels: { "todoist-comms": { token: "fake", workspaceId: 1000002, botUserId: BOT, dmPolicy: "allowlist", allowFrom: [String(OWNER)], defaultTo: `conv:${PEER}`, ...section } } };
   const send = (to, text = "hello") => outbound.sendToComms({ cfg, to, text }, { fetchImpl: api.fetchImpl, ownPostsPath });
@@ -84,10 +85,9 @@ test("send: no target means defaultTo, and neither is an error", { skip }, async
   assert.deepEqual(none.api.calls, []);
 });
 
-test("send: a thread target, and a channel that isn't configured, are refused without a request", { skip }, async (t) => {
-  const s = setup(t);
-  await assert.rejects(s.send(`thread:${PEER}`), /threads are milestone 2/);
-  await assert.rejects(setup(t, { section: { botUserId: "" } }).send(`conv:${PEER}`), /not configured/);
+test("send: a channel that isn't configured is refused without a request", { skip }, async (t) => {
+  const s = setup(t, { section: { botUserId: "" } });
+  await assert.rejects(s.send(`conv:${PEER}`), /not configured/);
   assert.deepEqual(s.api.calls, []);
 });
 
@@ -130,4 +130,100 @@ test("send: sendText is one call of sendToComms, which by default keeps ids in t
   assert.match(source, /^ {4}sendText: \(\{ cfg, to, text \}\) => sendToComms\(\{ cfg, to, text \}\),$/m);
   assert.match(source, /export async function sendToComms\(\{ cfg, to, text \}, \{ fetchImpl = fetch, ownPostsPath = OWN_POSTS_FILE \} = \{\}\)/);
   assert.match(source, /import \{ OWN_POSTS_FILE \} from "\.\/paths\.js";/);
+});
+
+// ---- comms-plugin-576: a send to a thread (spec Design 7, B1-B6). Never channel-wide: every case ends with assertNeverWide.
+const OPEN = { groupPolicy: "open" };
+const TPEER = peerOf(1);
+const NEW = 1000004;
+const DEFAULTS = { use_default_recipients: true, default_recipients: [NEW, BOT], default_groups: ["g1"] };
+const comment = (i, over = {}) => ({ id: `cb${i}`, thread_id: idOf(1), obj_index: i, creator: BOT, creator_name: "User A", posted_ts: Math.floor(Date.now() / 1000) - 600, content: "# Digest", system_message: null, deleted: false, ...over });
+
+test("B1 a send to a thread, by either form, is one comment to the channel's default recipients, never its default groups", { skip }, async (t) => {
+  const s = setup(t, { threads: { [idOf(1)]: threadWith() }, channels: { [channelOf(1)]: DEFAULTS }, section: OPEN });
+  for (const to of [`thread:${TPEER}`, `todoist-comms:thread:${TPEER}`]) {
+    const { messageId } = await s.send(to);
+    const c = s.api.commentAdds().at(-1);
+    assert.deepEqual([c.thread_id, c.recipients, c.groups, c.content, c.id], [idOf(1), [NEW], [], "hello", messageId], to);
+    assert.equal(s.recorded(messageId), true, "not a reply: on own-posts");
+  }
+  assert.deepEqual(s.api.calls.map((c) => c.path), ["threads/getone", "channels/getone", "comments/add", "threads/getone", "channels/getone", "comments/add"]);
+  assert.equal(s.api.calls[1].query.id, channelOf(1), "the thread's own channel");
+  assert.equal(s.api.posts().length, 0, "nothing in a DM");
+  assertNeverWide(s.api);
+});
+
+test("B2 without the channel's defaults: the thread's recipients and creator with its groups, else its participants, else refused", { skip }, async (t) => {
+  const own = setup(t, { threads: { [idOf(1)]: threadWith({ over: { recipients: [1000005], groups: ["g2", "EVERYONE", "EVERYONE_IN_THREAD"] } }) }, channels: { [channelOf(1)]: { ...DEFAULTS, use_default_recipients: false } }, section: OPEN });
+  await own.send(`thread:${TPEER}`);
+  assert.deepEqual(own.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[1000005, OWNER], ["g2"]]]);
+  assertNeverWide(own.api);
+  const bots = setup(t, { threads: { [idOf(1)]: threadWith({ creator: BOT, over: { recipients: [], groups: [], participants: [BOT, 1000006] } }) }, channels: { [channelOf(1)]: {} }, section: OPEN });
+  await bots.send(`thread:${TPEER}`);
+  assert.deepEqual(bots.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[1000006], []]]);
+  assertNeverWide(bots.api);
+  const nobody = setup(t, { threads: { [idOf(1)]: threadWith({ creator: BOT, over: { recipients: [], groups: ["EVERYONE"], participants: [BOT] } }) }, channels: { [channelOf(1)]: DEFAULTS, ...{} }, section: OPEN });
+  nobody.api.channels[channelOf(1)] = { ...DEFAULTS, default_recipients: [BOT] };
+  await assert.rejects(nobody.send(`thread:${TPEER}`), /nobody to notify/);
+  assert.equal(nobody.api.count("comments/add"), 0);
+  assert.equal(existsSync(nobody.ownPostsPath), false, "nothing recorded");
+});
+
+test("B3 a channel that can't be read falls to the thread's audience with one log line; a thread that can't be read is refused", { skip }, async (t) => {
+  const s = setup(t, { threads: { [idOf(1)]: threadWith({ over: { recipients: [1000005], groups: [] } }) }, section: OPEN });
+  await s.send(`thread:${TPEER}`);
+  assert.deepEqual(s.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[1000005, OWNER], []]]);
+  assert.equal(s.warnings().filter((w) => /channel/.test(w) && w.includes(`thread:${TPEER}`)).length, 1, JSON.stringify(s.warnings()));
+  assertNeverWide(s.api);
+  const gone = setup(t, { channels: { [channelOf(1)]: DEFAULTS }, section: OPEN });
+  await assert.rejects(gone.send(`thread:${TPEER}`), /can't be read/);
+  assert.deepEqual(gone.api.paths(), ["threads/getone"], "no channel read, no post");
+});
+
+test("B4 a cron recap to a thread posts nothing: the bot's comment there 10 minutes ago is its receipt; none, no id", { skip }, async (t) => {
+  const s = setup(t, { threads: { [idOf(1)]: threadWith({ comments: [comment(0), comment(1, { id: "co1", creator: OWNER })] }) }, channels: { [channelOf(1)]: DEFAULTS }, section: OPEN });
+  assert.deepEqual(await s.send(`thread:${TPEER}`, RECAP), { messageId: "cb0", suppressed: true });
+  assert.deepEqual(s.api.paths(), ["threads/getone", "comments/get"]);
+  const none = setup(t, { threads: { [idOf(1)]: threadWith({ comments: [comment(0, { creator: OWNER })] }) }, channels: { [channelOf(1)]: DEFAULTS }, section: OPEN });
+  assert.deepEqual(await none.send(`thread:${TPEER}`, RECAP), { messageId: undefined, suppressed: true });
+  for (const x of [s, none]) {
+    assert.equal(x.api.count("comments/add"), 0);
+    assertNeverWide(x.api);
+  }
+});
+
+test("B4 a recap that names the thread it posted to, by its peer, posts nothing there, as a DM's does (final-1b FB1)", { skip }, async (t) => {
+  // A peer that starts with a letter, so no Twist thread number ("thread" and six digits) can match by accident.
+  const peer = "a19b2f3a7c4d7e8fa1b2c3d4e5f60718";
+  const id = fromPeer(peer);
+  const texts = [
+    `✅ Batch Grade Creative Network done — posted the run summary to thread:${peer}`,
+    `Observations Digest delivered to thread:${peer}.`,
+    `Digest posted to todoist-comms:thread:${peer}.`,
+  ];
+  for (const text of texts) {
+    const s = setup(t, { threads: { [id]: threadWith({ comments: [comment(0, { thread_id: id })] }) }, channels: { [channelOf(1)]: DEFAULTS }, section: OPEN });
+    assert.deepEqual(await s.send(`thread:${peer}`, text), { messageId: "cb0", suppressed: true }, text);
+    assert.equal(s.api.count("comments/add"), 0, text);
+  }
+});
+
+test("B5 while threads are off (groupPolicy absent or disabled) a thread send is refused before any Comms call, a report and a recap alike", { skip }, async (t) => {
+  for (const section of [{}, { groupPolicy: "disabled" }, { groupPolicy: "everyone" }]) {
+    for (const text of ["# Report", RECAP]) {
+      const s = setup(t, { threads: { [idOf(1)]: threadWith({ comments: [comment(0)] }) }, channels: { [channelOf(1)]: DEFAULTS }, section });
+      await assert.rejects(s.send(`thread:${TPEER}`, text), /threads are off/, JSON.stringify([section, text]));
+      assert.deepEqual(s.api.calls, [], JSON.stringify([section, text]));
+    }
+  }
+});
+
+test("B6 defaultTo and criticalTo stay conv: targets: a thread there is refused (contract comms-channel 1.1 §6)", { skip }, async (t) => {
+  const s = setup(t, { threads: { [idOf(1)]: threadWith() }, channels: { [channelOf(1)]: DEFAULTS }, section: { ...OPEN, defaultTo: `thread:${TPEER}` } });
+  await assert.rejects(s.send(undefined), /defaultTo must be a conv: target/);
+  assert.deepEqual(s.api.calls, []);
+  const { criticalTarget } = await import("../src/loop-breaker.js");
+  assert.throws(() => criticalTarget({ criticalTo: `thread:${TPEER}` }, `conv:${PEER}`), /criticalTo must be a conv: target/);
+  assert.throws(() => criticalTarget({ criticalTo: undefined }, `thread:${TPEER}`), /defaultTo must be a conv: target/);
+  assert.deepEqual(criticalTarget({ criticalTo: `conv:${PEER}` }, `conv:${PEER}`), { kind: "conv", id: PEER });
 });

@@ -331,6 +331,9 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         return raw;
       };
       const base = { kind: "thread", peerId: `thread:${peer}`, threadId: peer, channelId: channelPeer };
+      // Whom the trigger told, kept as Comms gave it (copies; [] when absent): the reply's audience is worked out from
+      // it at the turn (src/audience.js, comms-plugin-576), and cleaned there.
+      const audienceOf = (raw) => ({ recipients: Array.isArray(raw.recipients) ? [...raw.recipients] : [], groups: Array.isArray(raw.groups) ? [...raw.groups] : [] });
       const toItem = (raw) => ({
         id: `thread-comment:${raw.id}`, ...base,
         messageId: raw.id, objIndex: raw.obj_index,
@@ -338,6 +341,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         content: raw.content ?? "", attachmentCount: fileCount(raw.attachments), postedTs: raw.posted_ts ?? 0,
         firstSightBacklog: isBacklog(firstSight, raw.posted_ts),
         state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: now(),
+        ...audienceOf(raw),
       });
       const keep = (its) => answerableInThread(its, channelPeer);
 
@@ -356,6 +360,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
             content: thread.content ?? "", attachmentCount: fileCount(thread.attachments), postedTs: thread.posted_ts ?? 0,
             firstSightBacklog: isBacklog(true, thread.posted_ts),
             state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: now(),
+            ...audienceOf(thread),
           });
         }
         let rows = [];

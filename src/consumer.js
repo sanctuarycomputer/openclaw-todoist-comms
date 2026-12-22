@@ -53,12 +53,14 @@ export function backlogAlertText(waiting, nowMs) {
   return `${ALERT_HEADER}\nNeeds Hugh: the bot has stopped keeping up with Twist: ${waiting.length} messages are waiting for a reply (more than ${HIGH_WATER}). The oldest is from ${oldest?.senderName || "someone"}, waiting ${ago(nowMs - (oldest?.postedTs ?? 0) * 1000)}. If it hasn't drained in 30 minutes, restart the service on Render.`;
 }
 
-/** A message that will never be answered (retries exhausted): one alert per message. */
-export function deadLetterAlertText(item, attempts, errText) {
+/**
+ * A message that will never be answered (retries exhausted): one alert per message. `told`: whether the in-place apology
+ * landed (comms-plugin-576), so the alert says the sender knows only when they do.
+ */
+export function deadLetterAlertText(item, attempts, errText, { told = true } = {}) {
   const error = String(errText ?? "").replace(/\s+/g, " ").slice(0, 240);
-  // Nothing is posted to a thread before comms-plugin-576, so its sender was not told.
-  if (item?.kind === "thread") return `${ALERT_HEADER}\nNeeds Hugh: the bot couldn't answer ${item?.senderName || "someone"}'s thread comment after ${attempts} tries and has given up on it. Error: ${error}`;
-  return `${ALERT_HEADER}\nNeeds Hugh: the bot couldn't answer ${item?.senderName || "someone"}'s message after ${attempts} tries and has given up on it (they were told it's flagged). Error: ${error}`;
+  const knows = told ? " (they were told it's flagged)" : " (telling them failed: nobody has told them)";
+  return `${ALERT_HEADER}\nNeeds Hugh: the bot couldn't answer ${item?.senderName || "someone"}'s message after ${attempts} tries and has given up on it${knows}. Error: ${error}`;
 }
 
 /** One reply has been running too long: the bot may be stuck. One alert per incident. */
@@ -243,15 +245,15 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
     const at = now();
     await safeReact(item, "add", "❌", signal);
     await queue.transition(item.id, { state: "failed", lastError: errText }, now());
-    await replyInPlace(item, "I hit an error answering this and have exhausted retries — it's been flagged for review.").catch(() => {});
-    const alerted = await alert(deadLetterAlertText(item, attempts, errText)).then((r) => r !== false, () => true);
+    const told = await replyInPlace(item, "I hit an error answering this and have exhausted retries — it's been flagged for review.").then(() => true, () => false);
+    const alerted = await alert(deadLetterAlertText(item, attempts, errText, { told })).then((r) => r !== false, () => true);
     emitLine({ source: "twist-inbox-dead-letter", what: "dead-letter", class: "dead-letter", cause: failureCause(errText), alerted, at });
   }
 
   // Bookkeeping ON TOP OF an already-failed turn: classify the error and record the verdict
   // (gone / dead-letter / retry with backoff). May throw — settle() contains it.
   async function recordFailure(item, err) {
-    // A turn that ran and must not be retried says why (comms-plugin-555: a thread answer before 576): settled at once.
+    // A turn that ran and must not be retried says why (a thread turn with nobody to tell, comms-plugin-576): settled at once.
     if (typeof err?.skipReason === "string" && err.skipReason) {
       log(`skip ${item.id} (${item.peerId}): ${err.skipReason}`); // the turn has said why in its own line
       await safeReact(item, "remove", "⏳");

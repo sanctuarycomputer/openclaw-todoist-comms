@@ -14,6 +14,8 @@ const MAX_RETRIES = 3;
 // The API names no limits. Past a minute a wait outlives the callers' deadlines (the poll cycle's is 120 s), so a
 // longer Retry-After fails the call instead of holding its slot.
 const MAX_RETRY_AFTER_S = 60;
+/** The broadcast markers (the SDK's GROUP_ID_MARKERS): a group naming one tells the whole channel or thread, so it is never sent. */
+const BROADCAST_MARKERS = ["EVERYONE", "EVERYONE_IN_THREAD"];
 
 /** An answer the API refused, or one the client can't read. `error_code` and `error_string` are null when absent. */
 export class CommsError extends Error {
@@ -334,6 +336,19 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
     /** One thread, its opening post (`content`) and `last_obj_index` included. */
     getThread: (threadId, signal) => viaSdk("threads/getone", "a thread", { signal }, (api) => api.threads.getThread(threadId)),
 
+    /** One channel, its default audience (`default_recipients`, `default_groups`, `use_default_recipients`) included (576). */
+    getChannel: (channelId, signal) => viaSdk("channels/getone", "a channel", { signal }, (api) => api.channels.getChannel(channelId)),
+
+    /**
+     * The SDK's own reply rule, `getDefaultReplyRecipients({thread, comments, currentUserId})`, loaded with the SDK:
+     * who a reply to the newest comment would tell. Its `notifyAudience` (a broadcast) is the caller's to drop (576).
+     */
+    async replyRule() {
+      const { getDefaultReplyRecipients } = await sdkModule();
+      if (typeof getDefaultReplyRecipients !== "function") throw new TypeError("comms: the SDK has no getDefaultReplyRecipients");
+      return getDefaultReplyRecipients;
+    },
+
     /**
      * A thread's comments, oldest first: from the start, or from `fromObjIndex` (inclusive, 0 or more). Always
      * order_by=ASC with an explicit limit, which the SDK can't send (540 T2, T3), so this one is our own request.
@@ -361,12 +376,23 @@ export function createCommsClient({ token, workspaceId, fetchImpl = fetch, timeo
     /**
      * Comment on a thread, to exactly `recipients` and `groups`: both lists always, [] notifying nobody, so Comms never
      * picks a default audience. `id` is the caller's (newPostId); every try sends it, and Comms keeps one comment per id
-     * (540 T7). The broadcast markers are refused by the SDK, unsent.
+     * (540 T7). A recipient that isn't a whole number, a group that isn't a named group, and the broadcast markers
+     * are refused here, unsent (576).
      */
     async addComment(threadId, content, { id, recipients, groups, signal } = {}) {
       if (!isPostId(id)) throw new TypeError("comms: addComment needs the caller's post id (newPostId)");
       if (!Array.isArray(recipients) || !Array.isArray(groups)) {
         throw new TypeError("comms: addComment needs recipients and groups lists ([] notifies nobody)");
+      }
+      // Each one checked, not only the lists (554 FA6): a person is a user id (a safe whole number above 0), a group a named group,
+      // and a broadcast marker is never sent, whatever the SDK we run on would let through.
+      for (const r of recipients) {
+        if (!Number.isSafeInteger(r) || r <= 0) throw new TypeError(`comms: addComment recipients are user ids, whole numbers above 0 (got ${JSON.stringify(r)})`);
+      }
+      for (const g of groups) {
+        if (typeof g !== "string" || g === "" || BROADCAST_MARKERS.includes(g)) {
+          throw new TypeError(`comms: addComment groups are named groups, never EVERYONE or EVERYONE_IN_THREAD (got ${JSON.stringify(g)})`);
+        }
       }
       const path = "comments/add";
       // Copied now, before any await: the audience is the one named at the call, whatever the caller does after.

@@ -1,156 +1,23 @@
-// comms-plugin-555: thread comments through the real monitor, from the poll to the turn, with openclaw stubbed and the
-// Comms API in memory (test/fake-comms.js). Threads are read only when groupPolicy is open or allowlist, and nothing is
-// posted to a thread before comms-plugin-576. Every wait here ends within 10 s.
+// comms-plugin-555: thread comments through the real monitor, from the poll to the turn (the harness: thread-harness.js).
+// Threads are read only when groupPolicy is open or allowlist; since comms-plugin-576 a turn's answer is posted in its
+// thread, to the trigger's audience. Every wait here ends within 10 s.
 import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createCursorStore } from "../src/state.js";
+import { readFileSync } from "node:fs";
 import { subjectOfPeer } from "../src/urgent-wakes.js";
-import { skip, stubSdk } from "./sdk-stubs.js";
-import { BOT, DM, OWNER, PEER, STRANGER, channelOf, fakeComms, idOf, peerOf, threadWith } from "./fake-comms.js";
+import { skip } from "./sdk-stubs.js";
+import { BOT, DM, OWNER, STRANGER, idOf } from "./fake-comms.js";
+import { CHANNEL_PEER, MENTION, T0, THREAD, TPEER, asked, comment, fresh, inOrder, lines, start } from "./thread-harness.js";
 
-const asked = (globalThis.askedOf555 = { ingress: [], route: [] });
-const monitor = stubSdk({
-  "openclaw/plugin-sdk/channel-ingress-runtime": `
-    export const createChannelIngressResolver = () => ({ message: async (m) => {
-      globalThis.askedOf555.ingress.push(m);
-      return { ingress: { admission: "dispatch" }, commandAccess: { authorized: true } };
-    } });
-    export const defineStableChannelIngressIdentity = (x) => x;`,
-  "openclaw/plugin-sdk/inbound-envelope": `
-    export function resolveInboundRouteEnvelopeBuilderWithRuntime(r) {
-      globalThis.askedOf555.route.push(r);
-      return { route: { agentId: "main", sessionKey: "agent:main:todoist-comms:" + r.peer.kind + ":" + r.peer.id, accountId: "default" }, buildEnvelope: ({ body }) => ({ storePath: "/nonexistent", body }) };
-    }`,
-}) ? await import("../src/monitor.js") : null;
-const runtimeStore = monitor && (await import("../src/runtime.js"));
-
-const T0 = 1_785_900_000_000;
-const MENTION = `[User A](comms-mention://${BOT})`;
-const THREAD = idOf(1);
-const TPEER = peerOf(1);
-const CHANNEL_PEER = peerOf(901);
-const comment = (i, over = {}) => ({
-  id: `cm${i}`, thread_id: THREAD, obj_index: i, creator: OWNER, creator_name: "User B",
-  posted_ts: T0 / 1000 - 5, content: `${MENTION} hello`, attachments: [], system_message: null, deleted: false, ...over,
+/** A thread item as the producer queues it, put in the queue file by hand. */
+const queuedItem = (over = {}) => ({
+  id: "thread-comment:cmq", kind: "thread", peerId: `thread:${TPEER}`, threadId: TPEER, channelId: CHANNEL_PEER,
+  messageId: "cmq", objIndex: 0, senderId: OWNER, senderName: "User B", content: `${MENTION} hello`, attachmentCount: 0,
+  postedTs: T0 / 1000 - 5, firstSightBacklog: false, state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: T0,
+  recipients: [], groups: [], ...over,
 });
-const fresh = (over = {}) => threadWith({ title: "Plans", content: "the opening post", posted_ts: T0 / 1000 - 60, ...over });
-const SECTION = { token: "fake", workspaceId: 1000002, botUserId: String(BOT), dmPolicy: "allowlist", allowFrom: [String(OWNER)], defaultTo: `conv:${PEER}`, pollIntervalMs: 20 };
-
-/**
- * The real monitor over the fake. `config` is the section's thread keys; `h.setConfig` replaces the whole config with
- * a new object, as openclaw does. `dispatch(ctx, delivery)` is the agent's turn (default: it answers "hello").
- */
-async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, loadSdk, at = {}, statusSink } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "commsti-"));
-  const clock = { t: T0 };
-  const now = () => clock.t;
-  // The owner's DM, with no unread message: its last index matches its rows, so its sweep reports nothing.
-  const api = fakeComms({ conversations: { [DM.id]: { getone: { ...DM, last_obj_index: -1 }, rows: [] }, ...conversations }, threads, now, fail, over });
-  let current = { channels: { "todoist-comms": { ...SECTION, ...config } } };
-  let broken = false;
-  const contexts = [];
-  const logs = [];
-  asked.ingress.length = 0;
-  asked.route.length = 0;
-  runtimeStore.setCommsRuntime({
-    config: { current: () => { if (broken) throw new Error(typeof broken === "string" ? broken : "the config is being rewritten"); return current; } },
-    logging: { shouldLogVerbose: () => false },
-    channel: {
-      reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
-      inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { contexts.push(ctxPayload); await (dispatch ? dispatch(ctxPayload, delivery) : delivery.deliver({ text: "hello" })); } },
-      session: { recordInboundSession() {} },
-    },
-  });
-  const cursors = createCursorStore(join(dir, "cursors.json"));
-  await cursors.load();
-  for (const [peer, i] of Object.entries(at)) await cursors.setCursor("threads", peer, i);
-  const ended = new AbortController();
-  const { stop } = await monitor.monitorCommsProvider({
-    abortSignal: ended.signal, accountId: "default", config: current, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
-    runtime: { log: (m) => logs.push(m), error: (m) => logs.push(m) }, fetchImpl: api.fetchImpl, now, env: { OPENCLAW_STATE_DIR: dir },
-    ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(loadSdk ? { loadSdk } : {}), ...(statusSink ? { statusSink } : {}),
-  });
-  t.after(() => {
-    stop();
-    ended.abort();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  const json = (name) => (existsSync(join(dir, name)) ? JSON.parse(readFileSync(join(dir, name), "utf8")) : {});
-  const h = {
-    dir, api, clock, logs, contexts, cursors, stop,
-    setConfig: (section) => { current = { channels: { "todoist-comms": { ...SECTION, ...section } } }; },
-    /** The whole config replaced, the section included or not. */
-    setWholeConfig: (whole) => { current = whole; },
-    /** Every later config read throws (with `on` as its message when a string), as one caught mid-rewrite might; `false` mends it. */
-    breakConfig: (on = true) => { broken = on; },
-    items: () => Object.values(json("queue.json").items ?? {}),
-    threadItems: () => h.items().filter((i) => i.kind === "thread"),
-    cursor: () => json("cursors.json").threads?.[TPEER],
-    count: (path) => api.calls.filter((c) => c.path === path).length,
-    /** Waits until `ok()` holds, at most 10 s. */
-    async until(ok, what) {
-      for (const from = Date.now(); !ok(); await new Promise((r) => setTimeout(r, 10))) {
-        if (Date.now() - from > 10_000) assert.fail(`${what} not within 10 s: ${JSON.stringify({ calls: api.calls.map((c) => c.path), items: h.items(), logs })}`);
-      }
-    },
-    /** Waits for `n` more cycles: each starts with one conversations/get_unread. */
-    async cycles(n) {
-      const want = h.count("conversations/get_unread") + n;
-      await h.until(() => h.count("conversations/get_unread") >= want, `${n} cycles`);
-    },
-    /**
-     * Walks the thread item down the retry ladder: each time it waits for a retry, the clock moves to just past it.
-     * The clock never moves under a running turn, so no hung-turn alert is raised.
-     */
-    async ladder() {
-      const item = () => h.threadItems()[0];
-      for (let i = 0; i < 12 && item()?.state !== "failed"; i++) {
-        await h.until(() => item() && item().attempts > 0 && item().state !== "processing", "a settled attempt");
-        if (item().state === "queued") {
-          const next = item().nextAttemptAt;
-          h.clock.t = Math.max(h.clock.t, next + 1);
-          await h.until(() => item().state !== "queued" || item().nextAttemptAt !== next, "the next attempt");
-        }
-      }
-    },
-    /** The thread mark_read answered as the fake does, after `then()` runs: a change between a sweep and the next tick. */
-    onMark(then) {
-      api.over["threads/mark_read"] = ({ body }) => {
-        then?.(body);
-        const th = api.threads[body.thread_id];
-        th.marked = body.obj_index;
-        const last = th.last ?? Math.max(-1, ...th.comments.map((c) => c.obj_index));
-        if (!th.stayListed) {
-          if (body.obj_index >= last) th.listed = false;
-          else th.unreadAt = body.obj_index + 1;
-        }
-        return { status: "ok" };
-      };
-    },
-  };
-  return h;
-}
-
-const ONE = {
-  "threads/getone": () => "threads/getone",
-  "comments/get": () => "comments/get",
-  "reactions/add": (c) => `add ${c.body.reaction} ${c.body.comment_id ? `comment ${c.body.comment_id}` : c.body.thread_id ? `thread ${c.body.thread_id}` : `message ${c.body.message_id}`}`,
-  "reactions/remove": (c) => `remove ${c.body.reaction} ${c.body.comment_id ? `comment ${c.body.comment_id}` : c.body.thread_id ? `thread ${c.body.thread_id}` : `message ${c.body.message_id}`}`,
-  "threads/mark_read": (c) => `mark ${c.body.obj_index}`,
-};
-const lines = (api) => api.calls.map((c) => ONE[c.path]?.(c) ?? c.path);
-function inOrder(api, wants) {
-  const calls = lines(api);
-  let at = -1;
-  for (const want of wants) {
-    at = calls.indexOf(want, at + 1);
-    assert.notEqual(at, -1, `"${want}" is missing, or out of order, in:\n${calls.join("\n")}`);
-  }
-}
+const QUOTED = `> ${MENTION} asked this earlier\nwhat do you all think?`;
 
 test("C1 a thread mention reaches the agent: read, acked by comment id, marked, dispatched to the thread's group session", { skip }, async (t) => {
   const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" } });
@@ -173,45 +40,16 @@ test("C1 a thread mention reaches the agent: read, acked by comment id, marked, 
   assert.equal(subjectOfPeer(item.peerId), `comms:thread:${TPEER}`);
 });
 
-test("C18 a thread turn runs once and posts nothing: no comment, no DM, no ✅ or ❌, one line naming 576, skipped no-thread-replies", { skip }, async (t) => {
-  const outbound = [];
-  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, statusSink: (s) => { if (s?.lastOutboundAt) outbound.push(s); } });
-  await h.until(() => h.threadItems()[0]?.state === "skipped", "the skip");
-  const [item] = h.threadItems();
-  assert.equal(item.reason, "no-thread-replies");
-  assert.deepEqual(h.api.commentAdds(), []);
-  assert.equal(h.count("conversation_messages/add"), 0, JSON.stringify(h.api.posts()));
-  assert.deepEqual(lines(h.api).filter((l) => /✅|❌/.test(l)), []);
-  assert.ok(lines(h.api).includes("remove ⏳ comment cm0"));
-  const held = h.logs.filter((l) => /576/.test(l));
-  assert.equal(held.length, 1, h.logs.join("\n"));
-  assert.match(held[0], /thread-comment:cm0/);
-  assert.ok(held[0].includes(`thread:${TPEER}`), held[0]);
-  assert.match(held[0], /\b1 block\b/);
-  assert.equal(h.logs.filter((l) => /reply delivery .*failed/.test(l)).length, 0);
-  assert.deepEqual(outbound, [], "nothing recorded as sent");
+test("C18 a thread turn runs once: one dispatch, one answer in the thread, the item done and never run again", { skip }, async (t) => {
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" } });
+  await h.until(() => h.threadItems()[0]?.state === "done", "the answer");
+  assert.equal(h.contexts.length, 1);
+  assert.deepEqual(h.api.commentAdds().map((c) => c.content), ["hello"]);
+  assert.equal(h.count("conversation_messages/add"), 0, "nothing in the owner's DM");
   h.clock.t += 31_000;
   await h.cycles(3);
-  assert.equal(h.contexts.length, 1);
-  assert.equal(h.count("conversation_messages/add"), 0, "no alert");
-});
-
-test("C18 one line a turn: three blocks held back log one line counting 3; a turn with none logs one counting 0", { skip }, async (t) => {
-  const three = await start(t, {
-    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" },
-    dispatch: async (_, delivery) => { for (const text of ["one", "two", "three"]) await delivery.deliver({ text }); },
-  });
-  await three.until(() => three.threadItems()[0]?.state === "skipped", "the skip");
-  const held = three.logs.filter((l) => /576/.test(l));
-  assert.equal(held.length, 1, three.logs.join("\n"));
-  assert.match(held[0], /\b3 blocks\b/);
-  assert.deepEqual(three.api.commentAdds(), []);
-  const none = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, dispatch: async () => {} });
-  await none.until(() => none.threadItems()[0]?.state === "skipped", "the skip");
-  assert.equal(none.threadItems()[0].reason, "no-thread-replies");
-  const quiet = none.logs.filter((l) => /576/.test(l));
-  assert.equal(quiet.length, 1, none.logs.join("\n"));
-  assert.match(quiet[0], /\b0 blocks\b/);
+  assert.equal(h.contexts.length, 1, "not run again");
+  assert.equal(h.api.commentAdds().length, 1);
 });
 
 test("the producer reads the refreshed config: a comment after the policy goes to disabled is not read or queued, its cursor moves", { skip }, async (t) => {
@@ -259,9 +97,9 @@ test("the producer and the gate read the refreshed config: a channel that stops 
   await h.until(() => h.contexts.length === 2, "both dispatches");
   assert.equal(h.contexts[1].MessageSid, "cm1");
   assert.equal(asked.ingress[1].policy.activation.requireMention, false, "the gate is asked with the live config");
-  await h.until(() => h.threadItems().every((i) => i.state === "skipped"), "both settled");
-  const held = h.logs.filter((l) => /576/.test(l));
-  assert.deepEqual(held.map((l) => [/cm0|cm1/.exec(l)?.[0], /\d+ blocks?/.exec(l)?.[0]]), [["cm0", "1 block"], ["cm1", "0 blocks"]], "each turn counts its own blocks");
+  await h.until(() => h.threadItems().length === 2 && h.threadItems().every((i) => i.state === "done"), "both settled");
+  // cm0's turn answered "one"; cm1's turn delivered nothing, so nothing was posted for it (comms-plugin-576).
+  assert.deepEqual(h.api.commentAdds().map((c) => c.content), ["one"]);
 });
 
 test("a config read that throws keeps the last rules: the DM poll goes on, a comment is swept under them, one line", { skip }, async (t) => {
@@ -485,7 +323,7 @@ test("a stop during a hanging thread call ends the phase at once, well before it
 
 // ---------------------------------------------------------------- C25: the thread dead letter
 
-test("C25 a thread dead letter: getThread failing at every turn → ❌ by comment id, no comment, one alert without 'they were told'", { skip }, async (t) => {
+test("C25 a thread dead letter: getThread failing at every turn → ❌ by comment id, the apology to its author, one alert saying they were told", { skip }, async (t) => {
   let turns = false;
   const h = await start(t, {
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) },
@@ -495,14 +333,14 @@ test("C25 a thread dead letter: getThread failing at every turn → ❌ by comme
   h.onMark(() => { turns = true; });
   await h.ladder();
   await h.until(() => h.threadItems()[0]?.state === "failed", "the dead letter");
-  await h.until(() => h.count("conversation_messages/add") >= 1, "the alert");
+  await h.until(() => h.deadLetters().length >= 1, "the dead-letter alert");
   assert.ok(lines(h.api).includes("add ❌ comment cm0"));
-  assert.deepEqual(h.api.commentAdds(), []);
-  assert.equal(h.count("conversation_messages/add"), 1, JSON.stringify(h.api.posts().map((x) => x.content)));
-  assert.doesNotMatch(h.api.posts()[0].content, /they were told/);
+  assert.deepEqual(h.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[OWNER], []]], "one apology, to its author (comms-plugin-576)");
+  assert.equal(h.deadLetters().length, 1, JSON.stringify(h.api.posts().map((x) => x.content)));
+  assert.match(h.deadLetters()[0].content, /they were told/);
 });
 
-test("a rejected dispatch takes the ladder: one dispatch per attempt, then the same dead letter", { skip }, async (t) => {
+test("a rejected dispatch takes the ladder: one dispatch per attempt, then the same dead letter, its apology posted", { skip }, async (t) => {
   const h = await start(t, {
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) },
     config: { groupPolicy: "open" },
@@ -510,9 +348,58 @@ test("a rejected dispatch takes the ladder: one dispatch per attempt, then the s
   });
   await h.ladder();
   await h.until(() => h.threadItems()[0]?.state === "failed", "the dead letter");
+  // The apology is posted after the item is failed, and the alert after the apology: wait for the alert.
+  await h.until(() => h.deadLetters().length >= 1, "the dead-letter alert");
   assert.equal(h.contexts.length, 6);
   assert.ok(lines(h.api).includes("add ❌ comment cm0"));
-  assert.deepEqual(h.api.commentAdds(), []);
-  await h.until(() => h.count("conversation_messages/add") >= 1, "the alert");
-  assert.equal(h.count("conversation_messages/add"), 1, JSON.stringify(h.api.posts().map((x) => x.content)));
+  assert.deepEqual(h.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[OWNER], []]], "one apology, to its author");
+  assert.equal(h.deadLetters().length, 1, JSON.stringify(h.api.posts().map((x) => x.content)));
+  assert.match(h.deadLetters()[0].content, /they were told/);
+});
+
+test("M2 the producer and the consumer agree: a comment whose only mention is quoted is not queued, and skipped no-mention when queued by hand", { skip }, async (t) => {
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0, { content: QUOTED })] }) }, config: { groupPolicy: "open" } });
+  await h.until(() => h.cursor() >= 0, "the cursor past it");
+  await h.cycles(2);
+  assert.deepEqual(h.threadItems(), [], "not queued");
+  assert.equal(h.contexts.length, 0);
+  const q = await start(t, { threads: { [THREAD]: fresh({ listed: false }) }, config: { groupPolicy: "open" }, queue: { "thread-comment:cmq": queuedItem({ content: QUOTED }) } });
+  await q.until(() => q.threadItems()[0]?.state === "skipped", "the skip");
+  assert.equal(q.threadItems()[0].reason, "no-mention");
+  assert.equal(q.contexts.length, 0);
+  assert.equal(q.api.count("comments/add"), 0);
+});
+
+test("M3 a hung thread call never holds the next cycle's DM: a DM posted during cycle 1's thread phase is answered in cycle 2 (555 FA3)", { skip }, async (t) => {
+  const h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, threadPhaseMs: 200,
+    over: { "threads/getone": (call) => new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(call.signal.reason), { once: true })) },
+  });
+  await h.until(() => h.count("threads/getone") >= 1, "cycle 1's hung thread read");
+  assert.equal(h.count("threads/get_unread"), 1, "still in cycle 1's thread phase");
+  const dm = h.api.conversations[DM.id];
+  dm.rows.push({ ...dmRow });
+  dm.getone.last_obj_index = 0;
+  // Every thread read hangs, so the one turn is the DM's: counted as it starts, not when its post lands (task-6 TK6).
+  await h.until(() => h.contexts.length >= 1, "the DM's turn");
+  assert.ok(h.count("threads/get_unread") < 3, `started in cycle 2, before a third thread list (${h.count("threads/get_unread")})`);
+  await h.until(() => dmAnswered(h), "the DM answered");
+});
+
+test("WasMentioned asks the raw content, as the producer and the consumer do, never the cleaned text (task-6 TK4)", { skip }, async (t) => {
+  // Cleaning rewrites the inner markup to "@[x" and leaves markup with the bot's id the raw text doesn't have.
+  const odd = `[[x](comms-mention://1000004)](comms-mention://${BOT}) hello`;
+  const plain = `${MENTION} hello`;
+  const h = await start(t, {
+    // The bot's own opening post: no turn of its own, so the two turns are the two comments'.
+    threads: { [THREAD]: fresh({ creator: BOT, creator_name: "User A", comments: [comment(0, { content: odd }), comment(1, { id: "cm1", content: plain })] }) },
+    config: { groupPolicy: "open", groups: { [CHANNEL_PEER]: { requireMention: false } } },
+  });
+  const of = (sid) => h.contexts.find((c) => c.MessageSid === sid);
+  await h.until(() => of("cm0") && of("cm1"), "both comments' turns");
+  assert.deepEqual([of("cm0").WasMentioned, of("cm1").WasMentioned], [false, true]);
+  assert.deepEqual(h.contexts.map((c) => c.MessageSid), ["cm0", "cm1"]);
+  // openclaw's gate is told the same at admission (inbound.js admissionVerdict; task-6b TL3), one ask a turn.
+  assert.deepEqual(asked.ingress.map((m) => m.mentionFacts?.wasMentioned), [false, true], "start() clears the record");
+  assert.match(of("cm0").BodyForAgent, /\[x\]\(comms-mention:\/\/1000001\)/, "the cleaned text the old rule read: markup with the bot's id");
 });

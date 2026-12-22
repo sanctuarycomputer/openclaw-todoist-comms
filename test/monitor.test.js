@@ -398,8 +398,8 @@ test("monitor: it does not start without a place for its queue and its own posts
 
 test("monitor: it posts nothing itself: every post is one of posters.js's, handed on under its own name", () => {
   const source = readFileSync(new URL("../src/monitor.js", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /postToComms|addConversationMessage|addReaction|removeReaction|replyLanded|ownPosts\.add|Date\.now\(\)|process\.env\b(?! \})|twist-client/);
-  assert.match(source, /const \{ alert, critical, apology, reply, react, probe \} = createPosters\(/);
+  assert.doesNotMatch(source, /postToComms|postToThread|addComment|addConversationMessage|addReaction|removeReaction|replyLanded|ownPosts\.add|Date\.now\(\)|process\.env\b(?! \})|twist-client/);
+  assert.match(source, /const \{ alert, critical, apology, reply, react, probe, threadAudience, threadReply \} = createPosters\(/);
   assert.match(source, /createConsumer\(\{[^;]*\bprobe, react, alert, replyInPlace: apology,/);
   assert.match(source, /createLoopBreaker\(\{[^;]*\bnotify: critical,/);
   assert.match(source, /createDmReports\(\{ alert,/);

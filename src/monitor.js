@@ -143,7 +143,16 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // unmute in the file takes effect within seconds without a restart.
   const mutes = createMuteList({ path: muteFilePath(env), neverMute: guards.neverMute, log, now });
   const ownPosts = createOwnPosts({ path: ownPostsPath, log, now });
-  const { alert, critical, apology, reply, react, probe } = createPosters({ client, dms, owners: postableTo(account.config), ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal });
+  // The thread policy as openclaw's config holds it now, read at each thread post (comms-plugin-576): the section only, so
+  // no token file is read. A config that can't be read is off: a post fails safe (the sweep keeps its last rules, `live`).
+  const livePolicy = () => {
+    try {
+      return groupPolicyOf({ config: (core.config.current() ?? cfg)?.channels?.["todoist-comms"] ?? {} });
+    } catch {
+      return "disabled";
+    }
+  };
+  const { alert, critical, apology, reply, react, probe, threadAudience, threadReply } = createPosters({ client, dms, owners: postableTo(account.config), ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal, policy: livePolicy });
   const reports = createDmReports({ alert, owners, botSenders, log, now });
   // Monitor-lived: a restart resets the windows (at most one more window of turns); the
   // mutes it writes persist in the file.
@@ -201,15 +210,6 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   /** Whether a thread item needs the bot's mention: its channel's requireMention, read from the live config. */
   const threadNeedsMention = (item) => (item.kind === "thread" ? resolveRequireMention(live, item.channelId) : true);
 
-  /**
-   * A thread turn's answer is not posted before comms-plugin-576: each block goes to `held` with no Comms call, and the
-   * delivery is told it was held back, so nothing is recorded as sent. The turn logs one line for all of them.
-   */
-  const threadReply = (held) => async () => {
-    held.blocks++;
-    return { suppressed: true };
-  };
-
   // ---------------------------------------------------- injected consumer effects
 
   // Asked of conversation items only (the consumer takes every other kind for a thread): the producer reads 1:1 DMs.
@@ -234,19 +234,27 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   };
 
   /**
-   * A thread's turn: the thread (its title, and its opening post as the transcript's first row), and for a comment the
-   * comments before it. Dispatched once; its answer is held back (threadReply), and the item is settled skipped.
+   * A thread's turn (comms-plugin-576): whom its answer tells, worked out once before the agent runs; the thread (its
+   * title, and its opening post as the transcript's first row), and for a comment the comments before it. Each block of
+   * the answer is one comment to that audience (posters.js threadReply); a turn with nothing delivered is retried, as a
+   * DM's (turnDeliveryVerdict).
    */
   async function runThreadTurn(item, { commandAuthorized }) {
+    const audience = await threadAudience(item);
+    if (audience.recipients.length === 0) {
+      log(`thread turn for ${item.id} in ${item.peerId} has nobody to tell: not run`);
+      throw Object.assign(new Error("a thread answer needs a person to tell"), { skipReason: "no-audience" });
+    }
     const threadId = fromPeer(item.threadId);
     const thread = await client.getThread(threadId, abortSignal);
     let rows = [];
     if (item.messageId != null) {
       const page = await readCommentsForward(client, threadId, Math.max(0, item.objIndex - THREAD_CONTEXT_ROWS), abortSignal);
+      if (!page.inOrder) log(`context came out of order: the turn has the opening post only (${item.id} in ${item.peerId})`);
       rows = page.rows.filter((row) => row.obj_index < item.objIndex);
     }
     const lastIndex = Number.isInteger(thread?.last_obj_index) ? thread.last_obj_index : item.objIndex;
-    // Kept for comms-plugin-576's probe, which asks whether a reply landed after it; nothing reads it before then.
+    // The probe asks whether a reply landed after this, as a DM's (posters.js).
     await queue.transition(item.id, { turnStart: { claimedAt: item.claimedAt, objIndex: Math.max(item.objIndex, lastIndex) } }, now());
     const transcript = buildTranscript(rows, item.messageId);
     if (item.messageId != null) {
@@ -256,18 +264,20 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     }
     const message = toThreadMessage(item, thread, transcript);
     log(`dispatching ${message.kind} ${message.peerId} from ${message.senderName}`);
-    const held = { blocks: 0 };
+    const deliveries = [];
     await handleCommsInbound({
       message,
       account: live,
       cfg: core.config.current() ?? cfg,
       runtime,
-      reply: threadReply(held),
+      reply: (_conversationId, text) => threadReply(item, audience, text),
       statusSink,
       verdict: { admit: true, admission: "dispatch", commandAuthorized },
+      onDelivery: (outcome) => deliveries.push(outcome),
     });
-    log(`thread answer not posted for ${item.id} in ${message.peerId}: ${held.blocks} ${held.blocks === 1 ? "block" : "blocks"} held back until comms-plugin-576`);
-    throw Object.assign(new Error("thread answer not posted: replies come with comms-plugin-576"), { skipReason: "no-thread-replies" });
+    const { retry } = turnDeliveryVerdict(deliveries);
+    if (retry === "incomplete-turn") throw new Error("incomplete-turn fallback suppressed — retrying");
+    if (retry === "delivery-failed") throw new Error("reply delivery to Comms failed — retrying");
   }
 
   const runTurn = async (item, { commandAuthorized }) => {

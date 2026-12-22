@@ -866,21 +866,24 @@ test("an error with skipReason is settled at once: skipped with that reason, ⏳
   let runs = 0;
   const { queue, consumer, calls } = await harness({
     clock, items: [threadItem("thread-comment:s1")],
-    runTurn: async () => { runs++; throw Object.assign(new Error("thread answer not posted: replies come with comms-plugin-576"), { skipReason: "no-thread-replies" }); },
+    runTurn: async () => { runs++; throw Object.assign(new Error("not run"), { skipReason: "no-audience" }); },
   });
   await drain(consumer);
   clock.t += 2 * 3600_000;
   await drain(consumer);
   assert.equal(runs, 1);
   const done = queue.get("thread-comment:s1");
-  assert.deepEqual([done.state, done.reason], ["skipped", "no-thread-replies"]);
+  assert.deepEqual([done.state, done.reason], ["skipped", "no-audience"]);
   assert.deepEqual(calls.reacts.map((r) => `${r[1]}:${r[2]}`), ["add:⏳", "remove:⏳"]);
   assert.deepEqual([calls.alerts, calls.replies], [[], []]);
 });
 
-test("C25 the thread dead letter's alert does not say they were told; a DM's still does", async () => {
+test("C25 a dead letter's alert says they were told only when the apology landed, a thread's as a DM's (comms-plugin-576)", async () => {
   const { deadLetterAlertText } = await import("../src/consumer.js");
-  assert.doesNotMatch(deadLetterAlertText(threadItem("thread-comment:d1"), 6, "boom"), /they were told/);
-  assert.match(deadLetterAlertText(threadItem("thread-comment:d1"), 6, "boom"), /thread/);
-  assert.match(deadLetterAlertText(baseItem("conv-msg:d2"), 6, "boom"), /they were told/);
+  for (const it of [threadItem("thread-comment:d1"), baseItem("conv-msg:d2")]) {
+    assert.match(deadLetterAlertText(it, 6, "boom", { told: true }), /they were told/, it.id);
+    assert.doesNotMatch(deadLetterAlertText(it, 6, "boom", { told: false }), /they were told/, it.id);
+    assert.match(deadLetterAlertText(it, 6, "boom", { told: false }), /nobody has told them/, it.id);
+  }
+  assert.match(deadLetterAlertText(baseItem("conv-msg:d3"), 6, "boom"), /they were told/, "told unless said otherwise");
 });

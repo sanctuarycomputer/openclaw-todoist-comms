@@ -2,34 +2,39 @@
 // be unit-tested in isolation. These functions decide WHETHER and HOW Stacksbot
 // should respond to a given Comms unread item, and how to advance read cursors.
 
-/** Comms mention markup for a user id, e.g. `[Name](comms-mention://634870)`. */
-export function mentionMarker(botUserId) {
-  return `comms-mention://${botUserId}`;
-}
-
 /**
- * Parse an outbound target into {kind,id}: "conv:<peer>" or "dm:<peer>", with or without "todoist-comms:" in front
- * (contract comms-channel 1.0 §6). The peer is the conversation's id as 32 lowercase hex characters (§4).
+ * Parse an outbound target into {kind,id}, with or without "todoist-comms:" in front (contract comms-channel 1.1 §6):
+ * "conv:<peer>" or "dm:<peer>" is a conversation, "thread:<peer>" a thread (comms-plugin-576). The peer is the id as 32
+ * lowercase hex characters (§4). `dm:` stays because openclaw sends a DM turn's deliveries to its OriginatingTo, which
+ * is "dm:<peer>" (src/inbound.js); §6 doesn't name it yet (ruling m-20261221-204529480, contract follow-up
+ * o-20261221-204512787).
+ * @returns {{kind: "conv"|"thread", id: string}}
  */
 export function parseTarget(to) {
   const raw = String(to).trim().replace(/^todoist-comms:/, "");
-  if (raw.startsWith("thread:")) throw new Error(`todoist-comms: can't send to "${to}": threads are milestone 2`);
-  const id = /^(?:conv|dm):([0-9a-f]{32})$/.exec(raw)?.[1];
-  if (!id) throw new Error(`todoist-comms: invalid target "${to}" (expected conv:<peer>, the conversation's id as 32 lowercase hex characters)`);
-  return { kind: "conv", id };
+  const m = /^(conv|dm|thread):([0-9a-f]{32})$/.exec(raw);
+  if (!m) throw new Error(`todoist-comms: invalid target "${to}" (expected conv:<peer> or thread:<peer>, the id as 32 lowercase hex characters)`);
+  return { kind: m[1] === "thread" ? "thread" : "conv", id: m[2] };
 }
 
 /**
  * Resolve the outbound target: an explicit `to` wins; otherwise fall back to the
- * channel's configured `defaultTo`. Throws if neither is present.
- * @returns {{kind:"conv", id:string}}
+ * channel's configured `defaultTo`. Throws if neither is present. `defaultTo` is the ops target, so it is a
+ * conversation, never a thread (contract comms-channel 1.1 §6).
+ * @returns {{kind:"conv"|"thread", id:string}}
  */
 export function resolveOutboundTarget(to, defaultTo) {
   const raw = to == null ? "" : String(to).trim();
   if (raw) return parseTarget(raw);
   const fallback = defaultTo == null ? "" : String(defaultTo).trim();
-  if (fallback) return parseTarget(fallback);
+  if (fallback) return convOnly(parseTarget(fallback), "defaultTo", fallback);
   throw new Error("todoist-comms: no delivery target and no channels.todoist-comms.defaultTo configured");
+}
+
+/** A target that must be a conversation (defaultTo, criticalTo: contract comms-channel 1.1 §6), or an error naming it. */
+export function convOnly(target, name, raw) {
+  if (target.kind !== "conv") throw new Error(`todoist-comms: ${name} must be a conv: target, not "${raw}"`);
+  return target;
 }
 
 /** Rewrite Comms mention markup `[Name](comms-mention://id)` to readable `@Name`. */
@@ -49,13 +54,35 @@ export function classifyConversation(participantCount) {
 }
 
 /**
- * Backstop mention check against raw content, independent of Comms'
- * `direct_mention` flag. Used to corroborate the flag and to catch mentions in
- * fetched message bodies.
+ * Whole mention markup, `[Name](comms-mention://<id>)`, its opening bracket not escaped; the id is group 1. A name holds
+ * no unescaped bracket, so a run of `[` with no `]` is read once, never tried from each `[` (task-6 TK1: linear).
+ */
+const MENTION_MARKUP = /(?<!\\)\[(?:[^[\]\\\n]|\\.)+\]\(comms-mention:\/\/(\d+)\)/g;
+
+/**
+ * Whether `content` mentions the bot (comms-plugin-576; 555 TE6, FA2): whole mention markup whose id is the bot's
+ * exactly, outside a fenced code block, an inline code span and a line starting `>` (a quote), with neither bracket
+ * escaped. A quote is a line, as written, whose first non-space character is `>`. A fence is ``` or ~~~, to its
+ * match or, unclosed, to the end; a span is one line. Code is replaced by a
+ * space, never joined to what follows, and an escaped backslash is a backslash, so `\\[` opens markup (task-6 TK3).
+ * The one mention rule: the producer, the consumer, the ⏳ and the agent's WasMentioned all ask it, so they agree.
+ * Independent of Comms' `direct_mention` flag.
  */
 export function contentMentionsBot(content, botUserId) {
   if (typeof content !== "string" || !content) return false; // not text: no mention, and never a throw
-  return content.includes(mentionMarker(botUserId));
+  const bot = String(botUserId ?? "");
+  if (!bot) return false;
+  // Quoted lines go first, read as written: stripping code first could make a line look quoted, or hide a quote
+  // (task-6b TL1).
+  const said = content
+    .split("\n")
+    .filter((line) => !/^\s*>/.test(line))
+    .join("\n")
+    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, " ")
+    .replace(/`[^`\n]+`/g, " ")
+    .replace(/\\\\/g, "  ");
+  for (const m of said.matchAll(MENTION_MARKUP)) if (m[1] === bot) return true;
+  return false;
 }
 
 /**
@@ -360,7 +387,7 @@ const META_RECAP_MAX_CHARS = 1500;
 // the cron delivery re-posted "✅ Batch Grade Creative Network done — posted the run
 // summary to G3D: Hiring thread 7080480" four seconds after the job's own summary.
 const META_RECAP_OPENER = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:(?:Delivered|Run complete|Understood|Got it|Digest delivered|Report delivered|Summary delivered|Already (?:posted|delivered)|The (?:report|digest|summary|message)(?:'s| is| was| has been)? already)\b|[^\n—–-]{0,80}?\b(?:done|complete|completed|finished)\b\s*[—–:-]\s*(?:posted|delivered|already|report (?:already )?(?:posted|delivered)|summary (?:already )?(?:posted|delivered)))/iu;
-const META_RECAP_EVIDENCE = /\b(already (been )?(posted|delivered)|delivered to (the )?(correct|designated|deliver[- ]to)|posted to (the )?(correct|designated|deliver[- ]to)|Deliver[- ]To (target|thread|field|destination)|delivered — |delivered to (todoist )?comms\b|(?:conv|dm):[0-9a-f]{32}\b|thread:? ?\d{6,})/i;
+const META_RECAP_EVIDENCE = /\b(already (been )?(posted|delivered)|delivered to (the )?(correct|designated|deliver[- ]to)|posted to (the )?(correct|designated|deliver[- ]to)|Deliver[- ]To (target|thread|field|destination)|delivered — |delivered to (todoist )?comms\b|(?:conv|dm|thread):[0-9a-f]{32}\b|thread:? ?\d{6,})/i;
 
 /**
  * True for a header-less cron final message whose first paragraph says the real
