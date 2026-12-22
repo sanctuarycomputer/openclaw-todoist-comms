@@ -24,6 +24,7 @@ import {
   emitFailure,
   stdoutSink,
 } from "../src/failure-line.js";
+import * as FL from "../src/failure-line.js";
 import { ALERT_HEADER, deadLetterAlertText, storageAlertText, backlogAlertText, hungTurnAlertText } from "../src/consumer.js";
 import { loopAlertText } from "../src/loop-breaker.js";
 
@@ -59,14 +60,23 @@ test("FIELD_ORDER is contract §3's key order, and every fixture line follows it
   for (const row of ROWS) assert.deepEqual(Object.keys(row), order.filter((k) => Object.hasOwn(row, k)));
 });
 
-test("sources are home's 1.0 list", () => {
+test("556 C7: sources are home's 1.5 list", () => {
   const want = [
+    "chat-no-place",
+    "chat-post",
+    "comms-inbox-backlog",
+    "comms-inbox-dead-letter",
+    "comms-inbox-hung-turn",
+    "comms-inbox-loop-breaker",
+    "comms-inbox-retry",
+    "comms-inbox-storage",
     "deploy-smoke-test",
     "fix-run-flagged",
     "gateway",
     "job-delivery",
     "job-failure-alert",
     "notion-sync-failure",
+    "quickbooks-check",
     "self-model-check",
     "spend-guard-credit",
     "spend-guard-session",
@@ -78,6 +88,7 @@ test("sources are home's 1.0 list", () => {
     "twist-inbox-retry",
     "twist-inbox-storage",
   ];
+  assert.equal(want.length, 25);
   assert.deepEqual([...SOURCES].sort(), want);
   assert.ok(Object.isFrozen(SOURCES));
   for (const s of SELECTORS) assert.ok(SOURCES.includes(s.source), s.source);
@@ -1040,6 +1051,7 @@ test("pin: list order, RATE_WINDOW_MS, and the rules' edges from final-4", () =>
     "spend-guard-session",
     "spend-guard-credit",
     "fix-run-flagged",
+    "quickbooks-check",
     "twist-inbox-dead-letter",
     "twist-inbox-storage",
     "twist-inbox-backlog",
@@ -1049,6 +1061,14 @@ test("pin: list order, RATE_WINDOW_MS, and the rules' edges from final-4", () =>
     "job-delivery",
     "twist-inbox-retry",
     "gateway",
+    "chat-post",
+    "chat-no-place",
+    "comms-inbox-retry",
+    "comms-inbox-dead-letter",
+    "comms-inbox-storage",
+    "comms-inbox-backlog",
+    "comms-inbox-hung-turn",
+    "comms-inbox-loop-breaker",
   ];
   assert.deepEqual([...SOURCES], sources, "SOURCES in the contract's order");
   // Contract §7.
@@ -1079,4 +1099,64 @@ test("pin: the made at is the clock truncated to whole ms", () => {
     const made = parse(failureLine({ kind: "inbox" }, { now: () => FIXED + frac, rand: () => 0 }));
     assert.equal(made.at, new Date(FIXED).toISOString(), `clock FIXED + ${frac}`);
   }
+});
+
+// ── 556 C8: the vendored parser (contract §6) ────────────────────────────────
+
+const jsonl = (name) =>
+  readFileSync(fixture(name), "utf8")
+    .split("\n")
+    .filter((l) => l.trim() !== "")
+    .map((l) => JSON.parse(l));
+
+test("556 C8: the vendored parser", () => {
+  // (a) every lines.jsonl row, as a Render row stamped at the line's own time.
+  const rows = ROWS.map((o) => ({ timestamp: o.at, message: PREFIX + JSON.stringify(o) }));
+  const all = FL.parseFailureLines(rows);
+  assert.equal(all.malformed.count, 0, JSON.stringify(all.malformed));
+  assert.deepEqual(
+    all.lines.map((l) => l.line),
+    ROWS,
+  );
+
+  // (b) every malformed.jsonl row, as is, is one malformed row with its own problem.
+  const bad = jsonl("malformed.jsonl");
+  assert.ok(bad.length > 0);
+  for (const [i, row] of bad.entries()) {
+    const { lines, malformed } = FL.parseFailureLines([{ timestamp: row.timestamp, message: row.message }]);
+    assert.equal(lines.length, 0, `malformed row ${i + 1}`);
+    assert.deepEqual(malformed.rows, [{ index: 0, problem: row.problem }], `malformed row ${i + 1}`);
+  }
+
+  // (c) a line written by failureLine for each of the six comms-inbox sources parses.
+  const steps = {
+    "comms-inbox-retry": "consumer",
+    "comms-inbox-dead-letter": "dead-letter",
+    "comms-inbox-storage": "storage",
+    "comms-inbox-backlog": "backlog",
+    "comms-inbox-hung-turn": "watchdog",
+    "comms-inbox-loop-breaker": "loop-breaker",
+  };
+  for (const [source, what] of Object.entries(steps)) {
+    const text = failureLine({ kind: "inbox", source, what, class: "unknown", cause: "none", alerted: false }, { now: () => FIXED, rand: () => 0 });
+    assert.ok(text.startsWith(PREFIX), source);
+    const got = FL.parseFailureLines([{ timestamp: new Date(FIXED).toISOString(), message: text.trimEnd() }]);
+    assert.equal(got.malformed.count, 0, `${source} ${JSON.stringify(got.malformed)}`);
+    assert.equal(got.lines.length, 1, source);
+    assert.equal(got.lines[0].line.source, source);
+  }
+
+  // (d) the parser's own edges, from one valid line L with at = T.
+  const T = Date.parse(ROWS[0].at);
+  const L = PREFIX + JSON.stringify(ROWS[0]);
+  const at = (ts, message = L) => FL.parseFailureLines([{ timestamp: new Date(ts).toISOString(), message }]);
+  const one = (r) => (r.lines.length === 1 && r.malformed.count === 0 ? "line" : r.malformed.rows.map((m) => m.problem).join());
+  assert.equal(one(at(T - 60_000)), "line", "at ahead of Render by exactly the skew");
+  assert.equal(one(at(T - 60_001)), "time", "at ahead of Render by more than the skew");
+  assert.equal(one(at(T + 420_000)), "line", "Render later than at by exactly the delay");
+  assert.equal(one(at(T + 420_001)), "time", "Render later than at by more than the delay");
+  for (const wrapper of ["2026-12-22T04:00:00.000+00:00 ", "2026-12-22T04:00:00.000+00:00 [plugins] ", "[bootstrap] x: "]) {
+    assert.equal(one(at(T, `${wrapper}${L}`)), "line", wrapper);
+  }
+  assert.equal(one(at(T, `x ${L}`)), "position");
 });
