@@ -55,6 +55,7 @@ async function save(path, posts) {
  * - `has(id)`: whether the bot posted it as something other than a reply.
  * - `readable`: false, until the process ends, when the file was there at first open and couldn't be read. What it held
  *   is then unknown, so no bot post can be called a reply.
+ * @param {{ path: string, now?: () => number, log?: (m: string) => void }} options
  */
 export function createOwnPosts({ path: anyPath, now, log }) {
   const path = resolve(anyPath);
