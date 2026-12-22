@@ -171,9 +171,9 @@ test("483 I6: no Twist name in the identity files but comments citing openclaw-t
 // What may still say Twist, each in the files named and nowhere else: what Stacksbot's failure-log selectors pin until
 // milestone 2, and the real name of its mute command.
 const PINNED = {
-  "src/consumer.js": ["# Twist Inbox via [Stacksbot]", "can't save its Twist inbox", "keeping up with Twist", "twist-inbox-"],
+  "src/consumer.js": ["# Twist Inbox via [Stacksbot]", "can't save its Twist inbox", "keeping up with Twist"],
   "src/failure-line.js": ["twist-inbox-"],
-  "src/loop-breaker.js": ["twist-inbox-", "scripts/twist-mute.mjs"],
+  "src/loop-breaker.js": ["scripts/twist-mute.mjs"],
 };
 
 test("485: no Twist name in src/ or index.js but the pinned strings, each in its own file, and comments citing openclaw-twist", () => {

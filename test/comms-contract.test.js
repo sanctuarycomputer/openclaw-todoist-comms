@@ -1,5 +1,4 @@
-// The state, mute, bots and wake names of contract comms-channel 1.1 (§8, §9, §11), on its hex peers, and no failure
-// line in milestone 1.
+// The state, mute, bots and wake names of contract comms-channel 1.1 (§8, §9, §11), on its hex peers.
 import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -12,6 +11,7 @@ import { createLoopBreaker, loopAlertText, LOOP_BREAKER_BY } from "../src/loop-b
 import { createQueueStore } from "../src/queue.js";
 import { createConsumer, MAX_ATTEMPTS } from "../src/consumer.js";
 import { parseTarget, resolveOutboundTarget } from "../src/routing.js";
+import * as FL from "../src/failure-line.js";
 import { createBotSenders, MISS_REFRESH_MS, USERS_TTL_MS } from "../src/bot-senders.js";
 
 const tempDirs = [];
@@ -158,7 +158,7 @@ test("483 N6b: the mute list's warning and refusal name channels.todoist-comms.n
   assert.equal(mutes.mute(`conv:${P(5)}`, entry).why, "protected (channels.todoist-comms.neverMute)");
 });
 
-test("483 F1: a dead-letter writes no STACKSBOT_FAILURE line", async () => {
+test("556 F1: a dead letter writes one comms-inbox-dead-letter line to stdout", async () => {
   const dir = tempDir();
   const queue = createQueueStore(join(dir, "queue.json"));
   await queue.load();
@@ -180,14 +180,24 @@ test("483 F1: a dead-letter writes no STACKSBOT_FAILURE line", async () => {
   const lines = await failureLinesDuring(async () => { await consumer.tick(); await consumer.idle(); });
   assert.equal(queue.itemsInState("failed").length, 1, "the item was dead-lettered");
   assert.equal(alerts.length, 1, "and alerted, as before");
-  assert.deepEqual(lines, []);
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0].startsWith(FAILURE_PREFIX));
+  const parsed = FL.parseFailureLines([{ timestamp: new Date(NOW).toISOString(), message: lines[0] }]);
+  assert.equal(parsed.malformed.count, 0, JSON.stringify(parsed.malformed));
+  assert.equal(parsed.lines.length, 1);
+  assert.equal(parsed.lines[0].line.source, "comms-inbox-dead-letter");
 });
 
-test("483 F2: a loop-breaker trip writes no STACKSBOT_FAILURE line", async () => {
+test("556 F2: a loop-breaker trip writes one comms-inbox-loop-breaker line to stdout", async () => {
   const s = breaker();
   const lines = await failureLinesDuring(() => s.trip(`conv:${P(1349360)}`));
   assert.equal(s.wakes.length, 1, "the trip happened");
-  assert.deepEqual(lines, []);
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0].startsWith(FAILURE_PREFIX));
+  const parsed = FL.parseFailureLines([{ timestamp: new Date(NOW + 1000).toISOString(), message: lines[0] }]);
+  assert.equal(parsed.malformed.count, 0, JSON.stringify(parsed.malformed));
+  assert.equal(parsed.lines.length, 1);
+  assert.equal(parsed.lines[0].line.source, "comms-inbox-loop-breaker");
 });
 
 test("483 N7: the guard and alert modules name no Twist file, config key, subject or writer", () => {

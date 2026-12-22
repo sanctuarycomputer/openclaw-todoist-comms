@@ -1160,3 +1160,34 @@ test("556 C8: the vendored parser", () => {
   }
   assert.equal(one(at(T, `x ${L}`)), "position");
 });
+
+test("556 C8b: parser edges home's test decides", () => {
+  const object = ROWS[0];
+  const row = (o, extra = {}) => ({ timestamp: o.at, message: PREFIX + JSON.stringify(o), ...extra });
+  const problems = (rows) => FL.parseFailureLines(rows).malformed.rows.map((m) => m.problem);
+  // a `what` of "?" is accepted
+  const q = { ...object, fid: "f-mwkn4ao0-qqqq", what: "?" };
+  const parsedQ = FL.parseFailureLines([row(q)]);
+  assert.equal(parsedQ.malformed.count, 0, JSON.stringify(parsedQ.malformed));
+  assert.equal(parsedQ.lines[0].line.what, "?");
+  // a string value holding an escaped quote and a `}` parses (objectEnd skips the backslash)
+  const braces = FL.parseFailureLines([{ timestamp: object.at, message: PREFIX + JSON.stringify(object).replace(/\}$/, ',"zz":"a\\"}b"}') }]);
+  assert.equal(braces.malformed.count, 0, JSON.stringify(braces.malformed));
+  assert.equal(braces.lines.length, 1);
+  assert.deepEqual(braces.lines[0].line, object, "the extra key is not kept");
+  // a second row with the same fid is dropped; the first is kept
+  const b = { ...object, fid: "f-mwkn4ao0-bbbb", what: "other-job" };
+  const again = { ...object, what: "a-repeat" };
+  const dedupe = FL.parseFailureLines([row(object), row(b), row(again)]);
+  assert.deepEqual(dedupe.lines.map((l) => l.line), [object, b]);
+  // an unknown extra key is re-projected away
+  const extra = FL.parseFailureLines([row({ ...object, extra: "x" })]);
+  assert.deepEqual(extra.lines[0].line, object);
+  assert.deepEqual(Object.keys(extra.lines[0].line), Object.keys(object).filter((k) => FL.FIELD_ORDER.includes(k)));
+  // the line's timestamp is toISOString() of the row's
+  const stamped = FL.parseFailureLines([row({ ...object, at: "2026-12-22T04:00:00.000Z" }, { timestamp: "2026-12-22T04:00:00Z" })]);
+  assert.equal(stamped.lines[0].timestamp, "2026-12-22T04:00:00.000Z");
+  // a rows argument that is not an array gives the empty result
+  for (const rows of [null, {}, undefined]) assert.deepEqual(FL.parseFailureLines(rows), { lines: [], malformed: { count: 0, rows: [] } });
+  assert.deepEqual(problems([]), []);
+});

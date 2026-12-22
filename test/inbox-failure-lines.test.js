@@ -96,11 +96,11 @@ function parsed(lines) {
   });
 }
 
-const retryLine = (at, cause, attempt, extra = {}) => ({ v: 1, at: iso(at), kind: "inbox", source: "twist-inbox-retry", what: "consumer", class: "retry", cause, alerted: false, attempt, ...extra });
-const deadLine = (at, cause, alerted) => ({ v: 1, at: iso(at), kind: "inbox", source: "twist-inbox-dead-letter", what: "dead-letter", class: "dead-letter", cause, alerted });
-const storageLine = (at, alerted, cause = "unknown") => ({ v: 1, at: iso(at), kind: "inbox", source: "twist-inbox-storage", what: "storage", class: "storage", cause, alerted });
-const backlogLine = (at, alerted) => ({ v: 1, at: iso(at), kind: "inbox", source: "twist-inbox-backlog", what: "backlog", class: "backlog", cause: "none", alerted });
-const hungLine = (at, alerted) => ({ v: 1, at: iso(at), kind: "inbox", source: "twist-inbox-hung-turn", what: "watchdog", class: "hung-turn", cause: "none", alerted });
+const retryLine = (at, cause, attempt, extra = {}) => ({ v: 1, at: iso(at), kind: "inbox", source: "comms-inbox-retry", what: "consumer", class: "retry", cause, alerted: false, attempt, ...extra });
+const deadLine = (at, cause, alerted) => ({ v: 1, at: iso(at), kind: "inbox", source: "comms-inbox-dead-letter", what: "dead-letter", class: "dead-letter", cause, alerted });
+const storageLine = (at, alerted, cause = "unknown") => ({ v: 1, at: iso(at), kind: "inbox", source: "comms-inbox-storage", what: "storage", class: "storage", cause, alerted });
+const backlogLine = (at, alerted) => ({ v: 1, at: iso(at), kind: "inbox", source: "comms-inbox-backlog", what: "backlog", class: "backlog", cause: "none", alerted });
+const hungLine = (at, alerted) => ({ v: 1, at: iso(at), kind: "inbox", source: "comms-inbox-hung-turn", what: "watchdog", class: "hung-turn", cause: "none", alerted });
 
 // ------------------------------------------------------------------- the five scenarios, shared by several tests
 
@@ -417,7 +417,7 @@ for (const [fault, deps] of Object.entries(FAULTS)) {
 
 // ------------------------------------------------------------------- the default sink, the unlimited alert lines, one line per incident
 
-test("T3-1 without a failureSink the consumer writes nothing to process.stdout (comms-channel 1.0 §11)", async () => {
+test("T3-1 without a failureSink the consumer writes its line to process.stdout (comms-channel 1.1 §11)", async () => {
   const realWrite = process.stdout.write;
   const written = [];
   process.stdout.write = function (chunk, ...rest) {
@@ -429,7 +429,8 @@ test("T3-1 without a failureSink the consumer writes nothing to process.stdout (
   } finally {
     process.stdout.write = realWrite;
   }
-  assert.deepEqual(written, []);
+  assert.equal(written.length, 1);
+  assert.equal(parsed(written)[0].source, "comms-inbox-retry");
 });
 
 test("T3-2/T3-3 alert lines never pass the limiter: one that refuses everything still lets them through", async () => {
@@ -481,7 +482,7 @@ test("T3-5 the storage cause is read from the error: a timeout says timeout", as
 
 // ------------------------------------------------------------------- the loop breaker (What changes 4)
 
-const loopLine = (at, alerted) => ({ v: 1, at: iso(at), kind: "inbox", source: "twist-inbox-loop-breaker", what: "loop-breaker", class: "loop-trip", cause: "none", alerted });
+const loopLine = (at, alerted) => ({ v: 1, at: iso(at), kind: "inbox", source: "comms-inbox-loop-breaker", what: "loop-breaker", class: "loop-trip", cause: "none", alerted });
 // A peer is 32 lowercase hex characters (contract comms-channel 1.0 §4); P(9) is a short way to write one.
 const P = (n) => `0000000000007000a${String(n).padStart(15, "0")}`;
 const LOOP_PEER = `conv:${P(4242)}`;
@@ -659,7 +660,7 @@ for (const [fault, deps] of Object.entries(LOOP_FAULTS)) {
   });
 }
 
-test("T3-1 (loop half) without a failureSink the loop breaker writes nothing to process.stdout (comms-channel 1.0 §11)", async () => {
+test("T3-1 (loop half) without a failureSink the loop breaker writes its line to process.stdout (comms-channel 1.1 §11)", async () => {
   const realWrite = process.stdout.write;
   const written = [];
   process.stdout.write = function (chunk, ...rest) {
@@ -671,7 +672,8 @@ test("T3-1 (loop half) without a failureSink the loop breaker writes nothing to 
   } finally {
     process.stdout.write = realWrite;
   }
-  assert.deepEqual(written, []);
+  assert.equal(written.length, 1);
+  assert.equal(parsed(written)[0].source, "comms-inbox-loop-breaker");
 });
 
 test("T4-1 the loop line's at is the trip time, read before a slow Critical resolves", async () => {
