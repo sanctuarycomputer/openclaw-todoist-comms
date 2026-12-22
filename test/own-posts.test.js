@@ -1,12 +1,12 @@
 import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createOwnPosts, replyLanded } from "../src/own-posts.js";
 import { ALERT_HEADER } from "../src/consumer.js";
-import { CURSORS_FILE, OWN_POSTS_FILE, QUEUE_FILE } from "../src/paths.js";
 
 const tempDirs = [];
 const tempDir = () => {
@@ -166,11 +166,21 @@ test("own posts: one store per file in a process, logging to whoever opened it l
   assert.equal(open(join(tempDir(), "own-posts.json")).has("tool"), false, "another path is another store");
 });
 
+/** The state files' paths as a new process with this env has them, run from a folder that isn't the plugin's. */
+const pathsWith = (env) => {
+  const code = `import(${JSON.stringify(new URL("../src/paths.js", import.meta.url).href)}).then((m) => console.log(JSON.stringify([m.CURSORS_FILE, m.QUEUE_FILE, m.OWN_POSTS_FILE])))`;
+  const { status, stdout, stderr } = spawnSync(process.execPath, ["-e", code], { env, cwd: tempDir(), encoding: "utf8" });
+  assert.equal(status, 0, stderr);
+  return JSON.parse(stdout);
+};
+
 test("own posts: the plugin's list sits in the state folder, beside the queue and the cursors (contract §7)", () => {
-  assert.deepEqual([QUEUE_FILE, CURSORS_FILE, OWN_POSTS_FILE].map((p) => p.slice(p.lastIndexOf("/.state/"))), ["/.state/queue.json", "/.state/cursors.json", "/.state/own-posts.json"]);
-  assert.equal(dirname(OWN_POSTS_FILE), dirname(QUEUE_FILE));
-  assert.equal(dirname(CURSORS_FILE), dirname(QUEUE_FILE));
-  assert.equal(dirname(dirname(QUEUE_FILE)), new URL("..", import.meta.url).pathname.replace(/\/$/, ""));
+  const names = ["cursors.json", "queue.json", "own-posts.json"];
+  const beside = names.map((n) => new URL(`../.state/${n}`, import.meta.url).pathname);
+  // openclaw runs the plugin from a copy made anew at each boot, so nothing may be kept beside the code there.
+  assert.deepEqual(pathsWith({ OPENCLAW_STATE_DIR: "/state" }), names.map((n) => `/state/comms-state/${n}`));
+  assert.deepEqual(pathsWith({}), beside, "off the box");
+  assert.deepEqual(pathsWith({ OPENCLAW_STATE_DIR: "" }), beside, "empty is unset");
   const source = readFileSync(new URL("../src/channel.js", import.meta.url), "utf8");
   assert.match(source, /createCursorStore\(CURSORS_FILE,/);
   assert.match(source, /queuePath: QUEUE_FILE,/);
