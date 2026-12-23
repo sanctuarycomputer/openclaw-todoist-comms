@@ -286,6 +286,10 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   const runTurn = async (item, { commandAuthorized }) => {
     if (item.kind === "thread") return runThreadTurn(item, { commandAuthorized });
     const rows = await readNewest(client, fromPeer(item.conversationId), abortSignal);
+    // The client sorts the page, so a disorder shows only as an index that repeats (555 FA4). The rows are kept.
+    if (new Set(rows.map((r) => r.obj_index)).size < rows.length) {
+      log(`context came out of order: an index repeats, so the conversation so far may be wrong (${item.id} in ${item.peerId})`);
+    }
     // The DM's last index as the turn starts, kept with this claim before the turn runs: recovery then tells this turn's
     // reply from an earlier one by Comms's own order (posters.js probe). A failed write fails the turn before it runs.
     const objIndex = Math.max(item.objIndex, ...rows.map((r) => r.obj_index).filter(Number.isInteger));

@@ -3,11 +3,10 @@
 // should respond to a given Comms unread item, and how to advance read cursors.
 
 /**
- * Parse an outbound target into {kind,id}, with or without "todoist-comms:" in front (contract comms-channel 1.1 §6):
+ * Parse an outbound target into {kind,id}, with or without "todoist-comms:" in front (contract comms-channel 1.2 §6):
  * "conv:<peer>" or "dm:<peer>" is a conversation, "thread:<peer>" a thread (comms-plugin-576). The peer is the id as 32
  * lowercase hex characters (§4). `dm:` stays because openclaw sends a DM turn's deliveries to its OriginatingTo, which
- * is "dm:<peer>" (src/inbound.js); §6 doesn't name it yet (ruling m-20261221-204529480, contract follow-up
- * o-20261221-204512787).
+ * is "dm:<peer>" (src/inbound.js): §6 names it since 1.2, as the DM's other name.
  * @returns {{kind: "conv"|"thread", id: string}}
  */
 export function parseTarget(to) {
