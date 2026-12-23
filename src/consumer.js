@@ -292,7 +292,8 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
           // Every silently-dropped message is a support ticket waiting to happen: log the
           // reason (backlog / no-mention / admission:<verdict>) for ALL skips, not just denials.
           log(`skip ${item.id} (${item.peerId}): ${verdict.skip}${verdict.detail ? ` (${verdict.detail})` : ""}`);
-          if (wasFastAcked(item, verdict.kind)) await safeReact(item, "remove", "⏳");
+          // attempts counts this claim: above 1, an earlier claim put the ⏳ on, whatever the ingestion rule says.
+          if (item.attempts > 1 || wasFastAcked(item, verdict.kind)) await safeReact(item, "remove", "⏳");
           await queue.transition(item.id, { state: "skipped", reason: verdict.skip }, now());
           return;
         }
@@ -361,7 +362,9 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
       else log(`skip ${item.id} (${item.peerId}): ${reason}`);
       // A stale item may be wearing an ingestion ⏳ (backlog is never acked, and an
       // unmentioned thread item was never ack-worthy) — clear it so it doesn't leak.
-      if (!quiet && wasFastAcked(item)) await safeReact(item, "remove", "⏳");
+      // An item claimed before wears the ⏳ its claim added (555 U3), so it is cleared whatever the reason, a mute
+      // included: those are at most the turns that ran, never a flood.
+      if (item.attempts > 0 || (!quiet && wasFastAcked(item))) await safeReact(item, "remove", "⏳");
       try {
         await queue.transition(item.id, { state: "skipped", reason }, now());
       } catch (err) {
