@@ -534,7 +534,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
     },
   };
 
-  /** The thread phase's one line once its signal has fired: its budget, the cycle's deadline, or shutdown. */
+  /** The thread phase's one line once its signal has fired: its budget, or shutdown. */
   function stopThreads(left) {
     log(`thread phase stopped (${String(abortSignal.reason)}): ${left}`);
   }
