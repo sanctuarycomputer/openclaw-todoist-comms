@@ -39,16 +39,16 @@ const until = async (what, done) => {
 
 /**
  * One start of the channel. `files` are written into its folder first; `at` seeds cursors by peer. `turns` lists what
- * openclaw was asked to answer, and each turn does `answer`, by default "hello". `dir` and `api` take over another
+ * openclaw was asked to answer, and each turn does `answer`, by default "hello". `logs` is the case's own list, for one
+ * that reads it before the start returns. `dir` and `api` take over another
  * start's, as a restart of the channel does.
  */
-async function start(t, { conversations, config = {}, files = {}, at = {}, users, over, fail, answer = (deliver) => deliver("hello"), dir, api, abortSignal } = {}) {
+async function start(t, { conversations, config = {}, files = {}, at = {}, users, over, fail, answer = (deliver) => deliver("hello"), dir, api, abortSignal, logs = [] } = {}) {
   if (!dir) tempDirs.push((dir = mkdtempSync(join(tmpdir(), "commsm-"))));
   for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), JSON.stringify(body));
   api ??= fakeComms({ conversations, users, over, fail, now: () => NOW });
   const section = { token: "fake", workspaceId: 1000002, botUserId: String(BOT), dmPolicy: "allowlist", allowFrom: [String(OWNER)], defaultTo: `conv:${PEER}`, pollIntervalMs: 10, ...config };
   const cfg = { channels: { "todoist-comms": section } };
-  const logs = [];
   const turns = [];
   runtimeStore.setCommsRuntime({
     config: { current: () => cfg },
@@ -113,6 +113,23 @@ test("monitor: a person not in allowFrom, and a bot listed in botUserIds and all
 });
 
 const MUTED = { version: 1, conversations: { [PEER]: { kind: "dm", reason: "spend", mutedAt: "2026-01-01T00:00:00Z", until: null, by: "spend-guard" } }, threads: {} };
+
+for (const [what, twice] of [["an index twice", true], ["in order", false]]) {
+  test(`626: a DM turn's newest page with ${what}: ${twice ? "one line names the item, and the turn runs" : "no line"}`, { skip }, async (t) => {
+    const rows = [row(0), row(1)];
+    const s = await start(t, {
+      conversations: { [DM.id]: dmWith(OWNER, rows) }, at: { [PEER]: 0 },
+      over: { "conversation_messages/get": ({ query }) => (query.order_by === "DESC" ? [rows[1], ...(twice ? [row(0, { id: idOf(150) })] : []), rows[0]] : rows.filter((r) => r.obj_index >= Number(query.from_obj_index)).reverse()) },
+    });
+    const id = `conv-msg:${idOf(101)}`;
+    await until("done", () => s.state(id)?.state === "done");
+    const said = s.logs.filter((l) => l.includes("context came out of order"));
+    assert.equal(said.length, twice ? 1 : 0, s.logs.join("\n"));
+    if (twice) assert.ok(said[0].endsWith(`context came out of order: an index repeats, so the conversation so far may be wrong (${id} in conv:${PEER})`), said[0]);
+    assert.equal(s.turns.length, 1);
+    assert.match(s.turns[0].BodyForAgent, /User B: text 0/, "the turn keeps its rows");
+  });
+}
 
 test("monitor: a muted DM is not queued or answered", { skip }, async (t) => {
   const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 }, files: { "comms-muted.json": MUTED } });
@@ -400,7 +417,7 @@ test("monitor: it posts nothing itself: every post is one of posters.js's, hande
   const source = readFileSync(new URL("../src/monitor.js", import.meta.url), "utf8");
   assert.doesNotMatch(source, /postToComms|postToThread|addComment|addConversationMessage|addReaction|removeReaction|replyLanded|ownPosts\.add|Date\.now\(\)|process\.env\b(?! \})|twist-client/);
   assert.match(source, /const \{ alert, critical, apology, reply, react, probe, threadAudience, threadReply \} = createPosters\(/);
-  assert.match(source, /createConsumer\(\{[^;]*\bprobe, react, alert, replyInPlace: apology,/);
+  assert.match(source, /createConsumer\(\{[^;]*\bprobe, react: reactInTurn, alert, replyInPlace: apology,/);
   assert.match(source, /createLoopBreaker\(\{[^;]*\bnotify: critical,/);
   assert.match(source, /createDmReports\(\{ alert,/);
   assert.match(source, /handleCommsInbound\(\{[^;]*\breply,/);
@@ -458,11 +475,13 @@ test("510: a stop while the bot's own id is being asked for ends the wait, and n
   // The ask fails once before the stop; the next would come only a minute later, so only the stop can end the wait.
   const item = queued({ state: "processing", claimedAt: NOW - 30_000, attempts: 1 });
   const ac = new AbortController();
+  const logs = [];
   const started = start(t, {
-    conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, abortSignal: ac.signal, config: { pollIntervalMs: 60_000 },
+    conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, abortSignal: ac.signal, config: { pollIntervalMs: 60_000 }, logs,
     fail: { "users/get_session_user": true }, files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } },
   });
-  await settle();
+  // Stopped once the first ask has gone out and failed, however long that took (626), never after a fixed wait.
+  await until("the first ask's failure", () => logs.some((l) => l.includes("asking Comms for the bot's own user failed")));
   ac.abort();
   const s = await within(started, 2000, "the start after a stop");
   await settle();

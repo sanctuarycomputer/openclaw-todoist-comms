@@ -854,6 +854,44 @@ test("threadNeedsMention false keeps an unmentioned thread item, at syncSkipReas
   assert.equal(kept.queue.get("thread-comment:q2").reason, "no-mention", "the default still needs the mention");
 });
 
+/** One item claimed once and failed; `then` changes the world before its retry comes due and is skipped (555 U3). */
+async function skippedRetry(item, then) {
+  const world = { admit: true, muted: false, needsMention: false };
+  const s = await harness({
+    items: [item], classifyPeer: async () => "dm", runTurn: async () => { throw new Error("the agent failed"); },
+    admission: async () => ({ admit: world.admit, admission: "thread-policy", commandAuthorized: false }),
+    isMuted: () => world.muted, threadNeedsMention: () => world.needsMention,
+  });
+  await s.consumer.tick();
+  await s.consumer.idle();
+  assert.equal(s.queue.get(item.id).state, "queued", "claimed once, waiting for its retry");
+  then(world, s.clock);
+  s.clock.t += BACKOFF_MS[0] + 1;
+  await drain(s.consumer);
+  assert.equal(s.queue.get(item.id).state, "skipped");
+  return [s.queue.get(item.id).reason, s.calls.reacts.map((r) => `${r[1]}:${r[2]}`)];
+}
+const unmentioned = () => threadItem("thread-comment:u3", { content: "no mention" });
+for (const [what, item, then, reason] of [
+  ["its policy closed (at the claim)", unmentioned, (w) => { w.admit = false; }, "admission:thread-policy"],
+  ["its channel now needs the mention (in the drain)", unmentioned, (w) => { w.needsMention = true; }, "no-mention"],
+  ["its thread was muted (in the quiet drain)", unmentioned, (w) => { w.muted = true; }, "muted"],
+  ["a DM muted meanwhile", () => baseItem("conv-msg:u3", { content: "any news?" }), (w) => { w.muted = true; }, "muted"],
+]) {
+  test(`626: a skipped retry loses the ⏳ its claim added: ${what}`, async () => {
+    assert.deepEqual(await skippedRetry(item(), then), [reason, ["add:⏳", "remove:⏳"]]);
+  });
+}
+
+test("626: an unmentioned comment denied at its first claim never wore a ⏳, so none is removed", async () => {
+  const { queue, consumer, calls } = await harness({
+    items: [unmentioned()], threadNeedsMention: () => false, admission: async () => ({ admit: false, admission: "thread-policy", commandAuthorized: false }),
+  });
+  await drain(consumer);
+  assert.equal(queue.get("thread-comment:u3").state, "skipped");
+  assert.deepEqual(calls.reacts, []);
+});
+
 test("a group DM still needs its mention whatever threadNeedsMention says", async () => {
   const { queue, consumer, calls } = await harness({ items: [baseItem("conv-msg:7", { content: "no mention here" })], threadNeedsMention: () => false });
   await drain(consumer);

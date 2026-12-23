@@ -2,7 +2,8 @@
 //
 //   producer.pollOnce()  → sweeps the unread DMs and ENQUEUES everything new (transport only)
 //   consumer.tick()      → claims queued items, applies policy, runs the agent turn
-//   producer.pollThreads() → sweeps the unread channel threads under THREAD_PHASE_MS, when groupPolicy lets them in
+//   producer.pollThreads() → sweeps the unread channel threads under THREAD_PHASE_MS, when groupPolicy lets them in;
+//                            started after the tick, never waited for
 //   queue.prune(now)     → tombstones long-finished items
 //
 // The old at-most-once path (cursor advanced before dispatch, fire-and-forget
@@ -37,11 +38,13 @@ import { getCommsRuntime } from "./runtime.js";
 const FIRST_SIGHT_GRACE_MS = 2 * 60 * 60 * 1000;
 
 /**
- * The thread phase's budget in a cycle (comms-plugin-555, spec Design 1): threads are swept after the DM tick, under
- * a signal of their own, so a failing or hanging thread call never delays a DM answer. One thread call can take 87 s
- * on the client's ladder; the budget, not the call, bounds the phase.
+ * The thread phase's budget (comms-plugin-555, spec Design 1): threads are swept after the DM tick, under a signal of
+ * their own and off the cycle chain (comms-plugin-626), so a failing or hanging thread call never delays a DM answer,
+ * this cycle's or the next's. One thread call can take 87 s on the client's ladder; the budget bounds the phase.
  */
 export const THREAD_PHASE_MS = 45_000;
+/** How long a phase may take to end once its signal has fired, before the next cycle may start another. */
+export const THREAD_PHASE_GRACE_MS = 5_000;
 /** Comments read before a thread comment for its turn's transcript (buildTranscript keeps the last 15). */
 const THREAD_CONTEXT_ROWS = 15;
 
@@ -99,7 +102,7 @@ function acquireQueueStore(queuePath, log, now) {
  * @param {object} [p.env]  names the folder of the files shared with Stacksbot ($OPENCLAW_STATE_DIR)
  * @returns {Promise<{stop: () => void}>}
  */
-export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, ownPostsPath, fetchImpl = fetch, now = Date.now, threadPhaseMs = THREAD_PHASE_MS, loadSdk, env = process.env }) {
+export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, ownPostsPath, fetchImpl = fetch, now = Date.now, threadPhaseMs = THREAD_PHASE_MS, threadPhaseGraceMs = THREAD_PHASE_GRACE_MS, loadSdk, env = process.env }) {
   const core = getCommsRuntime();
   const cfg = config ?? core.config.current();
   const account = resolveCommsAccount(cfg);
@@ -131,7 +134,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   for (const note of startNotes(account)) log(note);
 
   // The thread rules read the section each cycle takes from openclaw's config (runCycle), so a policy changed there is
-  // seen at the next cycle, by the sweep, at the claim and by the gate. Only the section is taken: the token and ids
+  // seen at the next cycle, at the claim and by the gate, and by the next thread phase to start. Only the section is taken: the token and ids
   // stay the start account's, and no token file is read again.
   let live = account;
   // These outlive the producer, which is rebuilt per cycle: each holds what it has learned or said so far.
@@ -283,6 +286,10 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   const runTurn = async (item, { commandAuthorized }) => {
     if (item.kind === "thread") return runThreadTurn(item, { commandAuthorized });
     const rows = await readNewest(client, fromPeer(item.conversationId), abortSignal);
+    // The client sorts the page, so a disorder shows only as an index that repeats (555 FA4). The rows are kept.
+    if (new Set(rows.map((r) => r.obj_index)).size < rows.length) {
+      log(`context came out of order: an index repeats, so the conversation so far may be wrong (${item.id} in ${item.peerId})`);
+    }
     // The DM's last index as the turn starts, kept with this claim before the turn runs: recovery then tells this turn's
     // reply from an earlier one by Comms's own order (posters.js probe). A failed write fails the turn before it runs.
     const objIndex = Math.max(item.objIndex, ...rows.map((r) => r.obj_index).filter(Number.isInteger));
@@ -327,29 +334,46 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
    * The consumer adds ⏳ again when it claims (a repeated reaction changes nothing) and its remove-⏳ → ✅ / ❌ clears
    * this one. A SKIP has no reaction step of its own, so the consumer clears the ack there (see `wasFastAcked`).
    *
-   * `signal` is the cycle's, not the account's: a hung reaction must end with that cycle's deadline.
+   * `signal` is the sweep's (its cycle's, or its thread phase's), not the account's: a hung reaction ends with it.
    */
   async function fastAck(item, signal) {
-    if (fastAckDecision(item, { botUserId, nowMs: now(), replayHorizonMs: REPLAY_HORIZON_MS }) !== "none") await react(item, "add", "⏳", signal);
+    if (fastAckDecision(item, { botUserId, nowMs: now(), replayHorizonMs: REPLAY_HORIZON_MS }) === "none") return;
+    // A thread sweep overlaps the ticks (startThreadPhase): an item one has already claimed or set aside gets no ⏳ here.
+    if (queue.get(item.id)?.state !== "queued") return;
+    const sent = react(item, "add", "⏳", signal);
+    acking.set(item.id, sent);
+    try {
+      await sent;
+    } finally {
+      acking.delete(item.id);
+    }
+  }
+  const acking = new Map(); // item id -> its ingestion ⏳ on the way to Comms
+
+  /** The consumer's reactions: after the item's ingestion ⏳, so a late one never lands on top of what follows it. */
+  async function reactInTurn(item, ...rest) {
+    await acking.get(item.id);
+    await react(item, ...rest);
   }
 
   // Built PER CYCLE rather than once, so each cycle's reads carry that cycle's
   // deadline signal (see runCycle). The factory is pure closure construction — no I/O, no
   // state of its own — so one allocation per poll is free.
-  const makeProducer = (signal) =>
+  // `rules` is the section its thread rules read: a phase keeps the one it started with (startThreadPhase).
+  const makeProducer = (signal, rules = live) =>
     createProducer({
       client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal: signal, dms, admits: (senderId) => owners.has(String(senderId)), reports, fastAck, botSenders, mutes,
       threads: {
-        policy: () => groupPolicyOf(live),
-        admits: (senderId) => groupAdmits(live, senderId),
-        mentionRequired: (channelPeer) => resolveRequireMention(live, channelPeer),
+        policy: () => groupPolicyOf(rules),
+        admits: (senderId) => groupAdmits(rules, senderId),
+        mentionRequired: (channelPeer) => resolveRequireMention(rules, channelPeer),
         state: threadState,
       },
     });
 
   const consumer = createConsumer({
     queue, botUserId, now, log,
-    classifyPeer, admission, runTurn, probe, react, alert, replyInPlace: apology,
+    classifyPeer, admission, runTurn, probe, react: reactInTurn, alert, replyInPlace: apology,
     inFlight: queueEntry.inFlight, // shared across restarts — see QUEUE_STORES
     isBotSender: (item) => botSenders.isBot(item.senderId),
     isMuted: (item) => mutes.isMuted(item.peerId),
@@ -360,7 +384,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // ------------------------------------------------------------------ poll loop
   //
   // Every cycle goes through `runExclusive`, which chains cycles onto a single promise, so at
-  // most one cycle body runs at a time and the queue and cursor stores are taken in one order.
+  // most one cycle body runs at a time. A thread phase runs beside them (startThreadPhase).
   let cycleChain = Promise.resolve();
 
   /**
@@ -380,6 +404,30 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     }
   }
 
+  /**
+   * Starts the thread phase and returns at once (555 FA3): the cycle, and the next cycles' DMs, never wait for it. One
+   * phase at a time, since every phase shares threadState. It ends by its own budget or a stop, and never rejects; it
+   * logs its own cut-off line, and what it did not reach waits for the next one. Overlapping a DM sweep is safe: see
+   * enqueueAcked (producer.js) and setCursor (state.js). One stuck on something its signal doesn't reach (the SDK's
+   * load) is abandoned after a grace, as a cycle is at its deadline: its signal has fired, so it starts no other sweep.
+   */
+  let threadPhase = null;
+  function startThreadPhase() {
+    if (threadPhase) return;
+    const { signal } = composeCycleSignal(lifecycle.signal, { deadlineMs: threadPhaseMs });
+    const phase = makeProducer(signal)
+      .pollThreads()
+      .catch((err) => log(`thread phase failed: ${String(err)}`))
+      .finally(() => { if (threadPhase === phase) threadPhase = null; });
+    threadPhase = phase;
+    const abandon = () => {
+      if (threadPhase !== phase || lifecycle.signal.aborted) return;
+      threadPhase = null;
+      log(`thread phase still running ${threadPhaseGraceMs}ms after its cut-off — abandoned; the next cycle sweeps again`);
+    };
+    signal.addEventListener("abort", () => { if (threadPhase === phase) setTimeout(abandon, threadPhaseGraceMs).unref?.(); }, { once: true });
+  }
+
   async function runCycle({ signal }) {
     cycle++;
     refreshLive();
@@ -390,10 +438,8 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     if (stopped) return;
     await consumer.tick();
     if (stopped) return;
-    // Threads after the DMs are swept and ticked, under their own budget (spec Design 1): the phase logs its own
-    // cut-off line and resolves, and what it did not reach waits for the next cycle.
-    await makeProducer(composeCycleSignal(signal, { deadlineMs: threadPhaseMs }).signal).pollThreads();
-    if (stopped) return;
+    // Threads after the DMs are swept and ticked (spec Design 1).
+    startThreadPhase();
     // Pruning walks the whole queue and rewrites the file; it is housekeeping, not
     // latency-critical, so it rides the scheduled poll.
     await queue.prune(now());
