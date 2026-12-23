@@ -134,7 +134,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   for (const note of startNotes(account)) log(note);
 
   // The thread rules read the section each cycle takes from openclaw's config (runCycle), so a policy changed there is
-  // seen at the next cycle, by the sweep, at the claim and by the gate. Only the section is taken: the token and ids
+  // seen at the next cycle, at the claim and by the gate, and by the next thread phase to start. Only the section is taken: the token and ids
   // stay the start account's, and no token file is read again.
   let live = account;
   // These outlive the producer, which is rebuilt per cycle: each holds what it has learned or said so far.
@@ -330,7 +330,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
    * The consumer adds ⏳ again when it claims (a repeated reaction changes nothing) and its remove-⏳ → ✅ / ❌ clears
    * this one. A SKIP has no reaction step of its own, so the consumer clears the ack there (see `wasFastAcked`).
    *
-   * `signal` is the cycle's, not the account's: a hung reaction must end with that cycle's deadline.
+   * `signal` is the sweep's (its cycle's, or its thread phase's), not the account's: a hung reaction ends with it.
    */
   async function fastAck(item, signal) {
     if (fastAckDecision(item, { botUserId, nowMs: now(), replayHorizonMs: REPLAY_HORIZON_MS }) === "none") return;

@@ -320,6 +320,24 @@ test("a running thread phase keeps the rules it started with: a policy closed me
   assert.equal(h.contexts.length, 0, "no turn under the closed policy");
 });
 
+test("a running thread phase keeps the mention rule it started with (626)", { skip }, async (t) => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const channel = (requireMention) => ({ groupPolicy: "open", groups: { [CHANNEL_PEER]: { requireMention } } });
+  const h = await start(t, {
+    threads: { [THREAD]: fresh({ creator: BOT, creator_name: "User A", comments: [comment(0, { content: "no mention" })] }) }, config: channel(false),
+    over: { "threads/get_unread": async () => { await held; return { data: h.cursor() === undefined ? [{ thread_id: THREAD, channel_id: h.api.threads[THREAD].thread.channel_id, obj_index: 0, direct_mention: false }] : [], version: 1 }; } },
+  });
+  await h.until(() => h.count("threads/get_unread") >= 1, "the held list");
+  h.setConfig(channel(true));
+  await h.polls(2);
+  release();
+  await h.until(() => h.cursor() >= 0, "the sweep's end");
+  assert.equal(h.threadItems().length, 1, "queued under the mention rule it started with");
+  await h.until(() => h.threadItems()[0].state === "skipped", "the claim's refusal");
+  assert.equal(h.contexts.length, 0, "no turn once the mention is needed");
+});
+
 test("a thread phase stuck past its cut-off is abandoned with a line, and the next cycle sweeps again (626)", { skip }, async (t) => {
   const h = await start(t, {
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, threadPhaseMs: 100, threadPhaseGraceMs: 100,
@@ -334,8 +352,9 @@ const cutOff = (h) => h.logs.filter((l) => /thread phase stopped/.test(l)).lengt
 
 test("a phase that ended at its cut-off is not abandoned later, while the next one runs (626)", { skip }, async (t) => {
   const h = await start(t, {
-    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, threadPhaseMs: 1000, threadPhaseGraceMs: 300,
-    over: { "threads/getone": (call) => new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(call.signal.reason), { once: true })) },
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, threadPhaseMs: 2000, threadPhaseGraceMs: 1000,
+    // The hung read ends 100 ms after the cut-off, inside the grace.
+    over: { "threads/get_unread": (call) => new Promise((_, reject) => call.signal?.addEventListener("abort", () => setTimeout(() => reject(call.signal.reason), 100), { once: true })) },
   });
   await h.until(() => cutOff(h) >= 2, "two cut-offs");
   assert.equal(abandoned(h), 0, "no phase was stuck, so none is abandoned");
@@ -347,7 +366,7 @@ test("an abandoned phase that ends later leaves the running phase its slot (626)
   let lists = 0;
   let h;
   h = await start(t, {
-    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, dispatch: async () => {}, threadPhaseMs: 500, threadPhaseGraceMs: 500,
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, dispatch: async () => {}, threadPhaseMs: 3000, threadPhaseGraceMs: 300,
     over: {
       "threads/get_unread": async () => {
         if (++lists === 2) await new Promise(() => {}); // the second phase sticks where its signal doesn't reach
@@ -465,16 +484,18 @@ test("a DM posted while a thread read hangs is answered while it hangs: taken by
 
 /**
  * A thread sweep whose first ingestion ⏳ is held until `release()`, the ticks going on beside it. The second DM poll,
- * and so the first tick that could claim the comment, waits until that ⏳ is on its way.
+ * and so the first tick that could claim the comment, waits until that ⏳ is on its way. `closed`: the first sweep starts
+ * under the open policy and every later cycle has it disabled.
  */
-async function heldAck(t, comments) {
+async function heldAck(t, comments, { closed = false } = {}) {
   let release;
   const held = new Promise((r) => { release = r; });
   let onItsWay;
   const sent = new Promise((r) => { onItsWay = r; });
   let first = true;
   let lists = 0;
-  const h = await start(t, {
+  let h;
+  h = await start(t, {
     threads: { [THREAD]: fresh({ creator: BOT, creator_name: "User A", comments }) }, config: { groupPolicy: "open" },
     over: {
       "reactions/add": async ({ body: { reaction, ...target } }) => {
@@ -483,6 +504,10 @@ async function heldAck(t, comments) {
       },
       "conversations/get_unread": async () => {
         if (++lists > 1) await sent;
+        else if (closed) {
+          while (!h) await new Promise((r) => setTimeout(r, 5)); // start() has not returned yet
+          h.setConfig({ groupPolicy: "disabled" }); // this cycle has read its rules already
+        }
         return { data: [], version: 1 };
       },
     },
@@ -499,6 +524,24 @@ test("an ingestion ⏳ still on its way holds back the item's next reaction, so 
   release();
   await h.until(() => h.threadItems()[0]?.state === "done", "the answer");
   assert.deepEqual(h.api.reactions().map(([verb, emoji]) => `${verb} ${emoji}`), ["add ⏳", "add ⏳", "remove ⏳", "add ✅"]);
+});
+
+test("a comment denied at its claim while its ingestion ⏳ is on its way: the removal waits for it (626)", { skip }, async (t) => {
+  const { h, release } = await heldAck(t, [comment(0)], { closed: true });
+  await h.polls(3);
+  assert.deepEqual(h.api.reactions().map(([verb, emoji]) => `${verb} ${emoji}`), ["add ⏳"], "the removal went ahead of the ⏳");
+  release();
+  await h.until(() => h.threadItems()[0]?.state === "skipped", "the refusal");
+  assert.deepEqual(h.api.reactions().map(([verb, emoji]) => `${verb} ${emoji}`), ["add ⏳", "remove ⏳"]);
+});
+
+test("a comment answered before its ingestion ⏳ went out gets none (626)", { skip }, async (t) => {
+  // cm1 was posted earlier, so it is claimed first, while the sweep still waits on cm0's ⏳.
+  const { h, release } = await heldAck(t, [comment(0), comment(1, { id: "cm1", posted_ts: comment(1).posted_ts - 5 })]);
+  await h.until(() => h.threadItems().find((i) => i.messageId === "cm1")?.state === "done", "cm1's answer");
+  release();
+  await h.until(() => lines(h.api).includes("mark 1"), "the sweep's end");
+  assert.equal(lines(h.api).filter((l) => l === "add ⏳ comment cm1").length, 1, "its claim's ⏳ alone");
 });
 
 test("a comment set aside before its ingestion ⏳ went out gets none (626)", { skip }, async (t) => {
