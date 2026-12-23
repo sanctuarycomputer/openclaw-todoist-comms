@@ -512,7 +512,7 @@ async function heldAck(t, comments, { closed = false } = {}) {
       },
     },
   });
-  await h.until(() => h.count("reactions/add") === 1, "the first ⏳ on its way");
+  await h.until(() => h.count("reactions/add") >= 1, "the first ⏳ on its way"); // a claim may add its own beside it
   return { h, release };
 }
 
