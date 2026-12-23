@@ -528,6 +528,7 @@ test("an ingestion ⏳ still on its way holds back the item's next reaction, so 
 
 test("a comment denied at its claim while its ingestion ⏳ is on its way: the removal waits for it (626)", { skip }, async (t) => {
   const { h, release } = await heldAck(t, [comment(0)], { closed: true });
+  await h.until(() => h.logs.some((l) => /skip thread-comment:cm0 .*thread-policy/.test(l)), "the refusal's line, just before its removal");
   await h.polls(3);
   assert.deepEqual(h.api.reactions().map(([verb, emoji]) => `${verb} ${emoji}`), ["add ⏳"], "the removal went ahead of the ⏳");
   release();

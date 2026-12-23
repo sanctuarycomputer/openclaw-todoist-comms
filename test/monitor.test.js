@@ -125,8 +125,9 @@ for (const [what, twice] of [["an index twice", true], ["in order", false]]) {
     await until("done", () => s.state(id)?.state === "done");
     const said = s.logs.filter((l) => l.includes("context came out of order"));
     assert.equal(said.length, twice ? 1 : 0, s.logs.join("\n"));
-    if (twice) assert.ok(said[0].includes(id) && said[0].includes(`conv:${PEER}`), said[0]);
+    if (twice) assert.ok(said[0].endsWith(`context came out of order: an index repeats, so the conversation so far may be wrong (${id} in conv:${PEER})`), said[0]);
     assert.equal(s.turns.length, 1);
+    assert.match(s.turns[0].BodyForAgent, /User B: text 0/, "the turn keeps its rows");
   });
 }
 
