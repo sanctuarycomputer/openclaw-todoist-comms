@@ -1,6 +1,6 @@
 // The harness of the thread tests (comms-plugin-555, shared since comms-plugin-576): the real monitor, from the poll to
 // the turn, with openclaw stubbed and the Comms API in memory (test/fake-comms.js). Not a test file: node --test loads
-// it, and with no test of its own it counts as one passing file. Every wait here ends within 10 s.
+// it, and with no test of its own it counts as one passing file. Every wait here ends (until()).
 import "./no-network.js";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -42,9 +42,10 @@ export const SECTION = { token: "fake", workspaceId: 1000002, botUserId: String(
 /**
  * The real monitor over the fake. `config` is the section's thread keys; `h.setConfig` replaces the whole config with
  * a new object, as openclaw does. `dispatch(ctx, delivery)` is the agent's turn (default: it answers "hello"). `queue`, items
- * by id, is the queue file as the monitor finds it at boot.
+ * by id, is the queue file as the monitor finds it at boot. `sweepFirst` holds every DM poll after the first, and so every
+ * tick, until the first thread sweep has sent its mark: for a case about the sweep's own order (comms-plugin-626).
  */
-export async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, loadSdk, at = {}, statusSink, queue } = {}) {
+export async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, threadPhaseGraceMs, loadSdk, at = {}, statusSink, queue, sweepFirst = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "commsti-"));
   // `queue`: items by id, on disk before the monitor starts, as a process that died left them (src/queue.js's shape).
   if (queue) writeFileSync(join(dir, "queue.json"), JSON.stringify({ items: queue, tombstones: [] }));
@@ -52,6 +53,13 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
   const now = () => clock.t;
   // The owner's DM, with no unread message: its last index matches its rows, so its sweep reports nothing.
   const api = fakeComms({ conversations: { [DM.id]: { getone: { ...DM, last_obj_index: -1 }, rows: [] }, ...conversations }, threads, now, fail, over });
+  if (sweepFirst) {
+    let lists = 0;
+    api.over["conversations/get_unread"] = async () => {
+      if (++lists > 1) for (const from = Date.now(); !api.calls.some((c) => c.path === "threads/mark_read") && Date.now() - from < 10_000; ) await new Promise((r) => setTimeout(r, 5));
+      return { data: Object.keys(api.conversations).map((id) => ({ conversation_id: id, obj_index: 0, direct_mention: false })), version: 1 };
+    };
+  }
   let current = { channels: { "todoist-comms": { ...SECTION, ...config } } };
   let broken = false;
   const contexts = [];
@@ -74,7 +82,7 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
   const { stop } = await monitor.monitorCommsProvider({
     abortSignal: ended.signal, accountId: "default", config: current, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
     runtime: { log: (m) => logs.push(m), error: (m) => logs.push(m) }, fetchImpl: api.fetchImpl, now, env: { OPENCLAW_STATE_DIR: dir },
-    ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(loadSdk ? { loadSdk } : {}), ...(statusSink ? { statusSink } : {}),
+    ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(threadPhaseGraceMs ? { threadPhaseGraceMs } : {}), ...(loadSdk ? { loadSdk } : {}), ...(statusSink ? { statusSink } : {}),
   });
   t.after(() => {
     stop();
@@ -97,16 +105,30 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
     ownPosts: () => Object.keys(json("own-posts.json").posts ?? {}),
     /** The dead-letter alerts sent to the ops DM, known by their own words: never another alert (a hung turn's). */
     deadLetters: () => api.posts().filter((p) => /has given up on it/.test(p.content)),
-    /** Waits until `ok()` holds, at most 10 s. */
+    /** Waits until `ok()` holds: at most 10 s, and at least 200 looks, so a host that froze the process isn't a failure. */
     async until(ok, what) {
+      let looks = 0;
       for (const from = Date.now(); !ok(); await new Promise((r) => setTimeout(r, 10))) {
-        if (Date.now() - from > 10_000) assert.fail(`${what} not within 10 s: ${JSON.stringify({ calls: api.calls.map((c) => c.path), items: h.items(), logs })}`);
+        if (++looks > 200 && Date.now() - from > 10_000) assert.fail(`${what} not within 10 s: ${JSON.stringify({ calls: api.calls.map((c) => c.path), items: h.items(), logs })}`);
       }
     },
-    /** Waits for `n` more cycles: each starts with one conversations/get_unread. */
+    /** Waits for `n` more DM polls and `n` more thread phases, which run beside each other (comms-plugin-626). */
     async cycles(n) {
+      const lists = ["conversations/get_unread", "threads/get_unread"];
+      const want = lists.map((path) => h.count(path) + n);
+      await h.until(() => lists.every((path, i) => h.count(path) >= want[i]), `${n} cycles`);
+    },
+    /** Waits for `n` more DM polls, whatever the thread phase does. */
+    async polls(n) {
       const want = h.count("conversations/get_unread") + n;
-      await h.until(() => h.count("conversations/get_unread") >= want, `${n} cycles`);
+      await h.until(() => h.count("conversations/get_unread") >= want, `${n} DM polls`);
+    },
+    /** A new comment on the thread, listed unread from it, once every running phase has the config as it is now. */
+    async addComment(row) {
+      await h.cycles(3);
+      const th = api.threads[THREAD];
+      th.comments.push(row);
+      Object.assign(th, { listed: true, unreadAt: row.obj_index });
     },
     /**
      * Walks the thread item down the retry ladder: each time it waits for a retry, the clock moves to just past it.
