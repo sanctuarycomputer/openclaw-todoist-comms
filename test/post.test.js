@@ -359,6 +359,7 @@ test("641 K1 mention markup in a thread post goes out as plain names: it would n
     ["[Ada](COMMS-MENTION://1)", "@Ada", "whole markup in capitals"],
     ["see comms-mention://1000004", "see @1000004", "a bare link"],
     ["see COMMS-MENTION://5", "see @5", "a bare link in capitals"],
+    ["see comms-group-mention://CiDQio4q2xcZYpa1hiXSM", "see @CiDQio4q2xcZYpa1hiXSM", "a group's bare link"],
     ["[](comms-mention://5)", "@", "no name: something is still sent"],
     ["[Ada]( comms-mention://5 )", "@Ada", "spaces around the link"],
     [`[${"a".repeat(300)}](comms-mention://5)`, `[${"a".repeat(300)}](@5)`, "a name too long to be one: the link still goes"],

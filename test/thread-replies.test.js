@@ -5,7 +5,7 @@ import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { skip } from "./sdk-stubs.js";
-import { BOT, OWNER } from "./fake-comms.js";
+import { BOT, OWNER, idOf } from "./fake-comms.js";
 import { CHANNEL_PEER, MENTION, T0, THREAD, TPEER, assertNeverWide, closing, comment, dropping, fresh, lines, notTold, start } from "./thread-harness.js";
 
 const OPEN = { groupPolicy: "open" };
@@ -254,6 +254,17 @@ test("641 D1b blocks that miss different people are one alert, which names each 
   assert.equal(notTold(h.api).length, 1);
   assert.match(notTold(h.api)[0], /didn't notify Ben and Ada about/);
   assert.equal(h.logs.filter((l) => l.includes(`thread:${TPEER}`) && l.includes("didn't notify")).length, 3, "each block's drop is logged as it lands");
+});
+
+test("641 D6 the same people missed in another thread is another alert, in a turn", { skip }, async (t) => {
+  let h;
+  const told = { recipients: [AWAY], groups: [] };
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0, told)] }), [idOf(2)]: fresh({ title: "Budget", comments: [comment(0, { ...told, id: "cx0", thread_id: idOf(2) })] }) }, config: OPEN, users: USERS,
+    dispatch: async (_, d) => { dropping(h.api, [AWAY]); await d.deliver({ text: "one" }); },
+  });
+  await h.until(() => h.threadItems().filter((i) => i.state === "done").length === 2, "both settled");
+  assert.deepEqual(notTold(h.api).map((a) => /“(\w+)”/.exec(a)?.[1]).sort(), ["Budget", "Plans"]);
 });
 
 test("641 D2 a post that told some names only whom it missed: a person", { skip }, async (t) => {

@@ -64,6 +64,7 @@ test("641 D3 droppedFrom: whom the answer leaves out; nobody for the same names 
   assert.equal(droppedFrom(told, { recipients: null, groups: "a" }), null, "lists that aren't lists");
   assert.deepEqual(droppedFrom(told, { recipients: [2], groups: [] }), { recipients: [1], groups: ["a"] });
   assert.deepEqual(droppedFrom(told, { recipients: [1, 2], groups: [] }), { recipients: [], groups: ["a"] }, "a group alone");
+  assert.equal(droppedFrom(told, { recipients: ["1", "2"], groups: ["a"] }), null, "the same ids as strings");
 });
 
 test("outboundAudience: the channel's default recipients first, and only its recipients", () => {

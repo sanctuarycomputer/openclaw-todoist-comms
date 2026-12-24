@@ -434,9 +434,9 @@ const META_RECAP_SHARED = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:I(?:['’]ve| have)? )?sh
 /**
  * A delivery that didn't happen must be heard, so a first paragraph with any word of failure or denial is no recap,
  * whatever it opens with (comms-plugin-641). A denial is excused where the text says it was already posted, or where
- * "again" or "further" follows it in the same clause ("so not sent again"; "not posted; I'll try again" is a failure). A
- * word of failure never is. The price is that a recap saying "no new findings" is posted.
+ * "again" or "further" comes within two plain words of it ("so not sent again"; "not posted — I'll try again" is a
+ * failure). A word of failure never is. The price is that a recap saying "no new findings" is posted.
  */
-const META_RECAP_FAILURE = /\b(?:fail\w*|error\w*|timed out|closed|refused|rejected|denied|forbidden|blocked|unable|unsuccessful|undelivered|unsent|cannot)\b/i;
-const META_RECAP_DENIAL = /\b(?:no|not|never|nothing)\b|n['’]t\b/i;
-const META_RECAP_NOT_TWICE = /\balready (?:been )?(?:delivered|posted|sent|shared)\b|(?:\b(?:no|not|never|nothing)|n['’]t)\b[^.!?,;:]{0,40}\b(?:again|further)\b/i;
+const META_RECAP_FAILURE = /\b(?:fail\w*|error\w*|timed?[- ]?out|aborted|crashed|bounced|closed|refused|rejected|declined|denied|forbidden|blocked|unable|unsuccessful|undelivered|unsent|cannot)\b/i;
+const META_RECAP_DENIAL = /\b(?:no|not|never|nothing|nobody|none)\b|n['’]t\b/i;
+const META_RECAP_NOT_TWICE = /\balready (?:been )?(?:delivered|posted|sent|shared)\b|(?:\b(?:not|never|nothing)|n['’]t)(?: \w+){0,2} (?:again|further)\b/i;

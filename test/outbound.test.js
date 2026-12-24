@@ -273,6 +273,16 @@ test("641 D4 an outbound send Comms didn't notify a person of: its id, one comme
   assert.equal(notTold(s.api).length, 2, "the same miss in the same thread is held across sends for 6 hours");
 });
 
+test("641 D6 the same people missed in another thread is another alert, outbound", { skip }, async (t) => {
+  const both = { ...missed(), [idOf(2)]: threadWith({ title: "Budget", over: { recipients: [1000005], groups: [] } }) };
+  const s = setup(t, { ...MISSED, threads: both });
+  dropping(s.api, [1000005]);
+  await s.send(`thread:${TPEER}`);
+  await soon(() => notTold(s.api).length === 1, "the first alert");
+  await s.send(`thread:${peerOf(2)}`);
+  await soon(() => notTold(s.api).some((a) => a.includes("Budget")), "the second thread's alert");
+});
+
 test("641 D4 an alert that fails: the send still gives its id, and the failure is logged", { skip }, async (t) => {
   const s = setup(t, { ...MISSED, threads: missed(), over: { "conversation_messages/add": () => new Response("", { status: 500 }) } });
   dropping(s.api, [1000005]);
