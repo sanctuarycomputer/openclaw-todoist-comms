@@ -45,11 +45,11 @@ export function cleanCommsMarkup(text) {
 /**
  * `text` with no mention markup Comms could act on (comms-plugin-641): a person's or group's whole markup becomes
  * `@Name`, whatever the id, and a mention link left over has its scheme replaced by `@`. For what the bot posts;
- * cleanCommsMarkup is for what it reads.
+ * cleanCommsMarkup is for what it reads. A name is at most 200 characters, so a long line of brackets stays quick.
  */
 export function stripMentionMarkup(text) {
   return text
-    .replace(/\[((?:[^[\]\\\n]|\\.)*)\]\(\s*comms-(?:group-)?mention:\/\/[^)\s]*\s*\)/gi, "@$1")
+    .replace(/\[((?:[^[\]\\\n]|\\.){0,200})\]\(\s*comms-(?:group-)?mention:\/\/[^)\s]*\s*\)/gi, "@$1")
     .replace(/comms-(?:group-)?mention:\/\//gi, "@");
 }
 
@@ -413,6 +413,7 @@ export function isCronMetaRecap(text) {
   if (first.length > 400) return false; // real content, not a recap line
   if (!META_RECAP_EVIDENCE.test(first)) return false;
   if (META_RECAP_OPENER.test(first)) return true;
+  if (META_RECAP_DENIAL.test(first)) return false;
   // Live 2026-09-05 14:03Z: "✅ <job> done — grading run complete for this cycle. Delivered
   // to <the service> thread 7080480 …" — the completion clause and the delivery evidence sat in
   // different sentences. A first SENTENCE that declares completion, with delivery evidence
@@ -427,5 +428,10 @@ export function isCronMetaRecap(text) {
 }
 const META_RECAP_COMPLETION = /\b(?:done|complete|completed|finished|wrapped up)\b/i;
 const META_RECAP_DELIVERY_VERB = /\b(?:delivered|posted|sent)\b/i;
-/** "Shared the digest in …", "I've shared …": the bot's own sharing only, as people share things too (comms-plugin-641). */
-const META_RECAP_SHARED = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:I(?:['’]ve| have)? )?shared\b/iu;
+/** "Shared the digest in thread …", "I've shared it to …": an opening that says what was shared and where (comms-plugin-641). */
+const META_RECAP_SHARED = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:I(?:['’]ve| have)? )?shared (?:the|this|that|it|your|a|an|today['’]s)\b.*\b(?:in|to|with|on) (?:the )?(?:todoist )?(?:comms )?(?:conv(?:ersation)?|dm|thread)\b/iu;
+/**
+ * "Not delivered", "nothing was sent", "the send failed": a delivery that didn't happen, which must be heard
+ * (comms-plugin-641). Done words only, so "I won't post it again" stays a recap.
+ */
+const META_RECAP_DENIAL = /(?:\b(?:not|never|nothing|unable|cannot|failed)\b|n['’]t\b)[^.!?]{0,80}\b(?:delivered|posted|sent|shared|done|completed?|finished)\b|\b(?:send|delivery|post)\b[^.!?]{0,60}\bfailed\b/i;

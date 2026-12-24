@@ -509,6 +509,9 @@ test("641 W1 a recap that names its thread or conversation in words is a recap",
     (p) => `I have shared the digest in thread ${p}.`,
     (p) => `I shared the digest in thread ${p}.`,
     (p) => `✅ Shared the digest in thread:${p}.`,
+    (p) => `Digest posted to thread "${p}".`,
+    (p) => `Digest posted to thread '${p}'.`,
+    (p) => `Digest posted to thread **${p}**.`,
   ];
   for (const p of RECAP_PEERS) for (const text of recaps) assert.equal(isCronMetaRecap(text(p)), true, text(p));
 });
@@ -521,7 +524,26 @@ test("641 W2 a longer id is no peer, and somebody else's sharing is no recap", (
     `Hugh shared the draft in thread:${p} — please review.`,
     `The contract was shared by Ada in thread:${p}.`,
     `Shared services cost 4% more this month.`,
+    `Shared inbox triage: 3 new leads, see thread:${p}.`,
+    `I have shared concerns about the plan in thread:${p}: the dates are too tight.`,
+    `Shared the draft with Ada: her notes are above, and thread:${p} has the rest.`,
   ]) assert.equal(isCronMetaRecap(text), false, text);
+});
+
+test("641 W3 a note that something was not delivered is no recap: holding it back would hide the failure", () => {
+  const notes = [
+    (at) => `Digest not delivered: ${at} is closed.`,
+    (at) => `Not done yet. The ${at} is closed, so nothing was posted.`,
+    (at) => `Nothing was sent: the ${at} is closed.`,
+    (at) => `The digest wasn't posted to ${at}.`,
+    (at) => `The digest wasn’t posted to ${at}.`,
+    (at) => `I couldn't get the digest delivered to ${at}.`,
+    (at) => `The send failed — todoist-comms: ${at} is closed: nothing was sent.`,
+    (at) => `Delivery to ${at} failed, so the digest was never posted.`,
+    (at) => `Failed to get the digest posted to ${at}.`,
+    (at) => `Digest finished. It was not posted: ${at} is closed.`,
+  ];
+  for (const p of RECAP_PEERS) for (const at of [`thread:${p}`, `thread ${p}`, `conversation ${p}`]) for (const note of notes) assert.equal(isCronMetaRecap(note(at)), false, note(at));
 });
 
 test("isCronMetaRecap: header-less 'already delivered' recaps are recognised, reports and answers are not", () => {

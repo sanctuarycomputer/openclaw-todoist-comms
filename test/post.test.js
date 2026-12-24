@@ -10,6 +10,7 @@ import { assertOwnersDm, postToComms, postToThread } from "../src/post.js";
 import { createOpsAlert } from "../src/ops-alert.js";
 import { createConsumer } from "../src/consumer.js";
 import { createQueueStore } from "../src/queue.js";
+import { stripMentionMarkup } from "../src/routing.js";
 import { isPostId, toPeer } from "../comms-api/ids.js";
 import { BOT, DM, OPEN_CHANNEL, OWNER, PEER, STRANGER, dmWith, fakeComms, idOf, threadWith } from "./fake-comms.js";
 
@@ -359,12 +360,25 @@ test("641 K1 mention markup in a thread post goes out as plain names: it would n
     ["see comms-mention://1000004", "see @1000004", "a bare link"],
     ["see COMMS-MENTION://5", "see @5", "a bare link in capitals"],
     ["[](comms-mention://5)", "@", "no name: something is still sent"],
+    ["[Ada]( comms-mention://5 )", "@Ada", "spaces around the link"],
+    [`[${"a".repeat(300)}](comms-mention://5)`, `[${"a".repeat(300)}](@5)`, "a name too long to be one: the link still goes"],
   ]) {
     const got = await sent(text);
     assert.equal(got, want, why);
     assert.doesNotMatch(got, /comms-(group-)?mention:\/\//i, why);
   }
   for (const text of ["no markup at all", "[a link](https://example.com/a) and ada@example.com", "@Ada, [see] (this)"]) assert.equal(await sent(text), text);
+});
+
+test("641 K1 taking the markup out is logged, and is quick on a long line of brackets", async () => {
+  const s = threadSetup();
+  const logs = [];
+  await s.post({ text: "Ask [Ada](comms-mention://5).", log: (m) => logs.push(m) });
+  assert.deepEqual(logs, [`took mention markup out of a post to thread:${THREAD_PEER}`]);
+  const long = "\\[x\\] ".repeat(40_000); // 240,000 characters: 39 s when a name had no length limit
+  const t0 = performance.now();
+  assert.equal(stripMentionMarkup(long), long);
+  assert.ok(performance.now() - t0 < 5000, "under 5 s");
 });
 
 test("N1 641 T7 the one addComment in src/, however it is reached, is postToThread's", () => {
