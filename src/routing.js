@@ -412,6 +412,7 @@ export function isCronMetaRecap(text) {
   const first = s.split(/\n\s*\n/)[0].replace(/\s+/g, " ");
   if (first.length > 400) return false; // real content, not a recap line
   if (!META_RECAP_EVIDENCE.test(first)) return false;
+  if (META_RECAP_FAILURE.test(first)) return false;
   if (META_RECAP_OPENER.test(first)) return true;
   if (META_RECAP_DENIAL.test(first)) return false;
   // Live 2026-09-05 14:03Z: "✅ <job> done — grading run complete for this cycle. Delivered
@@ -429,9 +430,11 @@ export function isCronMetaRecap(text) {
 const META_RECAP_COMPLETION = /\b(?:done|complete|completed|finished|wrapped up)\b/i;
 const META_RECAP_DELIVERY_VERB = /\b(?:delivered|posted|sent)\b/i;
 /** "Shared the digest in thread …", "I've shared it to …": an opening that says what was shared and where (comms-plugin-641). */
-const META_RECAP_SHARED = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:I(?:['’]ve| have)? )?shared (?:the|this|that|it|your|a|an|today['’]s)\b.*\b(?:in|to|with|on) (?:the )?(?:todoist )?(?:comms )?(?:conv(?:ersation)?|dm|thread)\b/iu;
+const META_RECAP_SHARED = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:I(?:['’]ve| have)? )?shared (?:the|this|that|it|your|a|an|today['’]s)\b[^,;:]*\b(?:in|to|with|on) (?:the )?(?:todoist )?(?:comms )?(?:conv(?:ersation)?|dm|thread)\b/iu;
 /**
- * "Not delivered", "nothing was sent", "the send failed": a delivery that didn't happen, which must be heard
- * (comms-plugin-641). Done words only, so "I won't post it again" stays a recap.
+ * A delivery that didn't happen must be heard, so a note of one is no recap (comms-plugin-641). FAILURE is plain enough to
+ * count behind a recap's opening too: a place closed, a post refused, "was not posted". DENIAL is looser: "no digest was
+ * sent", "the send failed". Done words only, and not "again" or "further", so "I haven't posted it again" stays a recap.
  */
-const META_RECAP_DENIAL = /(?:\b(?:not|never|nothing|unable|cannot|failed)\b|n['’]t\b)[^.!?]{0,80}\b(?:delivered|posted|sent|shared|done|completed?|finished)\b|\b(?:send|delivery|post)\b[^.!?]{0,60}\bfailed\b/i;
+const META_RECAP_FAILURE = /\b(?:is|was|were|been|comms) (?:\w+ )?(?:closed|refused|rejected)\b|\b(?:was|were|could)(?: not|n['’]t) (?:be )?(?:delivered|posted|sent|shared)\b(?! again)/i;
+const META_RECAP_DENIAL = /(?:\b(?:no|not|never|nothing(?! further| else| more)|unable|cannot|failed)\b|n['’]t\b)[^.!?]{0,80}\b(?:delivered|posted|sent|shared|done|completed?|finished)\b(?![^.!?]{0,20}\bagain\b)|\b(?:delivered|posted|sent|shared) nothing\b|\b(?:send|sent|delivery|post|posted)\b[^.!?]{0,60}\bfailed\b/i;

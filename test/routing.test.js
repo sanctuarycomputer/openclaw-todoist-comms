@@ -524,10 +524,22 @@ test("641 W2 a longer id is no peer, and somebody else's sharing is no recap", (
     `Hugh shared the draft in thread:${p} — please review.`,
     `The contract was shared by Ada in thread:${p}.`,
     `Shared services cost 4% more this month.`,
+    "I've shared the agenda in the thread.", // no peer: no evidence
     `Shared inbox triage: 3 new leads, see thread:${p}.`,
     `I have shared concerns about the plan in thread:${p}: the dates are too tight.`,
     `Shared the draft with Ada: her notes are above, and thread:${p} has the rest.`,
+    `Shared the draft with Ada as you asked; her reply is in thread ${p}.`,
+    `I shared the numbers with Ben, who wants a call; context in thread ${p}.`,
   ]) assert.equal(isCronMetaRecap(text), false, text);
+});
+
+test("641 W4 a recap that says it won't post twice is still a recap", () => {
+  for (const p of RECAP_PEERS) for (const text of [
+    `Observations Digest delivered to thread ${p}, so not sent again.`,
+    `Digest posted to thread:${p}. Nothing further was sent.`,
+    `Digest posted to thread:${p}. I haven't posted it again.`,
+    `Understood. The digest was already delivered to thread ${p}, so it was not posted again.`,
+  ]) assert.equal(isCronMetaRecap(text), true, text);
 });
 
 test("641 W3 a note that something was not delivered is no recap: holding it back would hide the failure", () => {
@@ -542,6 +554,17 @@ test("641 W3 a note that something was not delivered is no recap: holding it bac
     (at) => `Delivery to ${at} failed, so the digest was never posted.`,
     (at) => `Failed to get the digest posted to ${at}.`,
     (at) => `Digest finished. It was not posted: ${at} is closed.`,
+    (at) => `Digest finished. Delivery to ${at} failed.`,
+    (at) => `No digest was sent to ${at}.`,
+    (at) => `Posted nothing to ${at}.`,
+    (at) => `Digest sent to ${at} but Comms refused it (403).`,
+    (at) => `The message sent to ${at} failed with 403.`,
+    (at) => `Digest done, but the post to ${at} was refused.`,
+    (at) => `Finished the review, but ${at} is closed so I could not post it.`,
+    // Behind an opening that is a recap's otherwise.
+    (at) => `Run complete. The summary was not posted to ${at}.`,
+    (at) => `Run complete. The summary couldn't be delivered to ${at}.`,
+    (at) => `Understood. Nothing to add: ${at} is closed.`,
   ];
   for (const p of RECAP_PEERS) for (const at of [`thread:${p}`, `thread ${p}`, `conversation ${p}`]) for (const note of notes) assert.equal(isCronMetaRecap(note(at)), false, note(at));
 });
