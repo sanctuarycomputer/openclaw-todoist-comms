@@ -9,7 +9,7 @@ import { routing, session, skip, stubSdk } from "./sdk-stubs.js";
 const PEER = "01a26df1bf15742eb486521d76ee92f7";
 
 let inbound, runtimeStore;
-// The envelope builder is the test's to set (`builder`), so the last case can stand in for openclaw's own.
+// The envelope builder is a test's to set, so the 652 cases can stand in for openclaw's own.
 globalThis.builderOf652 = async () => ({ body }) => body;
 if (stubSdk({ "openclaw/plugin-sdk/channel-inbound": `export const createChannelInboundEnvelopeBuilderAsync = (p) => globalThis.builderOf652(p);` })) {
   inbound = await import("../src/inbound.js");
@@ -122,7 +122,7 @@ test("507: a message with text and a file keeps its text as the body, unchanged"
 test("652: a DM's route, session store and envelope are what the deprecated call built", { skip }, async (t) => {
   const plain = globalThis.builderOf652;
   t.after(() => { globalThis.builderOf652 = plain; });
-  const cfg = { session: { store: "/stores/{agentId}/sessions.json", dmScope: "per-channel-peer" } };
+  const cfg = { session: { store: "/stores/{agentId}/sessions.json", dmScope: "per-channel-peer" }, bindings: [] }; // bindings: openclaw routes by more than `session`
   const route = { agentId: "helper", sessionKey: "agent:helper:todoist-comms:direct:dm:01a26df1bf15742eb486521d76ee92f7", accountId: "work" };
   const asked = [];
   let prepared = false;
