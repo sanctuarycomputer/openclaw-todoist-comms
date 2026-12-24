@@ -585,7 +585,7 @@ test("641 W3 a note that something was not delivered is no recap: holding it bac
     (at) => `Digest not sent to ${at}. Please run it again.`,
     (at) => `Run complete. Tried again, but nothing was posted to ${at}.`,
     (at) => `Run complete. The ${at} is closed.`,
-    (at) => `Run complete. Error posting to ${at}: 403 Forbidden.`,
+    (at) => `Run complete. Error posting to ${at}: 500.`,
     (at) => `Run complete. Posting to ${at} timed out.`,
     ...["denied", "forbidden", "blocked", "unsuccessful"].map((word) => (at) => `Run complete. The post to ${at} was ${word}.`),
     ...["undelivered", "unsent"].map((word) => (at) => `Run complete. The digest for ${at} is ${word}.`),
