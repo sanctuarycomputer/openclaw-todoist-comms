@@ -72,7 +72,7 @@ The contract fixtures this plugin is tested against are vendored under `test/fix
 
 ## Requirements and install
 
-- OpenCLAW 2026.6.6 or later; Node 20 or later (CI runs Node 24).
+- OpenCLAW 2026.10.35 or later; Node 20 or later (CI runs Node 24). Going back to OpenCLAW 2026.9.6 needs the plugin pinned back too: its import of `createChannelInboundEnvelopeBuilderAsync` fails to load there.
 - From a local checkout: `openclaw plugins install --link .`, then add `plugins.entries["todoist-comms"]` and the channel section (see the example file).
 
 ## Development
@@ -83,7 +83,7 @@ node --test
 
 The tests use only Node's built-in runner and have no dependencies. CI (`.github/workflows/test.yml`) runs them on every pull request and push to `main`, on Node 24, with read-only permissions and no secrets. No test reaches the network: each one imports `test/no-network.js`, which fails it if it tries. The OpenCLAW SDK isn't installed for them; `test/sdk-stubs.js` stands in for it.
 
-`test/sdk-exports.test.js` checks that every `openclaw/plugin-sdk` name the plugin imports is exported by OpenCLAW 2026.9.6, 2026.10.35 and 2026.12.6, against `test/fixtures/plugin-sdk-exports.json`. An import from a subpath the fixture doesn't cover fails it until the fixture is rebuilt from the npm packages. The builder is in stacksbot: `docs/devteam/project/tickets/comms-plugin-516-plugin-sdk-imports/build-sdk-exports.mjs`.
+`test/sdk-exports.test.js` checks that every `openclaw/plugin-sdk` name the plugin imports is exported by OpenCLAW 2026.10.35 and 2026.12.6, against `test/fixtures/plugin-sdk-exports.json`. An import from a subpath the fixture doesn't cover fails it until the fixture is rebuilt from the npm packages. The builder is in stacksbot: `docs/devteam/project/tickets/comms-plugin-516-plugin-sdk-imports/build-sdk-exports.mjs`.
 
 `docs/` holds openclaw-twist's design and plan for the queue, kept as history.
 

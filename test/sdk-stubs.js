@@ -18,13 +18,8 @@ export const STUBS = {
   "openclaw/plugin-sdk/channel-ingress-runtime": `
     export function createChannelIngressResolver() { throw new Error("stub: admission is passed in"); }
     export const defineStableChannelIngressIdentity = (x) => x;`,
-  "openclaw/plugin-sdk/inbound-envelope": `
-    export function resolveInboundRouteEnvelopeBuilderWithRuntime() {
-      return {
-        route: { agentId: "main", sessionKey: "agent:main:todoist-comms:direct:u1", accountId: "default" },
-        buildEnvelope: ({ body }) => ({ storePath: "/nonexistent", body }),
-      };
-    }`,
+  "openclaw/plugin-sdk/channel-inbound": `
+    export const createChannelInboundEnvelopeBuilderAsync = async () => ({ body }) => body;`,
   "openclaw/plugin-sdk/runtime-store": `
     export function createPluginRuntimeStore({ errorMessage }) {
       let rt = null;
@@ -37,6 +32,10 @@ export const STUBS = {
   "openclaw/plugin-sdk/channel-config-helpers": `
     export const createTopLevelChannelConfigAdapter = (o) => o;`,
 };
+
+/** What inbound.js asks of openclaw's channel runtime before the turn: a route, and where its sessions are kept. */
+export const routing = { resolveAgentRoute: () => ({ agentId: "main", sessionKey: "agent:main:todoist-comms:direct:u1", accountId: "default" }) };
+export const session = { resolveStorePath: () => "/nonexistent", recordInboundSession() {} };
 
 /** @param {Record<string, string>} [overrides] module source by specifier, in place of a stub above, or of a
  *   module of the plugin's own, by the specifier it is imported with ("./monitor.js"). False when it can't. */

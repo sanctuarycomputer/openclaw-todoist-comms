@@ -6,7 +6,7 @@ import {
   createChannelIngressResolver,
   defineStableChannelIngressIdentity,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
-import { resolveInboundRouteEnvelopeBuilderWithRuntime } from "openclaw/plugin-sdk/inbound-envelope";
+import { createChannelInboundEnvelopeBuilderAsync } from "openclaw/plugin-sdk/channel-inbound";
 import { getCommsRuntime } from "./runtime.js";
 import { groupPolicyOf, resolveRequireMention } from "./config.js";
 import { contentMentionsBot, cleanCommsMarkup, stripIncompleteTurnFallback } from "./routing.js";
@@ -123,14 +123,16 @@ export async function handleCommsInbound({ message, account, cfg, runtime, reply
   const commandAuthorized = verdict.commandAuthorized;
   const wasMentioned = Boolean(message.directMention) || contentMentionsBot(message.text, account.botUserId);
 
-  const { route, buildEnvelope } = resolveInboundRouteEnvelopeBuilderWithRuntime({
+  const route = core.channel.routing.resolveAgentRoute({
     cfg,
     channel: CHANNEL_ID,
     accountId: account.accountId,
     peer: { kind: message.peerKind, id: message.peerId },
-    runtime: core.channel,
-    sessionStore: cfg.session?.store,
   });
+  const sessionStorePath = core.channel.session.resolveStorePath(cfg.session?.store, { agentId: route.agentId });
+  // Prepared once per message: it reads when the session was last active, so the envelope can say how long ago that was.
+  const formatEnvelope = await createChannelInboundEnvelopeBuilderAsync({ cfg, route });
+  const buildEnvelope = (input) => ({ storePath: sessionStorePath, body: formatEnvelope(input) });
 
   const fromLabel = message.senderName || String(message.senderId);
   // Body (envelope) AND BodyForAgent (what the model reads) both carry the context block;

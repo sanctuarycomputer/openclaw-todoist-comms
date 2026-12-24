@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCursorStore } from "../src/state.js";
-import { stubSdk } from "./sdk-stubs.js";
+import { session, stubSdk } from "./sdk-stubs.js";
 import { BOT, DM, OWNER, PEER, fakeComms, idOf, peerOf, threadWith } from "./fake-comms.js";
 
 export const asked = { ingress: [], route: [] };
@@ -19,11 +19,6 @@ export const monitor = stubSdk({
       return { ingress: { admission: "dispatch" }, commandAccess: { authorized: true } };
     } });
     export const defineStableChannelIngressIdentity = (x) => x;`,
-  "openclaw/plugin-sdk/inbound-envelope": `
-    export function resolveInboundRouteEnvelopeBuilderWithRuntime(r) {
-      globalThis.askedOf555.route.push(r);
-      return { route: { agentId: "main", sessionKey: "agent:main:todoist-comms:" + r.peer.kind + ":" + r.peer.id, accountId: "default" }, buildEnvelope: ({ body }) => ({ storePath: "/nonexistent", body }) };
-    }`,
 }) ? await import("../src/monitor.js") : null;
 export const runtimeStore = monitor && (await import("../src/runtime.js"));
 
@@ -96,7 +91,8 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
       inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { contexts.push(ctxPayload); await (dispatch ? dispatch(ctxPayload, delivery) : delivery.deliver({ text: "hello" })); } },
-      session: { recordInboundSession() {} },
+      routing: { resolveAgentRoute: (r) => { asked.route.push(r); return { agentId: "main", sessionKey: `agent:main:todoist-comms:${r.peer.kind}:${r.peer.id}`, accountId: "default" }; } },
+      session,
     },
   });
   const cursors = createCursorStore(join(dir, "cursors.json"));
