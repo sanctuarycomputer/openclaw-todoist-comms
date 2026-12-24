@@ -4,19 +4,21 @@
 import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { skip, stubSdk } from "./sdk-stubs.js";
+import { routing, session, skip, stubSdk } from "./sdk-stubs.js";
 
 const PEER = "01a26df1bf15742eb486521d76ee92f7";
 
 let inbound, runtimeStore;
-if (stubSdk()) {
+// The envelope builder is a test's to set, so the 652 cases can stand in for openclaw's own.
+globalThis.builderOf652 = async () => ({ body }) => body;
+if (stubSdk({ "openclaw/plugin-sdk/channel-inbound": `export const createChannelInboundEnvelopeBuilderAsync = (p) => globalThis.builderOf652(p);` })) {
   inbound = await import("../src/inbound.js");
   runtimeStore = await import("../src/runtime.js");
 }
 
 // One admitted DM through handleCommsInbound; returns what dispatchReply received, what was
 // replied, and what onDelivery heard.
-async function runDm({ reply = async () => ({ messageId: "m" }), message = {} } = {}) {
+async function runDm({ reply = async () => ({ messageId: "m" }), message = {}, cfg = { session: {} }, channel = {}, accountId = "default" } = {}) {
   let captured;
   const posts = [];
   const deliveries = [];
@@ -24,13 +26,15 @@ async function runDm({ reply = async () => ({ messageId: "m" }), message = {} } 
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher: () => {} },
       inbound: { dispatchReply: (p) => { captured = p; } },
-      session: { recordInboundSession: () => {} },
+      routing,
+      session,
+      ...channel,
     },
   });
   await inbound.handleCommsInbound({
     message: { kind: "dm", conversationId: PEER, peerId: `dm:${PEER}`, peerKind: "direct", isGroup: false, messageId: "ChyCUp9yBneaJuL6eZhxV", senderId: 1000003, text: "hello", ...message },
-    account: { accountId: "default", botUserId: 1 },
-    cfg: { session: {} },
+    account: { accountId, botUserId: 1 },
+    cfg,
     runtime: { log() {}, error() {} },
     reply: (peer, text) => { posts.push([peer, text]); return reply(); },
     verdict: { admit: true, commandAuthorized: false },
@@ -110,4 +114,62 @@ test("507: a message with text and a file keeps its text as the body, unchanged"
   // Still trimmed and cleaned as text always was (task-2 TB1).
   const padded = await runDm({ message: { text: "  [Bot](comms-mention://1) see the attached \n", attachmentCount: 1 } });
   assert.deepEqual(bodiesOf(padded.captured), { Body: "@Bot see the attached", BodyForAgent: "@Bot see the attached", RawBody: "@Bot see the attached", CommandBody: "@Bot see the attached" });
+});
+
+// 652: one DM through the awaited envelope builder, with stand-ins for openclaw's answers. What is asked, and what the turn
+// is handed, are as with resolveInboundRouteEnvelopeBuilderWithRuntime. The old handler and the new were also run side by side
+// on OpenClaw 2026.10.35's own runtime (stacksbot: docs/devteam/project/tickets/bot-config-652-plugins-off-deprecated-inbound/tools/compare-envelope.sh).
+test("652: a DM's route, session store and envelope are what the deprecated call built", { skip }, async (t) => {
+  const plain = globalThis.builderOf652;
+  t.after(() => { globalThis.builderOf652 = plain; });
+  const cfg = { session: { store: "/stores/{agentId}/sessions.json", dmScope: "per-channel-peer" } };
+  const route = { agentId: "helper", sessionKey: "agent:helper:todoist-comms:direct:dm:01a26df1bf15742eb486521d76ee92f7", accountId: "work" };
+  const asked = [];
+  let prepared = false;
+  globalThis.builderOf652 = async (p) => {
+    asked.push(["envelope", p]);
+    await new Promise((r) => setImmediate(r)); // openclaw reads its session store here
+    prepared = true;
+    return (input) => {
+      asked.push(["format", input]);
+      const { channel, from, timestamp, body } = input;
+      return `[${channel} ${from} +5m ${new Date(timestamp).toISOString()}] ${body}`;
+    };
+  };
+  const { captured } = await runDm({
+    cfg,
+    message: { text: "hello", senderId: 1000003, senderName: "User A", timestamp: Date.UTC(2026, 11, 23, 15), transcript: [{ name: "User B", content: "before" }] },
+    accountId: "second",
+    channel: {
+      routing: { resolveAgentRoute: (p) => { asked.push(["route", p]); return route; } },
+      session: { ...session, resolveStorePath: (...p) => { asked.push(["store", ...p]); return "/stores/helper/sessions.json"; } },
+    },
+  });
+  assert.ok(prepared, "the builder was awaited");
+  const forAgent = "\nConversation so far:\nUser B: before\n\nNew message from User A:\nhello";
+  assert.deepEqual(asked, [
+    ["route", { cfg, channel: "todoist-comms", accountId: "second", peer: { kind: "direct", id: "dm:01a26df1bf15742eb486521d76ee92f7" } }],
+    ["store", "/stores/{agentId}/sessions.json", { agentId: "helper" }],
+    ["envelope", { cfg, route }],
+    // These four and no more: openclaw's formatter also takes a previousTimestamp and envelope options, which the old call never passed.
+    ["format", { channel: "Todoist Comms", from: "User A", timestamp: Date.UTC(2026, 11, 23, 15), body: forAgent }],
+  ]);
+  // The config itself, not a copy with a part left out: openclaw routes by more than `session`.
+  for (const [name, p] of asked) if (name === "route" || name === "envelope") assert.equal(p.cfg, cfg, `${name}: the config whole`);
+  const { agentId, routeSessionKey, storePath, ctxPayload } = captured;
+  assert.deepEqual({ agentId, routeSessionKey, storePath }, { agentId: "helper", routeSessionKey: "agent:helper:todoist-comms:direct:dm:01a26df1bf15742eb486521d76ee92f7", storePath: "/stores/helper/sessions.json" });
+  const { SessionKey, AccountId, Body, BodyForAgent, RawBody } = ctxPayload;
+  assert.deepEqual({ SessionKey, AccountId, Body, BodyForAgent, RawBody }, {
+    SessionKey: "agent:helper:todoist-comms:direct:dm:01a26df1bf15742eb486521d76ee92f7", AccountId: "work",
+    Body: `[Todoist Comms User A +5m 2026-12-23T15:00:00.000Z] ${forAgent}`, BodyForAgent: forAgent, RawBody: "hello",
+  });
+});
+
+test("652: when openclaw can't read the session store the handler rejects, so the turn is retried, and nothing is dispatched", { skip }, async (t) => {
+  const plain = globalThis.builderOf652;
+  t.after(() => { globalThis.builderOf652 = plain; });
+  globalThis.builderOf652 = async () => { throw new Error("session store unreadable"); };
+  let dispatched = false;
+  await assert.rejects(runDm({ channel: { inbound: { dispatchReply: () => { dispatched = true; } } } }), /session store unreadable/);
+  assert.equal(dispatched, false);
 });

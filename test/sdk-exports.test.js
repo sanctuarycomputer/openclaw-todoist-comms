@@ -6,7 +6,7 @@
 import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,7 @@ import { STUBS } from "./sdk-stubs.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const FIXTURE = JSON.parse(readFileSync(new URL("./fixtures/plugin-sdk-exports.json", import.meta.url), "utf8"));
-const VERSIONS = ["2026.9.6", "2026.10.35", "2026.12.6"];
+const VERSIONS = ["2026.10.35", "2026.12.6"];
 
 /** Every import the version can't satisfy, as "file: specifier#name (why)". */
 function missing(imports, version) {
@@ -52,7 +52,7 @@ test("516: the scan finds the plugin's SDK imports, in the entry files and src",
   const seen = imports.map((i) => `${i.file}:${i.key}`);
   assert.ok(seen.includes("index.js:./plugin-sdk/channel-core"), seen.join(", "));
   assert.ok(seen.includes("src/channel.js:./plugin-sdk/channel-core"), seen.join(", "));
-  assert.ok(seen.includes("src/inbound.js:./plugin-sdk/inbound-envelope"), seen.join(", "));
+  assert.ok(seen.includes("src/inbound.js:./plugin-sdk/channel-inbound"), seen.join(", "));
   assert.ok(!seen.some((s) => s.startsWith("test/")), "tests are left out");
 });
 
@@ -60,6 +60,23 @@ test("516: channel.js takes createAccountStatusSink from plugin-sdk/channel-outb
   const from = Object.fromEntries(scanSdkImports(ROOT).filter((i) => i.file === "src/channel.js").map((i) => [i.specifier, i.names]));
   assert.deepEqual(from["openclaw/plugin-sdk/channel-outbound"], ["createAccountStatusSink"]);
   assert.deepEqual(from["openclaw/plugin-sdk/extension-shared"], ["resolveLoggerBackedRuntime"]);
+});
+
+// 652: the oldest OpenClaw the plugin says it runs on is the oldest one its imports are checked against.
+test("652: package.json asks for the oldest OpenClaw checked here, in all three places", () => {
+  const { openclaw, peerDependencies } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const oldest = `>=${VERSIONS[0]}`;
+  assert.deepEqual([openclaw.install.minHostVersion, openclaw.compat.pluginApi, peerDependencies.openclaw], [oldest, oldest, oldest]);
+});
+
+test("652: the plugin names neither deprecated call, nor the subpath they come from", () => {
+  // The root and every folder but these, so a new one is read too.
+  const folders = readdirSync(ROOT, { withFileTypes: true }).filter((d) => d.isDirectory() && !/^(?:\..*|node_modules|test|docs)$/.test(d.name));
+  const files = [...readdirSync(ROOT), ...folders.flatMap((d) => readdirSync(join(ROOT, d.name), { recursive: true }).map((f) => `${d.name}/${f}`))].filter((f) => /\.[cm]?js$/.test(f));
+  for (const f of ["index.js", "setup-entry.js", "src/inbound.js", "comms-api/client.js"]) assert.ok(files.includes(f), f);
+  // readSessionUpdatedAt\b: its awaited replacement, readSessionUpdatedAtAsync, is allowed.
+  const old = /resolveInboundRouteEnvelopeBuilder|readSessionUpdatedAt\b|plugin-sdk\/inbound-envelope/;
+  assert.deepEqual(files.filter((f) => old.test(readFileSync(join(ROOT, f), "utf8"))), []);
 });
 
 for (const version of VERSIONS)

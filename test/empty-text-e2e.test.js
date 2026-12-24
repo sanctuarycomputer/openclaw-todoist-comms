@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCursorStore } from "../src/state.js";
-import { skip, stubSdk } from "./sdk-stubs.js";
+import { routing, session, skip, stubSdk } from "./sdk-stubs.js";
 import { DM, DM_ROWS, OWNER, PEER, fakeComms } from "./fake-comms.js";
 
 const monitor = stubSdk({
@@ -55,7 +55,8 @@ async function pollOnce(t, over, done) {
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
       inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { contexts.push(ctxPayload); await delivery.deliver({ text: "What is in the file?" }); } },
-      session: { recordInboundSession() {} },
+      routing,
+      session,
     },
   });
   const cursors = createCursorStore(join(dir, "cursors.json"));

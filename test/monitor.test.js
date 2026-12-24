@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCursorStore } from "../src/state.js";
-import { skip, stubSdk } from "./sdk-stubs.js";
+import { routing, session, skip, stubSdk } from "./sdk-stubs.js";
 import { BOT, DM, OWNER, PEER, STRANGER, dmWith, fakeComms, idOf, peerOf } from "./fake-comms.js";
 
 // openclaw's own gate lets everything through unless a case says otherwise, so what stops a message is the plugin.
@@ -56,7 +56,8 @@ async function start(t, { conversations, config = {}, files = {}, at = {}, users
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
       inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { turns.push(ctxPayload); await answer((text) => delivery.deliver({ text }), ctxPayload); } },
-      session: { recordInboundSession() {} },
+      routing,
+      session,
     },
   });
   const cursors = createCursorStore(join(dir, "cursors.json"));

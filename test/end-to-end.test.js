@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isPostId } from "../comms-api/ids.js";
 import { createCursorStore } from "../src/state.js";
-import { skip, stubSdk } from "./sdk-stubs.js";
+import { routing, session, skip, stubSdk } from "./sdk-stubs.js";
 import { BOT, DM, DM_ROWS, OWNER, PEER, fakeComms } from "./fake-comms.js";
 
 // What openclaw's gate and its router are asked about, kept where the test can read it.
@@ -20,11 +20,6 @@ const monitor = stubSdk({
       return { ingress: { admission: "dispatch" }, commandAccess: { authorized: true } };
     } });
     export const defineStableChannelIngressIdentity = (x) => x;`,
-  "openclaw/plugin-sdk/inbound-envelope": `
-    export function resolveInboundRouteEnvelopeBuilderWithRuntime(r) {
-      globalThis.askedOfOpenclaw.route.push(r);
-      return { route: { agentId: "main", sessionKey: "agent:main:todoist-comms:direct:u1", accountId: "default" }, buildEnvelope: ({ body }) => ({ storePath: "/nonexistent", body }) };
-    }`,
 }) ? await import("../src/monitor.js") : null;
 const runtimeStore = monitor && (await import("../src/runtime.js"));
 
@@ -60,7 +55,8 @@ test("end to end: one DM is read, queued, acked, marked read, answered and ticke
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
       inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { contexts.push(ctxPayload); await delivery.deliver({ text: "hello" }); } },
-      session: { recordInboundSession() {} },
+      routing: { resolveAgentRoute: (r) => { asked.route.push(r); return routing.resolveAgentRoute(); } },
+      session,
     },
   });
   const cursors = createCursorStore(join(dir, "cursors.json"));
