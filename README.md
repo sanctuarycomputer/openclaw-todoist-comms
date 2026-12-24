@@ -60,13 +60,17 @@ Outbound targets are `conv:<peer>` or `dm:<peer>`, optionally prefixed `todoist-
 
 ## State files
 
-The first three are in `$OPENCLAW_STATE_DIR/comms-state/`, or in the plugin's own `.state/` when that variable is not set. openclaw runs the plugin from a copy it makes anew at each boot, so nothing is kept beside the code there.
+The first three are in `$OPENCLAW_STATE_DIR/comms-state/`, or in the plugin's own `.state/` when that variable is unset or empty. Any other value must be an absolute path: with a relative or blank one (`~/…` counts as relative) the channel does not start, and a message-tool send is refused, each with an error that names the value. openclaw runs the plugin from a copy it makes anew at each boot, so nothing is kept beside the code there.
 
 - `cursors.json`: per-conversation fetch cursors, a refetch bound only.
-- `own-posts.json`: the ids of the bot's posts that were not replies, kept 7 days, so a restart can tell a reply from an alert.
-- `queue.json`: the durable queue, the record of what was seen and its outcome. A corrupt file is quarantined and the queue starts empty.
+- `own-posts.json`: the ids of the bot's posts that were not replies, kept 7 days, so a restart can tell a reply from an alert. After a message-tool send it holds that post's id.
+- `queue.json`: the durable queue, the record of what was seen and its outcome. A corrupt file is quarantined and the queue starts empty. Finished rows are kept 30 days, then only their ids.
 - `$OPENCLAW_STATE_DIR/comms-muted.json`: the mute list.
 - `$OPENCLAW_STATE_DIR/urgent/wakes-YYYY-MM-DD.jsonl` and `urgent/bots-comms.json`: for Stacksbot's Urgent runner.
+
+A `cursors.json` or `queue.json` that is there but can't be read (its permissions, or a folder of that name) stops the channel from starting, with the file system's error; it is never taken for an empty one. An `own-posts.json` that can't be read is logged, and after that restart no post counts as a reply.
+
+After an unclean stop OpenCLAW checks the agent's database while the channel is already polling. A message kept in the queue then waits inside its first turn until the agent is up, for about 6 minutes at most, and spends no retry.
 
 The contract fixtures this plugin is tested against are vendored under `test/fixtures/contract/`.
 

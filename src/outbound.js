@@ -7,7 +7,7 @@ import { groupPolicyOf, resolveCommsAccount } from "./config.js";
 import { createDms, postableTo } from "./dms.js";
 import { createOpsAlert } from "./ops-alert.js";
 import { createOwnPosts } from "./own-posts.js";
-import { OWN_POSTS_FILE } from "./paths.js";
+import { statePaths } from "./paths.js";
 import { assertOwnersDm, assertThreadOpen, assertThreadsOn, postToComms, postToThread } from "./post.js";
 import { findRecentSelfPost } from "./recap-receipt.js";
 import { isCronMetaRecap, resolveOutboundTarget } from "./routing.js";
@@ -25,7 +25,7 @@ const HELD = new Map();
  * of the bot's own recent post there, the one the message is about; with no such post the claim is unproven, there is
  * no id, and the run stays "not-delivered".
  */
-export async function sendToComms({ cfg, to, text }, { fetchImpl = fetch, ownPostsPath = OWN_POSTS_FILE, held = HELD } = {}) {
+export async function sendToComms({ cfg, to, text }, { fetchImpl = fetch, ownPostsPath = statePaths().ownPosts, held = HELD } = {}) {
   const account = resolveCommsAccount(cfg);
   if (!account.configured) throw new Error("todoist-comms: not configured (token/workspaceId/botUserId)");
   const { kind, id: peer } = resolveOutboundTarget(to, account.defaultTo);

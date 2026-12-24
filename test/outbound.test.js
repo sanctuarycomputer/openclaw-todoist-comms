@@ -2,7 +2,7 @@
 import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createOwnPosts } from "../src/own-posts.js";
@@ -129,8 +129,8 @@ test("send: a bare cron failure alert sends nothing", { skip }, async (t) => {
 test("send: sendText is one call of sendToComms, which by default keeps ids in the plugin's own file", () => {
   const source = readFileSync(new URL("../src/outbound.js", import.meta.url), "utf8");
   assert.match(source, /^ {4}sendText: \(\{ cfg, to, text \}\) => sendToComms\(\{ cfg, to, text \}\),$/m);
-  assert.match(source, /export async function sendToComms\(\{ cfg, to, text \}, \{ fetchImpl = fetch, ownPostsPath = OWN_POSTS_FILE, held = HELD \} = \{\}\)/);
-  assert.match(source, /import \{ OWN_POSTS_FILE \} from "\.\/paths\.js";/);
+  assert.match(source, /export async function sendToComms\(\{ cfg, to, text \}, \{ fetchImpl = fetch, ownPostsPath = statePaths\(\)\.ownPosts, held = HELD \} = \{\}\)/);
+  assert.match(source, /import \{ statePaths \} from "\.\/paths\.js";/);
 });
 
 // ---- comms-plugin-576: a send to a thread (spec Design 7, B1-B6). Never channel-wide: every case ends with assertNeverWide.
@@ -324,4 +324,34 @@ test("641 D4 a suppressed send stays suppressed, with no alert", { skip }, async
   const s = setup(t, { ...MISSED, threads: missed() });
   assert.deepEqual(await s.send(`thread:${TPEER}`, '⚠️ Cron job "x" failed: boom'), { messageId: undefined, suppressed: true });
   assert.deepEqual(notTold(s.api), []);
+});
+
+/** One send with no ownPostsPath, as openclaw makes it, from a folder of its own with OPENCLAW_STATE_DIR as `value`. */
+async function sendAsOpenclaw(t, value) {
+  const s = setup(t);
+  const was = { cwd: process.cwd(), dir: process.env.OPENCLAW_STATE_DIR };
+  const cwd = tempDir();
+  process.chdir(cwd);
+  process.env.OPENCLAW_STATE_DIR = value;
+  t.after(() => {
+    process.chdir(was.cwd);
+    if (was.dir === undefined) delete process.env.OPENCLAW_STATE_DIR;
+    else process.env.OPENCLAW_STATE_DIR = was.dir;
+  });
+  const cfg = { channels: { "todoist-comms": { token: "fake", workspaceId: 1000002, botUserId: BOT, dmPolicy: "allowlist", allowFrom: [String(OWNER)] } } };
+  return { s, cwd, sent: outbound.sendToComms({ cfg, to: `conv:${PEER}`, text: "hello" }, { fetchImpl: s.api.fetchImpl }) };
+}
+
+for (const value of ["rel/state", " "]) {
+  test(`657: a tool send with OPENCLAW_STATE_DIR ${JSON.stringify(value)} is refused: nothing is posted, no folder is made`, { skip }, async (t) => {
+    const { s, cwd, sent } = await sendAsOpenclaw(t, value);
+    await assert.rejects(sent, /OPENCLAW_STATE_DIR is ".*", which is not an absolute path/);
+    assert.deepEqual([s.api.calls, readdirSync(cwd)], [[], []]);
+  });
+}
+
+test("657: after a tool send, comms-state/own-posts.json holds its id", { skip }, async (t) => {
+  const state = tempDir();
+  const { messageId } = await (await sendAsOpenclaw(t, state)).sent;
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(state, "comms-state", "own-posts.json"), "utf8")).posts), [messageId]);
 });
