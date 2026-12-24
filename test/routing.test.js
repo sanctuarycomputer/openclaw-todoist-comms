@@ -493,6 +493,37 @@ test("routingPeer produces the documented session-key peer shapes", () => {
   });
 });
 
+/** Two peers: one starting with a letter, one with a digit (a number after "thread" was evidence before). */
+const RECAP_PEERS = ["a19b2f3a7c4d7e8fa1b2c3d4e5f60718", "01a2a0f37c4d7e8fa1b2c3d4e5f60718"];
+
+test("641 W1 a recap that names its thread or conversation in words is a recap", () => {
+  const recaps = [
+    (p) => `Observations Digest delivered to thread ${p}.`,
+    (p) => `Observations Digest delivered to thread: ${p}.`,
+    (p) => `Digest posted to the Comms thread ${p}.`,
+    (p) => `Digest posted to thread \`${p}\`.`,
+    (p) => `Digest posted to conv ${p}.`,
+    (p) => `Digest posted to the conversation ${p}.`,
+    (p) => `I've shared the digest in thread:${p}.`,
+    (p) => `I’ve shared the digest in thread:${p}.`,
+    (p) => `I have shared the digest in thread ${p}.`,
+    (p) => `I shared the digest in thread ${p}.`,
+    (p) => `✅ Shared the digest in thread:${p}.`,
+  ];
+  for (const p of RECAP_PEERS) for (const text of recaps) assert.equal(isCronMetaRecap(text(p)), true, text(p));
+});
+
+test("641 W2 a longer id is no peer, and somebody else's sharing is no recap", () => {
+  const [p] = RECAP_PEERS;
+  for (const text of [
+    `Digest posted to thread:${p}a.`,
+    `Digest posted to thread ${p}a.`,
+    `Hugh shared the draft in thread:${p} — please review.`,
+    `The contract was shared by Ada in thread:${p}.`,
+    `Shared services cost 4% more this month.`,
+  ]) assert.equal(isCronMetaRecap(text), false, text);
+});
+
 test("isCronMetaRecap: header-less 'already delivered' recaps are recognised, reports and answers are not", () => {
   const recaps = [
     "Delivered — already posted to the correct destination (Twist thread 7882650) in my previous turn.\n\n**Run summary:** No new Challenge proposals filed this run.",

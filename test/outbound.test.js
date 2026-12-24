@@ -296,6 +296,13 @@ test("641 D4 an alert that never ends: the send doesn't wait for it", { skip }, 
   assert.deepEqual(first, { messageId: s.api.commentAdds()[0].id });
 });
 
+test("641 W1 a cron recap that names its place in words posts nothing there: a thread's and the owner's DM's", { skip }, async (t) => {
+  const s = setup(t, { threads: { [idOf(1)]: threadWith({ comments: [comment(0)] }) }, channels: { [channelOf(1)]: DEFAULTS }, section: OPEN });
+  assert.deepEqual(await s.send(`thread:${TPEER}`, `Observations Digest delivered to thread ${TPEER}.`), { messageId: "cb0", suppressed: true });
+  assert.deepEqual(await s.send(`conv:${PEER}`, `Observations Digest delivered to conv ${PEER}.`), { messageId: undefined, suppressed: true });
+  assert.deepEqual([s.api.count("comments/add"), s.api.posts().length], [0, 0]);
+});
+
 test("641 C5 an outbound send to a closed thread is refused, saying so, with nothing sent or recorded", { skip }, async (t) => {
   const s = setup(t, { threads: { [idOf(1)]: threadWith({ over: { closed: true } }) }, channels: { [channelOf(1)]: DEFAULTS }, section: OPEN });
   await assert.rejects(s.send(`thread:${TPEER}`, "# Report"), { message: `todoist-comms: thread:${TPEER} is closed: nothing was sent` });

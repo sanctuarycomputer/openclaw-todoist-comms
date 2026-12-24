@@ -345,6 +345,28 @@ test("641 C3 a refused comment is final only when Comms says 403 with code 109 a
   assert.deepEqual(closed.api.paths(), ["comments/add", "threads/getone"]);
 });
 
+test("641 K1 mention markup in a thread post goes out as plain names: it would notify people the audience leaves out", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const sent = async (text) => {
+    const s = threadSetup();
+    await s.post({ text });
+    return s.api.commentAdds()[0].content;
+  };
+  for (const [text, want, why] of [
+    ["Ask [Ada](comms-mention://1000004) or [Ops](comms-group-mention://CiDQio4q2xcZYpa1hiXSM).", "Ask @Ada or @Ops.", "a person and a group"],
+    ["[A \\] B](comms-mention://1)", "@A \\] B", "an escaped bracket in the name"],
+    ["[Ada](COMMS-MENTION://1)", "@Ada", "whole markup in capitals"],
+    ["see comms-mention://1000004", "see @1000004", "a bare link"],
+    ["see COMMS-MENTION://5", "see @5", "a bare link in capitals"],
+    ["[](comms-mention://5)", "@", "no name: something is still sent"],
+  ]) {
+    const got = await sent(text);
+    assert.equal(got, want, why);
+    assert.doesNotMatch(got, /comms-(group-)?mention:\/\//i, why);
+  }
+  for (const text of ["no markup at all", "[a link](https://example.com/a) and ada@example.com", "@Ada, [see] (this)"]) assert.equal(await sent(text), text);
+});
+
 test("N1 641 T7 the one addComment in src/, however it is reached, is postToThread's", () => {
   const dir = new URL("../src/", import.meta.url);
   const code = (f) => readFileSync(new URL(f, dir), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "");
