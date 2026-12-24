@@ -33,6 +33,8 @@ const FAKES = {
       return store;
     }`,
 };
+// The state files' real paths, which follow OPENCLAW_STATE_DIR; own-posts.test.js pins what they are, set and unset.
+const { CURSORS_FILE, OWN_POSTS_FILE, QUEUE_FILE } = await import("../src/paths.js");
 const channel = stubSdk(FAKES) ? await import("../src/channel.js") : null;
 if (channel) (await import("../src/runtime.js")).setCommsRuntime({ logging: { getChildLogger: (b) => ({ bindings: b }) } });
 
@@ -58,9 +60,7 @@ test("516: startAccount starts the monitor, wires account status, and stops it o
   assert.equal(opts.config, CFG);
   assert.equal(opts.abortSignal, ctx.abortSignal, "the monitor gets the account's signal");
   assert.deepEqual(opts.runtime, { fallbackFor: { bindings: { channel: "todoist-comms", accountId: "default" } } });
-  assert.match(opts.queuePath, /[/\\]\.state[/\\]queue\.json$/);
-  assert.match(opts.ownPostsPath, /[/\\]\.state[/\\]own-posts\.json$/);
-  assert.match(seen.cursorPaths[0], /[/\\]\.state[/\\]cursors\.json$/);
+  assert.deepEqual([opts.queuePath, opts.ownPostsPath, seen.cursorPaths[0]], [QUEUE_FILE, OWN_POSTS_FILE, CURSORS_FILE]);
   assert.equal(opts.cursors, seen.cursorStores[0], "the monitor gets the cursor store");
   assert.equal(seen.cursorLoads.length, 1, "the cursors are loaded once");
   assert.equal(typeof seen.cursorLoads[0], "number");
