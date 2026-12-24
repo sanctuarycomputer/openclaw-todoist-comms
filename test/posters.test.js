@@ -348,6 +348,19 @@ test("C29 apology for a thread item is one comment to its author alone, recorded
   }
 });
 
+test("641 C4 an apology asks the thread first: none is tried where it is closed or can't be read, and none asks while threads are off", async () => {
+  const closed = await setup({ threads: { [idOf(1)]: threadWith({ over: { closed: true } }) } });
+  await assert.rejects(closed.posters.apology(threadItem(), "sorry"), /is closed/);
+  assert.deepEqual(closed.api.paths(), ["threads/getone"]);
+  const unread = await setup({ threads: { [idOf(1)]: threadWith() } });
+  unread.api.fail["threads/getone"] = true;
+  await assert.rejects(unread.posters.apology(threadItem(), "sorry"));
+  assert.equal(unread.api.count("comments/add"), 0);
+  const off = await setup({ threads: { [idOf(1)]: threadWith({ over: { closed: true } }) }, policy: () => "disabled" });
+  await assert.rejects(off.posters.apology(threadItem(), "sorry"), /threads are off/);
+  assert.deepEqual(off.api.paths(), []);
+});
+
 test("A6 probe of a thread reads its newest comments: a bot comment past the turn's start is a landed reply", async () => {
   const bot = (i, over = {}) => ({ id: `cb${i}`, thread_id: idOf(1), obj_index: i, creator: BOT, creator_name: "User A", posted_ts: T0 / 1000 + i, content: "answer", system_message: null, deleted: false, ...over });
   const owner = { ...bot(0), id: "co0", creator: OWNER, content: "a question" };
@@ -373,4 +386,18 @@ test("A6 probe of a thread reads its newest comments: a bot comment past the tur
   const long = [...Array.from({ length: 40 }, (_, i) => ({ ...owner, id: `co${i}`, obj_index: i })), bot(40)];
   const deep = await setup({ threads: { [idOf(1)]: threadWith({ comments: long }) } });
   assert.equal(await deep.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 39 } })), true, "the newest page, not the first");
+});
+
+/** A comment at `i` in thread 1: the bot's answer, unless `over` says otherwise. */
+const botComment = (i, over = {}) => ({ id: `cb${i}`, thread_id: idOf(1), obj_index: i, creator: BOT, creator_name: "User A", posted_ts: T0 / 1000 + i, content: "answer", system_message: null, deleted: false, ...over });
+
+test("641 T1 probe: with the newest page's first two rows gone, it reads on from where the page starts, not one further on", async () => {
+  const rows = Array.from({ length: 40 }, (_, i) => botComment(i, { id: `co${i}`, creator: OWNER, content: "a question" })).filter((c) => c.obj_index !== 11 && c.obj_index !== 12);
+  const s = await setup({ threads: { [idOf(1)]: threadWith({ comments: [...rows, botComment(40)] }) } });
+  assert.equal(await s.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 39 } })), true);
+});
+
+test("641 T2 probe: the one comment left, where the page starts, is read", async () => {
+  const s = await setup({ threads: { [idOf(1)]: threadWith({ comments: [botComment(1)], last: 1 }) } });
+  assert.equal(await s.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 0 } })), true);
 });

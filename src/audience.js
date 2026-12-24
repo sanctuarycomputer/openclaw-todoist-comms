@@ -21,6 +21,23 @@ export function cleanAudience(audience, botUserId) {
 }
 
 /**
+ * Whom a post named and Comms didn't notify (comms-plugin-641): Comms answers 200 and leaves out a person who isn't in
+ * a private channel, or a group it doesn't know (639). `told` is what was sent, `answer` the comment as Comms gave it
+ * back. Null when nobody is missing; an answer without a list says nothing about that list.
+ * @returns {{ recipients: number[], groups: string[] } | null}
+ */
+export function droppedFrom(told, answer) {
+  const missing = (sent, got) => {
+    if (!Array.isArray(got)) return [];
+    const kept = new Set(got.map(String));
+    return sent.filter((x) => !kept.has(String(x)));
+  };
+  const recipients = missing(told.recipients, answer?.recipients);
+  const groups = missing(told.groups, answer?.groups);
+  return recipients.length || groups.length ? { recipients, groups } : null;
+}
+
+/**
  * A reply's audience: whom the SDK's own reply rule (`rule`, getDefaultReplyRecipients) would tell for a reply to
  * this trigger, its author always among them. The rule sees the trigger alone, as the newest comment of a thread by
  * its author; its `notifyAudience` (a broadcast, for an EVERYONE trigger) is dropped, so such a trigger is answered to

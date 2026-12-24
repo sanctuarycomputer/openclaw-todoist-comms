@@ -5,8 +5,8 @@ import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { skip } from "./sdk-stubs.js";
-import { BOT, OWNER } from "./fake-comms.js";
-import { CHANNEL_PEER, MENTION, T0, THREAD, TPEER, assertNeverWide, comment, fresh, lines, start } from "./thread-harness.js";
+import { BOT, OWNER, idOf } from "./fake-comms.js";
+import { CHANNEL_PEER, MENTION, T0, THREAD, TPEER, assertNeverWide, closing, comment, dropping, fresh, lines, notTold, start } from "./thread-harness.js";
 
 const OPEN = { groupPolicy: "open" };
 const APOLOGY = "I hit an error answering this and have exhausted retries — it's been flagged for review.";
@@ -29,8 +29,17 @@ test("A1 a thread mention is answered in its thread, to its author and the peopl
   assert.equal(sent[0].content, "hello");
   assert.deepEqual([sorted(sent[0].recipients), sent[0].groups], [[OWNER, 1000004], ["g1"]]);
   assert.ok(lines(h.api).includes("add ✅ comment cm0"), lines(h.api).join("\n"));
+  assert.ok(!("reason" in h.threadItems()[0]), "641 D3 everyone told: no reason");
   assert.equal(h.count("conversation_messages/add"), 0, "nothing in the owner's DM");
   assert.ok(!h.ownPosts().includes(sent[0].id), "a reply, so a restart's probe can find it (task-4 TG2)");
+  assertNeverWide(h.api);
+});
+
+test("641 A1b the thread's own recipients, groups and participants are never told: only the trigger's author and the people it told", { skip }, async (t) => {
+  const over = { recipients: [1000005], groups: ["g9"], participants: [OWNER, BOT, 1000006] };
+  const h = await start(t, { threads: { [THREAD]: fresh({ over, comments: [comment(0, { recipients: [1000004], groups: [] })] }) }, config: OPEN });
+  await h.until(() => settled(h), "the answer");
+  assert.deepEqual(h.api.commentAdds().map((c) => [sorted(c.recipients), c.groups]), [[[OWNER, 1000004], []]]);
   assertNeverWide(h.api);
 });
 
@@ -212,4 +221,166 @@ test("A9 a trigger with no person to tell is skipped before the agent runs: no d
   assert.equal(h.contexts.length, 0);
   assert.deepEqual(h.api.commentAdds(), []);
   assert.deepEqual([h.count("threads/getone"), h.count("comments/get")], [0, 0], "skipped before the thread is read");
+});
+
+// ---- comms-plugin-641: Comms answers 200 to a post that names somebody it can't notify, and leaves the name out (639)
+
+const [OTHER, AWAY] = [1000004, 1000005];
+const USERS = [[OWNER, "User B"], [BOT, "User A"], [OTHER, "Ada"], [AWAY, "Ben"]].map(([id, full_name]) => ({ id, full_name, is_agent: id === BOT }));
+/** A turn whose answer's blocks are `texts`, asked by a comment that told `told`, with `drop` left out of Comms' answers. */
+async function untold(t, told, drop, texts = ["one"]) {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0, { recipients: [], groups: [], ...told })] }) }, config: OPEN, users: USERS,
+    dispatch: async (_, d) => { dropping(h.api, drop); for (const text of texts) await d.deliver({ text }); },
+  });
+  await h.until(() => ["done", "failed", "skipped"].includes(h.threadItems()[0]?.state) || h.threadItems()[0]?.attempts > 1, "the settle");
+  return h;
+}
+const outcome = (h) => { const [{ state, reason, attempts }] = h.threadItems(); return { state, reason, attempts, posts: h.api.commentAdds().length, runs: h.contexts.length }; };
+
+test("641 D1 an answer Comms told nobody of lands once, is done as not-told, and the owner is alerted once, by name", { skip }, async (t) => {
+  const h = await untold(t, { recipients: [AWAY] }, [OWNER, AWAY], ["one", "two"]);
+  assert.deepEqual(outcome(h), { state: "done", reason: "not-told", attempts: 1, posts: 2, runs: 1 });
+  assert.equal(notTold(h.api).length, 1, "one alert for the turn");
+  assert.match(notTold(h.api)[0], /Comms didn't notify (User B and Ben|Ben and User B) about the bot's post in “Plans”\./);
+  assert.ok(lines(h.api).includes("add ✅ comment cm0"));
+  assertNeverWide(h.api);
+});
+
+test("641 D1b blocks that miss different people are one alert, which names each once", { skip }, async (t) => {
+  const h = await untold(t, { recipients: [OTHER, AWAY] }, (n) => [[AWAY], [OTHER], [AWAY]][n], ["one", "two", "three"]);
+  assert.equal(outcome(h).reason, "not-told");
+  assert.equal(notTold(h.api).length, 1);
+  assert.match(notTold(h.api)[0], /didn't notify Ben and Ada about/);
+  assert.equal(h.logs.filter((l) => l.includes(`thread:${TPEER}`) && l.includes("didn't notify")).length, 3, "each block's drop is logged as it lands");
+});
+
+test("641 D6 the same people missed in another thread is another alert, in a turn", { skip }, async (t) => {
+  let h;
+  const told = { recipients: [AWAY], groups: [] };
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0, told)] }), [idOf(2)]: fresh({ title: "Budget", comments: [comment(0, { ...told, id: "cx0", thread_id: idOf(2) })] }) }, config: OPEN, users: USERS,
+    dispatch: async (_, d) => { dropping(h.api, [AWAY]); await d.deliver({ text: "one" }); },
+  });
+  await h.until(() => h.threadItems().filter((i) => i.state === "done").length === 2, "both settled");
+  assert.deepEqual(notTold(h.api).map((a) => /“(\w+)”/.exec(a)?.[1]).sort(), ["Budget", "Plans"]);
+});
+
+test("641 D2 a post that told some names only whom it missed: a person", { skip }, async (t) => {
+  const h = await untold(t, { recipients: [OTHER, AWAY] }, [AWAY]);
+  assert.deepEqual(outcome(h), { state: "done", reason: "not-told", attempts: 1, posts: 1, runs: 1 });
+  assert.equal(notTold(h.api).length, 1);
+  assert.match(notTold(h.api)[0], /didn't notify Ben about/);
+  assert.doesNotMatch(notTold(h.api)[0], /Ada|User B/);
+});
+
+test("641 D2 a post that told some names only whom it missed: a group", { skip }, async (t) => {
+  const h = await untold(t, { recipients: [OTHER], groups: ["everyone"] }, ["everyone"]);
+  assert.equal(outcome(h).reason, "not-told");
+  assert.equal(notTold(h.api).length, 1);
+  assert.match(notTold(h.api)[0], /didn't notify 1 group about/);
+});
+
+test("641 D2 a drop, then a dispatch that fails: the drop is still logged", { skip }, async (t) => {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0, { recipients: [AWAY] })] }) }, config: OPEN, users: USERS,
+    dispatch: async (_, d) => { dropping(h.api, [AWAY]); await d.deliver({ text: "one" }); throw new Error("the agent failed"); },
+  });
+  await h.until(() => h.threadItems()[0]?.attempts >= 1 && h.threadItems()[0].state === "queued", "the retry");
+  assert.equal(h.logs.filter((l) => l.includes(`didn't notify`) && l.includes(String(AWAY))).length, 1, h.logs.join("\n"));
+});
+
+test("641 D5 an apology whose author Comms didn't notify is not called told, and is no alert of its own", { skip }, async (t) => {
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN, users: USERS, dispatch: async () => { throw new Error("the agent failed"); } });
+  dropping(h.api, [OWNER]);
+  await h.ladder();
+  await h.until(() => h.deadLetters().length >= 1, "the dead-letter alert");
+  assert.match(h.deadLetters()[0].content, /nobody has told them/);
+  assert.deepEqual(notTold(h.api), []);
+  assert.ok(h.logs.some((l) => l.includes("didn't notify") && l.includes(String(OWNER))), h.logs.join("\n"));
+});
+
+// ---- comms-plugin-641: a closed thread takes no comment (639: 403, code 109). The refusal is final.
+
+/** Settled for good, or waiting for another try. */
+const ended = (h) => h.threadItems()[0]?.attempts >= 1 && h.threadItems()[0].state !== "processing";
+
+test("641 C1 a thread closed while the agent runs: one refused post, one run, the item set aside as thread-closed, nobody alerted", { skip }, async (t) => {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN,
+    dispatch: async (_, d) => { h.api.over["comments/add"] = closing(h.api); await d.deliver({ text: "one" }); await d.deliver({ text: "two" }); },
+  });
+  await h.until(() => ended(h), "the settle");
+  assert.deepEqual(outcome(h), { state: "skipped", reason: "thread-closed", attempts: 1, posts: 1, runs: 1 });
+  assert.ok(lines(h.api).includes("remove ⏳ comment cm0"), lines(h.api).join("\n"));
+  h.clock.t += 2 * 3600_000;
+  await h.cycles(3);
+  assert.deepEqual([h.contexts.length, h.api.commentAdds().length, h.api.posts().length], [1, 1, 0], "not run again, no apology, no alert");
+});
+
+test("641 C1 a thread closed after a block landed: the answer stands, and the rest isn't tried", { skip }, async (t) => {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN,
+    dispatch: async (_, d) => { await d.deliver({ text: "one" }); h.api.over["comments/add"] = closing(h.api); await d.deliver({ text: "two" }); await d.deliver({ text: "three" }); },
+  });
+  await h.until(() => ended(h), "the settle");
+  assert.deepEqual(outcome(h), { state: "done", reason: undefined, attempts: 1, posts: 2, runs: 1 });
+});
+
+test("641 C1 a failure that isn't final stops no later block: one refused, the next lands, and the item is done", { skip }, async (t) => {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN,
+    dispatch: async (_, d) => {
+      h.api.over["comments/add"] = () => new Response("{}", { status: 400 });
+      await d.deliver({ text: "one" });
+      delete h.api.over["comments/add"];
+      await d.deliver({ text: "two" });
+    },
+  });
+  await h.until(() => ended(h), "the settle");
+  assert.deepEqual(outcome(h), { state: "done", reason: undefined, attempts: 1, posts: 2, runs: 1 });
+});
+
+test("641 C2 a thread that doesn't say whether it is closed is answered", { skip }, async (t) => {
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)], over: { closed: undefined } }) }, config: OPEN });
+  await h.until(() => ended(h), "the settle");
+  assert.deepEqual(outcome(h), { state: "done", reason: undefined, attempts: 1, posts: 1, runs: 1 });
+});
+
+test("641 C2 a thread already closed when its turn starts: the agent never runs, and nothing is posted", { skip }, async (t) => {
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)], over: { closed: true } }) }, config: OPEN });
+  await h.until(() => ended(h), "the settle");
+  assert.deepEqual(outcome(h), { state: "skipped", reason: "thread-closed", attempts: 1, posts: 0, runs: 0 });
+  assert.ok(h.logs.some((l) => l.includes("thread-closed")), h.logs.join("\n"));
+});
+
+test("641 C3 a refusal whose thread can't be read is tried again, and the closed thread then stops it before the agent", { skip }, async (t) => {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN,
+    dispatch: async (_, d) => {
+      const refuse = closing(h.api);
+      h.api.over["comments/add"] = () => { h.api.fail["threads/getone"] = true; return refuse(); };
+      await d.deliver({ text: "one" });
+    },
+  });
+  await h.until(() => ended(h), "the first try's end");
+  assert.equal(h.threadItems()[0].state, "queued", "on the ladder");
+  h.api.fail["threads/getone"] = false;
+  h.clock.t = h.threadItems()[0].nextAttemptAt + 1;
+  await h.until(() => h.threadItems()[0].attempts === 2 && ended(h), "the second try's end");
+  assert.deepEqual(outcome(h), { state: "skipped", reason: "thread-closed", attempts: 2, posts: 1, runs: 1 });
+});
+
+test("641 C4 a dead letter in a closed thread: no apology is tried there, and the alert says nobody told them", { skip }, async (t) => {
+  const orphan = queued({ id: "thread-comment:cm0", messageId: "cm0", state: "processing", attempts: 6, claimedAt: T0 - 60_000 });
+  const h = await start(t, { threads: { [THREAD]: fresh({ listed: false, comments: [comment(0)], over: { closed: true } }) }, config: OPEN, queue: { [orphan.id]: orphan } });
+  await h.until(() => h.deadLetters().length >= 1, "the dead-letter alert");
+  assert.equal(h.api.commentAdds().length, 0);
+  assert.match(h.deadLetters()[0].content, /nobody has told them/);
 });

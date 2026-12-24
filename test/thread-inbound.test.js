@@ -418,7 +418,7 @@ test("a stop during a hanging thread call ends the phase at once, well before it
 
 // ---------------------------------------------------------------- C25: the thread dead letter
 
-test("C25 a thread dead letter: getThread failing at every turn → ❌ by comment id, the apology to its author, one alert saying they were told", { skip }, async (t) => {
+test("C25 a thread dead letter: getThread failing at every turn → ❌ by comment id, no apology in a thread that can't be read, one alert saying nobody told them (641 C4)", { skip }, async (t) => {
   const h = await start(t, {
     threads: { [THREAD]: fresh({ listed: false, comments: [comment(0)] }) },
     config: { groupPolicy: "open" }, queue: { "thread-comment:cm0": queuedItem({ id: "thread-comment:cm0", messageId: "cm0" }) },
@@ -428,9 +428,9 @@ test("C25 a thread dead letter: getThread failing at every turn → ❌ by comme
   await h.until(() => h.threadItems()[0]?.state === "failed", "the dead letter");
   await h.until(() => h.deadLetters().length >= 1, "the dead-letter alert");
   assert.ok(lines(h.api).includes("add ❌ comment cm0"));
-  assert.deepEqual(h.api.commentAdds().map((c) => [c.recipients, c.groups]), [[[OWNER], []]], "one apology, to its author (comms-plugin-576)");
+  assert.deepEqual(h.api.commentAdds().map((c) => [c.recipients, c.groups]), [], "no apology tried");
   assert.equal(h.deadLetters().length, 1, JSON.stringify(h.api.posts().map((x) => x.content)));
-  assert.match(h.deadLetters()[0].content, /they were told/);
+  assert.match(h.deadLetters()[0].content, /nobody has told them/);
 });
 
 test("a rejected dispatch takes the ladder: one dispatch per attempt, then the same dead letter, its apology posted", { skip }, async (t) => {
@@ -463,7 +463,7 @@ test("M2 the producer and the consumer agree: a comment whose only mention is qu
   assert.equal(q.api.count("comments/add"), 0);
 });
 
-test("a DM posted while a thread read hangs is answered while it hangs: taken by the next DM cycle, one phase at a time (626)", { skip }, async (t) => {
+test("a DM posted while a thread read hangs is answered while it hangs: taken by the next DM cycle, one phase at a time (626; 641 T9)", { skip }, async (t) => {
   const h = await start(t, {
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, threadPhaseMs: 60_000,
     over: { "threads/getone": (call) => new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(call.signal.reason), { once: true })) },

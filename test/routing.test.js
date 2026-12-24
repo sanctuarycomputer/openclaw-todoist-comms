@@ -330,6 +330,9 @@ test("M1 a mention is whole markup with the bot's exact id, outside quotes, code
     [`[User A](comms-mention://${BOT}`, "no closing parenthesis (final-1 FA5)"],
     [`[User A](comms-mention://0${BOT})`, "a leading zero: not the same id as written (final-1 FA5)"],
     [`[User A](comms-mention://${String(BOT).slice(0, -1)})`, "a shorter id the bot's starts with (final-1b FB4)"],
+    [`[User D](comms-mention://${String(BOT).slice(1)})`, "641 T3 a shorter id the bot's ends with"],
+    [`[](comms-mention://${BOT})`, "641 T3 an empty name"],
+    [`[User\nA](comms-mention://${BOT})`, "641 T3 a name across two lines"],
     [`a\\\\\\${me}`, "three backslashes: an escaped backslash, then an escaped bracket"],
     [`\`\`\` \`\n${me}\n\` \`\`\``, "a fence holding backticks: fences go before spans (task-6c TM2)"],
     [`a \`\`\`\n> b \`\`\` ${me}`, "on a quoted line, though a fence opens on the line before it"],
@@ -488,6 +491,125 @@ test("routingPeer produces the documented session-key peer shapes", () => {
     peerId: "thread:3424981",
     isGroup: true,
   });
+});
+
+/** Two peers: one starting with a letter, one with a digit (a number after "thread" was evidence before). */
+const RECAP_PEERS = ["a19b2f3a7c4d7e8fa1b2c3d4e5f60718", "01a2a0f37c4d7e8fa1b2c3d4e5f60718"];
+
+test("641 W1 a recap that names its thread or conversation in words is a recap", () => {
+  const recaps = [
+    (p) => `Observations Digest delivered to thread ${p}.`,
+    (p) => `Observations Digest delivered to thread: ${p}.`,
+    (p) => `Digest posted to the Comms thread ${p}.`,
+    (p) => `Digest posted to thread \`${p}\`.`,
+    (p) => `Digest posted to conv ${p}.`,
+    (p) => `Digest posted to the conversation ${p}.`,
+    (p) => `I've shared the digest in thread:${p}.`,
+    (p) => `I’ve shared the digest in thread:${p}.`,
+    (p) => `I have shared the digest in thread ${p}.`,
+    (p) => `I shared the digest in thread ${p}.`,
+    (p) => `✅ Shared the digest in thread:${p}.`,
+    (p) => `Digest posted to thread "${p}".`,
+    (p) => `Digest posted to thread '${p}'.`,
+    (p) => `Digest posted to thread **${p}**.`,
+  ];
+  for (const p of RECAP_PEERS) for (const text of recaps) assert.equal(isCronMetaRecap(text(p)), true, text(p));
+});
+
+test("641 W2 a longer id is no peer, and somebody else's sharing is no recap", () => {
+  const [p] = RECAP_PEERS;
+  for (const text of [
+    `Digest posted to thread:${p}a.`,
+    `Digest posted to thread ${p}a.`,
+    `Hugh shared the draft in thread:${p} — please review.`,
+    `The contract was shared by Ada in thread:${p}.`,
+    `Shared services cost 4% more this month.`,
+    "I've shared the agenda in the thread.", // no peer: no evidence
+    `Shared inbox triage: 3 new leads, see thread:${p}.`,
+    `I have shared concerns about the plan in thread:${p}: the dates are too tight.`,
+    `Shared the draft with Ada: her notes are above, and thread:${p} has the rest.`,
+    `Shared the draft with Ada as you asked; her reply is in thread ${p}.`,
+    `I shared the numbers with Ben, who wants a call; context in thread ${p}.`,
+  ]) assert.equal(isCronMetaRecap(text), false, text);
+});
+
+test("641 W4 a recap that says it won't post twice is still a recap", () => {
+  for (const p of RECAP_PEERS) for (const text of [
+    `Observations Digest delivered to thread ${p}, so not sent again.`,
+    `Digest posted to thread:${p}. Nothing further was sent.`,
+    `Digest posted to thread:${p}. I haven't posted it again.`,
+    `Understood. The digest was already delivered to thread ${p}, so there is nothing to do.`,
+    `Understood. The digest was already delivered to thread ${p}, so it was not posted again.`,
+  ]) assert.equal(isCronMetaRecap(text), true, text);
+});
+
+test("641 W3 a note that something was not delivered is no recap: holding it back would hide the failure", () => {
+  const notes = [
+    (at) => `Digest not delivered: ${at} is closed.`,
+    (at) => `Not done yet. The ${at} is closed, so nothing was posted.`,
+    (at) => `Nothing was sent: the ${at} is closed.`,
+    (at) => `The digest wasn't posted to ${at}.`,
+    (at) => `The digest wasn’t posted to ${at}.`,
+    (at) => `I couldn't get the digest delivered to ${at}.`,
+    (at) => `The send failed — todoist-comms: ${at} is closed: nothing was sent.`,
+    (at) => `Delivery to ${at} failed, so the digest was never posted.`,
+    (at) => `Failed to get the digest posted to ${at}.`,
+    (at) => `Digest finished. It was not posted: ${at} is closed.`,
+    (at) => `Digest finished. Delivery to ${at} failed.`,
+    (at) => `No digest was sent to ${at}.`,
+    (at) => `Posted nothing to ${at}.`,
+    (at) => `Digest sent to ${at} but Comms refused it (403).`,
+    (at) => `The message sent to ${at} failed with 403.`,
+    (at) => `Digest done, but the post to ${at} was refused.`,
+    (at) => `Finished the review, but ${at} is closed so I could not post it.`,
+    // Behind an opening that is a recap's otherwise.
+    (at) => `Run complete. The summary was not posted to ${at}.`,
+    (at) => `Run complete. The summary couldn't be delivered to ${at}.`,
+    (at) => `Understood. Nothing to add: ${at} is closed.`,
+    (at) => `Weekly review finished, but I couldn't post it to ${at}.`,
+    (at) => `Run complete, but I couldn’t post the summary to ${at}.`,
+    (at) => `Run complete. Delivery to ${at} failed.`,
+    (at) => `Run complete. Failure posting to ${at}.`,
+    (at) => `Run complete. Nothing was posted to ${at}.`,
+    (at) => `Run complete. No summary went to ${at}.`,
+    (at) => `Run complete. The summary has not been posted to ${at}.`,
+    (at) => `Run complete. The summary never reached ${at}.`,
+    (at) => `Run complete. I was unable to post to ${at}.`,
+    (at) => `Run complete. I cannot post to ${at}.`,
+    (at) => `Run complete. The post to ${at}: refused with a 403.`,
+    (at) => `Run complete. The post to ${at}: rejected with a 403.`,
+    // "Already" and "again" excuse a denial, not a failure.
+    (at) => `Run complete. The ${at} was already closed, so nothing was posted.`,
+    (at) => `Run complete. The post to ${at} failed again.`,
+    (at) => `The digest was not posted to ${at}; I'll try again in an hour.`,
+    (at) => `Digest not sent to ${at}. Please run it again.`,
+    (at) => `Run complete. Tried again, but nothing was posted to ${at}.`,
+    (at) => `Run complete. The ${at} is closed.`,
+    (at) => `Run complete. Error posting to ${at}: 500.`,
+    (at) => `Run complete. Posting to ${at} timed out.`,
+    (at) => `Run complete. Posting to ${at} hit a timeout.`,
+    (at) => `Run complete. Posting to ${at} timed-out.`,
+    ...["aborted", "declined"].map((word) => (at) => `Run complete. The post to ${at} was ${word}.`),
+    (at) => `Run complete. The job crashed while posting to ${at}.`,
+    (at) => `Run complete. The message to ${at} bounced.`,
+    (at) => `Run complete. Nobody was told in ${at}.`,
+    (at) => `Run complete. None of it was posted to ${at}.`,
+    // A retry right after the denial: only "again" or "further" within two plain words of it says the bot won't post twice.
+    (at) => `The digest for ${at} was not posted — I'll try again in an hour.`,
+    (at) => `The digest for ${at} was not sent; trying again.`,
+    (at) => `The digest for ${at} was not sent, trying again.`,
+    (at) => `The digest for ${at} was not sent: trying again.`,
+    (at) => `The digest for ${at} was not sent. Trying again.`,
+    (at) => `The digest for ${at} was not sent (trying again).`,
+    (at) => `The digest for ${at} was not sent so trying again.`,
+    (at) => `The digest for ${at} was not posted and I will try again.`,
+    ...["denied", "forbidden", "blocked", "unsuccessful"].map((word) => (at) => `Run complete. The post to ${at} was ${word}.`),
+    ...["undelivered", "unsent"].map((word) => (at) => `Run complete. The digest for ${at} is ${word}.`),
+    (at) => `Run complete. It was already late, so nothing went to ${at}.`,
+    // The price: a real recap that denies anything is posted, as noise.
+    (at) => `Digest delivered to ${at}. No new findings this week.`,
+  ];
+  for (const p of RECAP_PEERS) for (const at of [`thread:${p}`, `thread ${p}`, `conversation ${p}`]) for (const note of notes) assert.equal(isCronMetaRecap(note(at)), false, note(at));
 });
 
 test("isCronMetaRecap: header-less 'already delivered' recaps are recognised, reports and answers are not", () => {

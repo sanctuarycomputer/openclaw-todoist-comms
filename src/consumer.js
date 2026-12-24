@@ -253,9 +253,9 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
   // Bookkeeping ON TOP OF an already-failed turn: classify the error and record the verdict
   // (gone / dead-letter / retry with backoff). May throw — settle() contains it.
   async function recordFailure(item, err) {
-    // A turn that ran and must not be retried says why (a thread turn with nobody to tell, comms-plugin-576): settled at once.
+    // A turn that must not be retried says why: nobody to tell (comms-plugin-576), or a closed thread (641). Settled at once.
     if (typeof err?.skipReason === "string" && err.skipReason) {
-      log(`skip ${item.id} (${item.peerId}): ${err.skipReason}`); // the turn has said why in its own line
+      log(`skip ${item.id} (${item.peerId}): ${err.skipReason}`);
       await safeReact(item, "remove", "⏳");
       await queue.transition(item.id, { state: "skipped", reason: err.skipReason }, now());
       return;
@@ -283,6 +283,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
 
   async function settle(item) {
     try {
+      let answered;
       try {
         const verdict = await policyVerdict(item);
         // The breaker counts turns about to run, so it is asked only once every other policy
@@ -298,7 +299,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
           return;
         }
         await safeReact(item, "add", "⏳");
-        await runTurn(item, { commandAuthorized: verdict.commandAuthorized });
+        answered = await runTurn(item, { commandAuthorized: verdict.commandAuthorized });
       } catch (err) {
         // None of this may throw out of settle(): settle() is fired-and-forgotten by tick(),
         // so an escaping rejection would become an unhandled rejection and (Node >=20) kill
@@ -319,7 +320,9 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
       try {
         await safeReact(item, "remove", "⏳");
         await safeReact(item, "add", "✅");
-        await queue.transition(item.id, { state: "done" }, now());
+        // A turn may say how it ended when that isn't simply "answered" (a thread's "not-told", comms-plugin-641).
+        const reason = answered?.reason;
+        await queue.transition(item.id, { state: "done", ...(reason ? { reason } : {}) }, now());
       } catch (err) {
         log(`turn for ${item.id} (${item.peerId}) succeeded but recording it failed — leaving in "processing" for boot recovery (NOT retrying: the reply already went out): ${String(err)}`);
         await safeAlert(`Comms queue: item ${item.id} (${item.peerId}) answered but could not be recorded done: ${String(err).slice(0, 300)}`);

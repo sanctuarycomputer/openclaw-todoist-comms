@@ -43,6 +43,17 @@ export function cleanCommsMarkup(text) {
 }
 
 /**
+ * `text` with no mention markup Comms could act on (comms-plugin-641): a person's or group's whole markup becomes
+ * `@Name`, whatever the id, and a mention link left over has its scheme replaced by `@`. For what the bot posts;
+ * cleanCommsMarkup is for what it reads. A name is at most 200 characters, so a long line of brackets stays quick.
+ */
+export function stripMentionMarkup(text) {
+  return text
+    .replace(/\[((?:[^[\]\\\n]|\\.){0,200})\]\(\s*comms-(?:group-)?mention:\/\/[^)\s]*\s*\)/gi, "@$1")
+    .replace(/comms-(?:group-)?mention:\/\//gi, "@");
+}
+
+/**
  * Classify a conversation (DM) by participant count.
  * Comms conversations carry a `user_ids` array; 2 participants (bot + one human)
  * is a 1:1 DM, more is a group DM.
@@ -386,7 +397,9 @@ const META_RECAP_MAX_CHARS = 1500;
 // the cron delivery re-posted "✅ Batch Grade Creative Network done — posted the run
 // summary to G3D: Hiring thread 7080480" four seconds after the job's own summary.
 const META_RECAP_OPENER = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:(?:Delivered|Run complete|Understood|Got it|Digest delivered|Report delivered|Summary delivered|Already (?:posted|delivered)|The (?:report|digest|summary|message)(?:'s| is| was| has been)? already)\b|[^\n—–-]{0,80}?\b(?:done|complete|completed|finished)\b\s*[—–:-]\s*(?:posted|delivered|already|report (?:already )?(?:posted|delivered)|summary (?:already )?(?:posted|delivered)))/iu;
-const META_RECAP_EVIDENCE = /\b(already (been )?(posted|delivered)|delivered to (the )?(correct|designated|deliver[- ]to)|posted to (the )?(correct|designated|deliver[- ]to)|Deliver[- ]To (target|thread|field|destination)|delivered — |delivered to (todoist )?comms\b|(?:conv|dm|thread):[0-9a-f]{32}\b|thread:? ?\d{6,})/i;
+// A Comms place is evidence as a target ("thread:<peer>") and in words ("thread <peer>", "conversation `<peer>`"); a
+// longer run of hex is no peer (comms-plugin-641).
+const META_RECAP_EVIDENCE = /\b(already (been )?(posted|delivered)|delivered to (the )?(correct|designated|deliver[- ]to)|posted to (the )?(correct|designated|deliver[- ]to)|Deliver[- ]To (target|thread|field|destination)|delivered — |delivered to (todoist )?comms\b|(?:conv(?:ersation)?|dm|thread)[:\s\x60"'*]{1,4}[0-9a-f]{32}\b|thread:? ?\d{6,})/i;
 
 /**
  * True for a header-less cron final message whose first paragraph says the real
@@ -399,6 +412,8 @@ export function isCronMetaRecap(text) {
   const first = s.split(/\n\s*\n/)[0].replace(/\s+/g, " ");
   if (first.length > 400) return false; // real content, not a recap line
   if (!META_RECAP_EVIDENCE.test(first)) return false;
+  if (META_RECAP_FAILURE.test(first)) return false;
+  if (META_RECAP_DENIAL.test(first) && !META_RECAP_NOT_TWICE.test(first)) return false;
   if (META_RECAP_OPENER.test(first)) return true;
   // Live 2026-09-05 14:03Z: "✅ <job> done — grading run complete for this cycle. Delivered
   // to <the service> thread 7080480 …" — the completion clause and the delivery evidence sat in
@@ -410,7 +425,18 @@ export function isCronMetaRecap(text) {
   // the job name, no completion word; the first sentence IS the delivery claim. A short first
   // sentence whose verb is delivered/posted/sent, with the evidence already matched, is the
   // recap. (A real report never starts by saying where it was delivered; it carries a header.)
-  return firstSentence.length <= 200 && META_RECAP_DELIVERY_VERB.test(firstSentence);
+  return firstSentence.length <= 200 && (META_RECAP_DELIVERY_VERB.test(firstSentence) || META_RECAP_SHARED.test(firstSentence));
 }
 const META_RECAP_COMPLETION = /\b(?:done|complete|completed|finished|wrapped up)\b/i;
 const META_RECAP_DELIVERY_VERB = /\b(?:delivered|posted|sent)\b/i;
+/** "Shared the digest in thread …", "I've shared it to …": an opening that says what was shared and where (comms-plugin-641). */
+const META_RECAP_SHARED = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:I(?:['’]ve| have)? )?shared (?:the|this|that|it|your|a|an|today['’]s)\b[^,;:]*\b(?:in|to|with|on) (?:the )?(?:todoist )?(?:comms )?(?:conv(?:ersation)?|dm|thread)\b/iu;
+/**
+ * A delivery that didn't happen must be heard, so a first paragraph with any word of failure or denial is no recap,
+ * whatever it opens with (comms-plugin-641). A denial is excused where the text says it was already posted, or where
+ * "again" or "further" comes within two plain words of it ("so not sent again"; "not posted — I'll try again" is a
+ * failure). A word of failure never is. The price is that a recap saying "no new findings" is posted.
+ */
+const META_RECAP_FAILURE = /\b(?:fail\w*|error\w*|timed?[- ]?out|aborted|crashed|bounced|closed|refused|rejected|declined|denied|forbidden|blocked|unable|unsuccessful|undelivered|unsent|cannot)\b/i;
+const META_RECAP_DENIAL = /\b(?:no|not|never|nothing|nobody|none)\b|n['’]t\b/i;
+const META_RECAP_NOT_TWICE = /\balready (?:been )?(?:delivered|posted|sent|shared)\b|(?:\b(?:not|never|nothing)|n['’]t)(?: \w+){0,2} (?:again|further)\b/i;
