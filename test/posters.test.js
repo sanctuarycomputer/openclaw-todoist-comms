@@ -348,6 +348,19 @@ test("C29 apology for a thread item is one comment to its author alone, recorded
   }
 });
 
+test("641 C4 an apology asks the thread first: none is tried where it is closed or can't be read, and none asks while threads are off", async () => {
+  const closed = await setup({ threads: { [idOf(1)]: threadWith({ over: { closed: true } }) } });
+  await assert.rejects(closed.posters.apology(threadItem(), "sorry"), /is closed/);
+  assert.deepEqual(closed.api.paths(), ["threads/getone"]);
+  const unread = await setup({ threads: { [idOf(1)]: threadWith() } });
+  unread.api.fail["threads/getone"] = true;
+  await assert.rejects(unread.posters.apology(threadItem(), "sorry"));
+  assert.equal(unread.api.count("comments/add"), 0);
+  const off = await setup({ threads: { [idOf(1)]: threadWith({ over: { closed: true } }) }, policy: () => "disabled" });
+  await assert.rejects(off.posters.apology(threadItem(), "sorry"), /threads are off/);
+  assert.deepEqual(off.api.paths(), []);
+});
+
 test("A6 probe of a thread reads its newest comments: a bot comment past the turn's start is a landed reply", async () => {
   const bot = (i, over = {}) => ({ id: `cb${i}`, thread_id: idOf(1), obj_index: i, creator: BOT, creator_name: "User A", posted_ts: T0 / 1000 + i, content: "answer", system_message: null, deleted: false, ...over });
   const owner = { ...bot(0), id: "co0", creator: OWNER, content: "a question" };

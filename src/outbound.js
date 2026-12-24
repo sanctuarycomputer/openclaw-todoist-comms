@@ -8,7 +8,7 @@ import { createDms, postableTo } from "./dms.js";
 import { createOpsAlert } from "./ops-alert.js";
 import { createOwnPosts } from "./own-posts.js";
 import { OWN_POSTS_FILE } from "./paths.js";
-import { assertOwnersDm, assertThreadsOn, postToComms, postToThread } from "./post.js";
+import { assertOwnersDm, assertThreadOpen, assertThreadsOn, postToComms, postToThread } from "./post.js";
 import { findRecentSelfPost } from "./recap-receipt.js";
 import { isCronMetaRecap, resolveOutboundTarget } from "./routing.js";
 import { createTeller } from "./untold.js";
@@ -49,8 +49,8 @@ export async function sendToComms({ cfg, to, text }, { fetchImpl = fetch, ownPos
  * A send to a thread (comms-plugin-576, spec Design 7). Refused before any read while threads are off. A cron
  * meta-recap is dropped, the bot's newest comment there within the hour its receipt. Anything else is one comment, not
  * a reply, to the channel's default recipients, else the thread's audience (audience.js outboundAudience): never
- * channel-wide, never to nobody. A thread that can't be read is refused; a channel that can't be read is logged and
- * the thread's audience used. When Comms didn't notify everyone the comment names, the ops target gets an alert
+ * channel-wide, never to nobody. A thread that can't be read, or is closed, is refused; a channel that can't be read is
+ * logged and the thread's audience used. When Comms didn't notify everyone the comment names, the ops target gets an alert
  * (untold.js), which the send doesn't wait for: the comment has landed, and openclaw gives a send only so long.
  */
 async function sendToThread({ account, client, log, peer, text, ownPostsPath, held }) {
@@ -68,6 +68,7 @@ async function sendToThread({ account, client, log, peer, text, ownPostsPath, he
   } catch (err) {
     throw new Error(`todoist-comms: can't send to thread:${peer}: the thread can't be read (${err?.message ?? err}): nothing was sent`);
   }
+  assertThreadOpen(thread, peer);
   let channel = null;
   try {
     channel = await client.getChannel(thread.channel_id);

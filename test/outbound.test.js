@@ -296,6 +296,13 @@ test("641 D4 an alert that never ends: the send doesn't wait for it", { skip }, 
   assert.deepEqual(first, { messageId: s.api.commentAdds()[0].id });
 });
 
+test("641 C5 an outbound send to a closed thread is refused, saying so, with nothing sent or recorded", { skip }, async (t) => {
+  const s = setup(t, { threads: { [idOf(1)]: threadWith({ over: { closed: true } }) }, channels: { [channelOf(1)]: DEFAULTS }, section: OPEN });
+  await assert.rejects(s.send(`thread:${TPEER}`, "# Report"), { message: `todoist-comms: thread:${TPEER} is closed: nothing was sent` });
+  assert.deepEqual(s.api.paths(), ["threads/getone"]);
+  assert.equal(existsSync(s.ownPostsPath), false, "nothing recorded");
+});
+
 test("641 D4 a suppressed send stays suppressed, with no alert", { skip }, async (t) => {
   const s = setup(t, { ...MISSED, threads: missed() });
   assert.deepEqual(await s.send(`thread:${TPEER}`, '⚠️ Cron job "x" failed: boom'), { messageId: undefined, suppressed: true });

@@ -22,6 +22,7 @@ import { botIdOf, createDms, ownersOf, postableTo, startNotes } from "./dms.js";
 import { createDmReports } from "./dm-reports.js";
 import { createOwnPosts } from "./own-posts.js";
 import { createPosters } from "./posters.js";
+import { assertThreadOpen } from "./post.js";
 import { mergeDropped } from "./untold.js";
 import { readCommentsForward, readNewest } from "./pages.js";
 import { createBotSenders } from "./bot-senders.js";
@@ -242,7 +243,8 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
    * title, and its opening post as the transcript's first row), and for a comment the comments before it. Each block of
    * the answer is one comment to that audience (posters.js threadReply); a turn with nothing delivered is retried, as a
    * DM's (turnDeliveryVerdict). An answer that landed but that Comms didn't notify everyone of is never retried: the
-   * owner gets one alert for the turn, and the item is done as "not-told" (comms-plugin-641).
+   * owner gets one alert for the turn, and the item is done as "not-told" (comms-plugin-641). A closed thread takes no
+   * comment: it is set aside before the agent runs, or, closed while it ran, once the dispatch ends with nothing landed.
    */
   async function runThreadTurn(item, { commandAuthorized }) {
     const audience = await threadAudience(item);
@@ -252,6 +254,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     }
     const threadId = fromPeer(item.threadId);
     const thread = await client.getThread(threadId, abortSignal);
+    assertThreadOpen(thread, item.threadId);
     let rows = [];
     if (item.messageId != null) {
       const page = await readCommentsForward(client, threadId, Math.max(0, item.objIndex - THREAD_CONTEXT_ROWS), abortSignal);
@@ -271,15 +274,22 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     log(`dispatching ${message.kind} ${message.peerId} from ${message.senderName}`);
     const deliveries = [];
     const drops = [];
+    let final; // the refusal no other block or try can change; the dispatcher swallows what `reply` throws
     await handleCommsInbound({
       message,
       account: live,
       cfg: core.config.current() ?? cfg,
       runtime,
       reply: async (_conversationId, text) => {
-        const { dropped, ...posted } = await threadReply(item, audience, text);
-        if (dropped) drops.push(dropped);
-        return posted;
+        if (final) throw final;
+        try {
+          const { dropped, ...posted } = await threadReply(item, audience, text);
+          if (dropped) drops.push(dropped);
+          return posted;
+        } catch (err) {
+          if (err?.skipReason) final = err;
+          throw err;
+        }
       },
       statusSink,
       verdict: { admit: true, admission: "dispatch", commandAuthorized },
@@ -287,6 +297,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     });
     const { retry } = turnDeliveryVerdict(deliveries);
     if (retry === "incomplete-turn") throw new Error("incomplete-turn fallback suppressed — retrying");
+    if (retry === "delivery-failed" && final) throw final;
     if (retry === "delivery-failed") throw new Error("reply delivery to Comms failed — retrying");
     const dropped = mergeDropped(drops);
     if (!dropped) return;

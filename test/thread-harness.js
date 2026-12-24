@@ -52,6 +52,11 @@ export function dropping(api, drop) {
     return row;
   };
 }
+/** comments/add refused as 639's E7 recorded it, the thread closed as it answers (comms-plugin-641). */
+export const closing = (api, thread = THREAD) => () => {
+  api.threads[thread].thread.closed = true;
+  return new Response(JSON.stringify({ error_code: 109, error_string: "You can not comment on a closed thread." }), { status: 403 });
+};
 /** The alerts that Comms didn't notify somebody a thread post named (src/untold.js). */
 export const notTold = (api) => api.posts().map((p) => p.content).filter((c) => c.includes("Comms didn't notify"));
 export const fresh = (over = {}) => threadWith({ title: "Plans", content: "the opening post", posted_ts: T0 / 1000 - 60, ...over });

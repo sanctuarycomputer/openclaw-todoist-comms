@@ -221,8 +221,8 @@ const THREAD_ID = idOf(41);
 const THREAD_PEER = toPeer(THREAD_ID);
 const BOT_ID = String(BOT);
 /** A thread to post to over the fake API; `post(opts)` posts "hello" to OWNER as a reply unless told otherwise. */
-function threadSetup({ fail } = {}) {
-  const api = fakeComms({ threads: { [THREAD_ID]: threadWith() }, fail });
+function threadSetup({ fail, over } = {}) {
+  const api = fakeComms({ threads: { [THREAD_ID]: threadWith({ over }) }, fail });
   const events = [];
   const ownPosts = { add: async (id) => { events.push(["own-post", id, api.count("comments/add")]); } };
   const post = (opts = {}) =>
@@ -323,6 +323,26 @@ test("641 T4 postToThread cleans the groups it is handed: no marker, each once",
   const s = threadSetup();
   await s.post({ audience: { recipients: [OWNER], groups: ["g1", "EVERYONE_IN_THREAD", "g1"] } });
   assert.deepEqual(s.api.commentAdds().map((c) => c.groups), [["g1"]]);
+});
+
+test("641 C3 a refused comment is final only when Comms says 403 with code 109 and the thread reads as closed", async () => {
+  const refuse = (error_code, status = 403) => () => new Response(JSON.stringify({ error_code, error_string: "refused" }), { status });
+  const plain = [
+    ["the thread is open", { over: { closed: false } }, refuse(109)],
+    ["another code", { over: { closed: true } }, refuse(110)],
+    ["another status", { over: { closed: true } }, refuse(109, 400)],
+    ["the thread can't be read", { over: { closed: true }, fail: { "threads/getone": true } }, refuse(109)],
+  ];
+  for (const [what, opts, answer] of plain) {
+    const s = threadSetup(opts);
+    s.api.over["comments/add"] = answer;
+    await assert.rejects(s.post(), (err) => err.name === "CommsError" && /comments\/add/.test(err.message) && !("skipReason" in err), what);
+    assert.equal(s.api.count("comments/add"), 1, what);
+  }
+  const closed = threadSetup({ over: { closed: true } });
+  closed.api.over["comments/add"] = refuse(109);
+  await assert.rejects(closed.post(), { message: `todoist-comms: thread:${THREAD_PEER} is closed: nothing was sent`, skipReason: "thread-closed" });
+  assert.deepEqual(closed.api.paths(), ["comments/add", "threads/getone"]);
 });
 
 test("N1 641 T7 the one addComment in src/, however it is reached, is postToThread's", () => {

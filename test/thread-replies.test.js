@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { skip } from "./sdk-stubs.js";
 import { BOT, OWNER } from "./fake-comms.js";
-import { CHANNEL_PEER, MENTION, T0, THREAD, TPEER, assertNeverWide, comment, dropping, fresh, lines, notTold, start } from "./thread-harness.js";
+import { CHANNEL_PEER, MENTION, T0, THREAD, TPEER, assertNeverWide, closing, comment, dropping, fresh, lines, notTold, start } from "./thread-harness.js";
 
 const OPEN = { groupPolicy: "open" };
 const APOLOGY = "I hit an error answering this and have exhausted retries — it's been flagged for review.";
@@ -289,4 +289,66 @@ test("641 D5 an apology whose author Comms didn't notify is not called told, and
   assert.match(h.deadLetters()[0].content, /nobody has told them/);
   assert.deepEqual(notTold(h.api), []);
   assert.ok(h.logs.some((l) => l.includes("didn't notify") && l.includes(String(OWNER))), h.logs.join("\n"));
+});
+
+// ---- comms-plugin-641: a closed thread takes no comment (639: 403, code 109). The refusal is final.
+
+/** Settled for good, or waiting for another try. */
+const ended = (h) => h.threadItems()[0]?.attempts >= 1 && h.threadItems()[0].state !== "processing";
+
+test("641 C1 a thread closed while the agent runs: one refused post, one run, the item set aside as thread-closed, nobody alerted", { skip }, async (t) => {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN,
+    dispatch: async (_, d) => { h.api.over["comments/add"] = closing(h.api); await d.deliver({ text: "one" }); await d.deliver({ text: "two" }); },
+  });
+  await h.until(() => ended(h), "the settle");
+  assert.deepEqual(outcome(h), { state: "skipped", reason: "thread-closed", attempts: 1, posts: 1, runs: 1 });
+  assert.ok(lines(h.api).includes("remove ⏳ comment cm0"), lines(h.api).join("\n"));
+  h.clock.t += 2 * 3600_000;
+  await h.cycles(3);
+  assert.deepEqual([h.contexts.length, h.api.commentAdds().length, h.api.posts().length], [1, 1, 0], "not run again, no apology, no alert");
+});
+
+test("641 C1 a thread closed after a block landed: the answer stands, and the rest isn't tried", { skip }, async (t) => {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN,
+    dispatch: async (_, d) => { await d.deliver({ text: "one" }); h.api.over["comments/add"] = closing(h.api); await d.deliver({ text: "two" }); await d.deliver({ text: "three" }); },
+  });
+  await h.until(() => ended(h), "the settle");
+  assert.deepEqual(outcome(h), { state: "done", reason: undefined, attempts: 1, posts: 2, runs: 1 });
+});
+
+test("641 C2 a thread already closed when its turn starts: the agent never runs, and nothing is posted", { skip }, async (t) => {
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)], over: { closed: true } }) }, config: OPEN });
+  await h.until(() => ended(h), "the settle");
+  assert.deepEqual(outcome(h), { state: "skipped", reason: "thread-closed", attempts: 1, posts: 0, runs: 0 });
+  assert.ok(h.logs.some((l) => l.includes("thread-closed")), h.logs.join("\n"));
+});
+
+test("641 C3 a refusal whose thread can't be read is tried again, and the closed thread then stops it before the agent", { skip }, async (t) => {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN,
+    dispatch: async (_, d) => {
+      const refuse = closing(h.api);
+      h.api.over["comments/add"] = () => { h.api.fail["threads/getone"] = true; return refuse(); };
+      await d.deliver({ text: "one" });
+    },
+  });
+  await h.until(() => ended(h), "the first try's end");
+  assert.equal(h.threadItems()[0].state, "queued", "on the ladder");
+  h.api.fail["threads/getone"] = false;
+  h.clock.t = h.threadItems()[0].nextAttemptAt + 1;
+  await h.until(() => h.threadItems()[0].attempts === 2 && ended(h), "the second try's end");
+  assert.deepEqual(outcome(h), { state: "skipped", reason: "thread-closed", attempts: 2, posts: 1, runs: 1 });
+});
+
+test("641 C4 a dead letter in a closed thread: no apology is tried there, and the alert says nobody told them", { skip }, async (t) => {
+  const orphan = queued({ id: "thread-comment:cm0", messageId: "cm0", state: "processing", attempts: 6, claimedAt: T0 - 60_000 });
+  const h = await start(t, { threads: { [THREAD]: fresh({ listed: false, comments: [comment(0)], over: { closed: true } }) }, config: OPEN, queue: { [orphan.id]: orphan } });
+  await h.until(() => h.deadLetters().length >= 1, "the dead-letter alert");
+  assert.equal(h.api.commentAdds().length, 0);
+  assert.match(h.deadLetters()[0].content, /nobody has told them/);
 });

@@ -4,7 +4,7 @@ import { createCriticalNotifier, criticalTarget } from "./loop-breaker.js";
 import { createOpsAlert } from "./ops-alert.js";
 import { replyLanded } from "./own-posts.js";
 import { readNewest, readNewestComments } from "./pages.js";
-import { assertOwnersDm, postToComms, postToThread } from "./post.js";
+import { assertOwnersDm, assertThreadOpen, assertThreadsOn, postToComms, postToThread } from "./post.js";
 import { replyAudience } from "./audience.js";
 import { resolveOutboundTarget } from "./routing.js";
 import { createTeller } from "./untold.js";
@@ -49,8 +49,13 @@ export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo
     },
   });
 
-  /** In a thread, to its author alone. Comms not notifying them means nobody was told, so it fails (comms-plugin-641). */
+  /**
+   * In a thread, to its author alone. The thread is read first, and nothing is tried where it is closed or can't be
+   * read; Comms not notifying the author means nobody was told, so that fails too (comms-plugin-641).
+   */
   const threadApology = async (item, text) => {
+    assertThreadsOn(policy);
+    assertThreadOpen(await client.getThread(fromPeer(item.threadId)), item.threadId);
     const posted = await comment(item, text, { recipients: [item.senderId], groups: [] }, { reply: false });
     if (posted.dropped) throw new Error("todoist-comms: Comms didn't notify the author");
     return posted;
