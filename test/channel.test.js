@@ -7,6 +7,14 @@ import assert from "node:assert/strict";
 import { skip, stubSdk } from "./sdk-stubs.js";
 import { tick, within } from "./waits.js";
 
+/** OPENCLAW_STATE_DIR as `value` for one test; undefined unsets it. The channel reads it at each start. */
+function withStateDir(t, value) {
+  const was = process.env.OPENCLAW_STATE_DIR;
+  const put = (v) => { if (v === undefined) delete process.env.OPENCLAW_STATE_DIR; else process.env.OPENCLAW_STATE_DIR = v; };
+  put(value);
+  t.after(() => put(was));
+}
+
 /** What the fakes saw, reset for each test. */
 let seen;
 beforeEach(() => {
@@ -33,8 +41,6 @@ const FAKES = {
       return store;
     }`,
 };
-// The state files' real paths, which follow OPENCLAW_STATE_DIR; own-posts.test.js pins what they are, set and unset.
-const { CURSORS_FILE, OWN_POSTS_FILE, QUEUE_FILE } = await import("../src/paths.js");
 const channel = stubSdk(FAKES) ? await import("../src/channel.js") : null;
 if (channel) (await import("../src/runtime.js")).setCommsRuntime({ logging: { getChildLogger: (b) => ({ bindings: b }) } });
 
@@ -48,7 +54,8 @@ function ctxFor(over = {}) {
 }
 const start = (ctx) => channel.commsPlugin.base.gateway.startAccount(ctx);
 
-test("516: startAccount starts the monitor, wires account status, and stops it once on abort", { skip }, async () => {
+test("516: startAccount starts the monitor, wires account status, and stops it once on abort", { skip }, async (t) => {
+  withStateDir(t, "/state");
   const { ctx, ac, statuses } = ctxFor();
   let done = false;
   const run = start(ctx).then(() => { done = true; });
@@ -60,7 +67,7 @@ test("516: startAccount starts the monitor, wires account status, and stops it o
   assert.equal(opts.config, CFG);
   assert.equal(opts.abortSignal, ctx.abortSignal, "the monitor gets the account's signal");
   assert.deepEqual(opts.runtime, { fallbackFor: { bindings: { channel: "todoist-comms", accountId: "default" } } });
-  assert.deepEqual([opts.queuePath, opts.ownPostsPath, seen.cursorPaths[0]], [QUEUE_FILE, OWN_POSTS_FILE, CURSORS_FILE]);
+  assert.deepEqual([opts.queuePath, opts.ownPostsPath, seen.cursorPaths[0]], ["queue", "own-posts", "cursors"].map((n) => `/state/comms-state/${n}.json`));
   assert.equal(opts.cursors, seen.cursorStores[0], "the monitor gets the cursor store");
   assert.equal(seen.cursorLoads.length, 1, "the cursors are loaded once");
   assert.equal(typeof seen.cursorLoads[0], "number");
@@ -123,4 +130,32 @@ test("516: an unconfigured account is refused before the monitor starts", { skip
   const { ctx } = ctxFor({ cfg: { channels: { "todoist-comms": {} } } });
   await assert.rejects(within(start(ctx), "the unconfigured start"), /Todoist Comms is not configured for "default"/);
   assert.equal(seen.monitorCalls.length, 0);
+  // 657: that comes first, before the state folder is looked at.
+  withStateDir(t, "rel/state");
+  await assert.rejects(within(start(ctx), "the unconfigured start with a refused folder"), /Todoist Comms is not configured for "default"/);
 });
+
+test("657: with OPENCLAW_STATE_DIR unset or empty, the start's state files are in the plugin's own .state, by absolute path", { skip }, async (t) => {
+  for (const value of [undefined, ""]) {
+    withStateDir(t, value);
+    const { ctx, ac } = ctxFor();
+    const run = start(ctx);
+    await tick();
+    await tick();
+    const { queuePath, ownPostsPath } = seen.monitorCalls.at(-1);
+    assert.deepEqual([queuePath, ownPostsPath, seen.cursorPaths.at(-1)], ["queue", "own-posts", "cursors"].map((n) => new URL(`../.state/${n}.json`, import.meta.url).pathname));
+    ac.abort();
+    await within(run, "the channel run after abort");
+  }
+});
+
+for (const value of ["rel/state", "./state", "../state", ".", " ", "\t", " /state", "~/state"]) {
+  test(`657: OPENCLAW_STATE_DIR ${JSON.stringify(value)} fails the start with an error that names it, before any state file is opened`, { skip }, async (t) => {
+    withStateDir(t, value);
+    await assert.rejects(within(start(ctxFor().ctx), "the refused start"), (err) => {
+      assert.ok(err.message.startsWith(`todoist-comms: OPENCLAW_STATE_DIR is ${JSON.stringify(value)}, which is not an absolute path`), err.message);
+      return true;
+    });
+    assert.deepEqual([seen.cursorPaths, seen.monitorCalls], [[], []]);
+  });
+}

@@ -9,7 +9,7 @@ import { commsConfigAdapter, resolveCommsAccount, resolveRequireMention } from "
 import { commsOutbound } from "./outbound.js";
 import { monitorCommsProvider } from "./monitor.js";
 import { createCursorStore } from "./state.js";
-import { CURSORS_FILE, OWN_POSTS_FILE, QUEUE_FILE } from "./paths.js";
+import { statePaths } from "./paths.js";
 
 export const meta = {
   id: "todoist-comms",
@@ -31,12 +31,13 @@ async function startCommsAccount(ctx) {
         "(or TODOIST_API_TOKEN / COMMS_WORKSPACE_ID / COMMS_BOT_USER_ID env vars).",
     );
   }
+  const paths = statePaths(); // throws on a state folder it refuses: the start fails before any file is touched
   const logger = core.logging.getChildLogger({ channel: "todoist-comms", accountId: ctx.accountId });
   const runtime = resolveLoggerBackedRuntime(ctx.runtime, logger);
   const statusSink = ctx.setStatus
     ? createAccountStatusSink({ accountId: ctx.accountId, setStatus: ctx.setStatus })
     : undefined;
-  const cursors = createCursorStore(CURSORS_FILE, { log: (m) => ctx.log?.info?.(`[${ctx.accountId}] todoist-comms: ${m}`) });
+  const cursors = createCursorStore(paths.cursors, { log: (m) => ctx.log?.info?.(`[${ctx.accountId}] todoist-comms: ${m}`) });
   await cursors.load(Date.now());
   ctx.log?.info?.(`[${ctx.accountId}] starting Todoist Comms poller (workspace ${account.workspaceId})`);
   await runStoppableMonitor({
@@ -49,8 +50,8 @@ async function startCommsAccount(ctx) {
         abortSignal: ctx.abortSignal,
         statusSink,
         cursors,
-        queuePath: QUEUE_FILE,
-        ownPostsPath: OWN_POSTS_FILE,
+        queuePath: paths.queue,
+        ownPostsPath: paths.ownPosts,
       }),
   });
 }

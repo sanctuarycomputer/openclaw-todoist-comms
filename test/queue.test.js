@@ -2,10 +2,11 @@
 import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQueueStore } from "../src/queue.js";
+import { createCursorStore } from "../src/state.js";
 
 // twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
 const tempDirs = [];
@@ -186,3 +187,26 @@ test("whenPersisted reflects an in-flight write even when the caller added nothi
   await Promise.all([first, gate]);
   assert.equal(durable, true);
 });
+
+test("657: the first write makes the queue's folder, and the parents it lacks", async () => {
+  const path = join(tempDir("commsq-"), "state", "comms-state", "queue.json");
+  const store = createQueueStore(path);
+  await store.load();
+  await store.enqueueAll([item("a")], T0);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(path, "utf8")).items), ["a"]);
+});
+
+for (const [name, create] of [["queue.json", createQueueStore], ["cursors.json", createCursorStore]]) {
+  test(`657: a ${name} that is there but can't be read fails the load; it is not taken for an empty one`, async () => {
+    const path = join(tempDir("commsq-"), name);
+    mkdirSync(path); // a folder of that name: unreadable for root too, unlike a file without permissions
+    await assert.rejects(create(path).load(T0), { code: "EISDIR" });
+  });
+
+  test(`657: a ${name} without read permission fails the load the same way`, { skip: process.getuid?.() === 0 && "root reads any file" }, async () => {
+    const path = join(tempDir("commsq-"), name);
+    writeFileSync(path, "{}");
+    chmodSync(path, 0o000);
+    await assert.rejects(create(path).load(T0), { code: "EACCES" });
+  });
+}
