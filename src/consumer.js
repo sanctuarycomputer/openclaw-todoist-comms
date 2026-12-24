@@ -253,9 +253,9 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
   // Bookkeeping ON TOP OF an already-failed turn: classify the error and record the verdict
   // (gone / dead-letter / retry with backoff). May throw — settle() contains it.
   async function recordFailure(item, err) {
-    // A turn that ran and must not be retried says why (a thread turn with nobody to tell, comms-plugin-576): settled at once.
+    // A turn that must not be retried says why: nobody to tell (comms-plugin-576), or a closed thread (641). Settled at once.
     if (typeof err?.skipReason === "string" && err.skipReason) {
-      log(`skip ${item.id} (${item.peerId}): ${err.skipReason}`); // the turn has said why in its own line
+      log(`skip ${item.id} (${item.peerId}): ${err.skipReason}`);
       await safeReact(item, "remove", "⏳");
       await queue.transition(item.id, { state: "skipped", reason: err.skipReason }, now());
       return;

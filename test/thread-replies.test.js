@@ -320,6 +320,27 @@ test("641 C1 a thread closed after a block landed: the answer stands, and the re
   assert.deepEqual(outcome(h), { state: "done", reason: undefined, attempts: 1, posts: 2, runs: 1 });
 });
 
+test("641 C1 a failure that isn't final stops no later block: one refused, the next lands, and the item is done", { skip }, async (t) => {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN,
+    dispatch: async (_, d) => {
+      h.api.over["comments/add"] = () => new Response("{}", { status: 400 });
+      await d.deliver({ text: "one" });
+      delete h.api.over["comments/add"];
+      await d.deliver({ text: "two" });
+    },
+  });
+  await h.until(() => ended(h), "the settle");
+  assert.deepEqual(outcome(h), { state: "done", reason: undefined, attempts: 1, posts: 2, runs: 1 });
+});
+
+test("641 C2 a thread that doesn't say whether it is closed is answered", { skip }, async (t) => {
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)], over: { closed: undefined } }) }, config: OPEN });
+  await h.until(() => ended(h), "the settle");
+  assert.deepEqual(outcome(h), { state: "done", reason: undefined, attempts: 1, posts: 1, runs: 1 });
+});
+
 test("641 C2 a thread already closed when its turn starts: the agent never runs, and nothing is posted", { skip }, async (t) => {
   const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)], over: { closed: true } }) }, config: OPEN });
   await h.until(() => ended(h), "the settle");

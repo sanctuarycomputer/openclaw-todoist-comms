@@ -21,6 +21,7 @@ export async function assertOwnersDm({ dms, owners, peer, signal }) {
  * `reply: true` is for a turn's reply only. Any other post has its id saved first (own-posts.js).
  * The id is made here, once per post: the client's own retries carry it, and Comms then keeps one message.
  * What is suppressed or cut is logged, so a message eaten by mistake can be found.
+ * @param {{ client: any, dms: any, owners: any, ownPosts: any, peer: string, text: string, reply?: boolean, signal?: AbortSignal }} p
  */
 export async function postToComms({ client, dms, owners, ownPosts, peer, text, reply, signal }) {
   if (isBareCronFailureAlert(text)) {
