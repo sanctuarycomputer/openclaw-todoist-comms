@@ -265,9 +265,12 @@ test("641 D4 an outbound send Comms didn't notify a person of: its id, one comme
   assert.deepEqual(answer, { messageId: s.api.commentAdds()[0].id });
   await soon(() => notTold(s.api).length > 0, "the alert");
   assert.match(notTold(s.api)[0], /Comms didn't notify Ben about the bot's post in “Plans”\./);
+  await s.send(`thread:${TPEER}`); // the same miss, held; its alert would go out before the next one's
+  dropping(s.api, [1000005, OWNER]);
   await s.send(`thread:${TPEER}`);
-  assert.equal(s.api.commentAdds().length, 2);
-  assert.equal(notTold(s.api).length, 1, "the same miss in the same thread within 6 hours");
+  await soon(() => notTold(s.api).some((a) => a.includes("User B")), "the other miss's alert");
+  assert.equal(s.api.commentAdds().length, 3);
+  assert.equal(notTold(s.api).length, 2, "the same miss in the same thread is held across sends for 6 hours");
 });
 
 test("641 D4 an alert that fails: the send still gives its id, and the failure is logged", { skip }, async (t) => {

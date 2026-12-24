@@ -29,8 +29,8 @@ test("A1 a thread mention is answered in its thread, to its author and the peopl
   assert.equal(sent[0].content, "hello");
   assert.deepEqual([sorted(sent[0].recipients), sent[0].groups], [[OWNER, 1000004], ["g1"]]);
   assert.ok(lines(h.api).includes("add ✅ comment cm0"), lines(h.api).join("\n"));
-  assert.equal(h.count("conversation_messages/add"), 0, "nothing in the owner's DM");
   assert.ok(!("reason" in h.threadItems()[0]), "641 D3 everyone told: no reason");
+  assert.equal(h.count("conversation_messages/add"), 0, "nothing in the owner's DM");
   assert.ok(!h.ownPosts().includes(sent[0].id), "a reply, so a restart's probe can find it (task-4 TG2)");
   assertNeverWide(h.api);
 });
