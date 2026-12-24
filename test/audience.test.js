@@ -52,6 +52,10 @@ test("cleanAudience: numbers only, no bot, no marker, no repeat; lists that aren
   assert.deepEqual(cleanAudience(undefined, String(BOT)), { recipients: [], groups: [] });
 });
 
+test("641 G1 a group whose name only looks like a marker, by case or a space, is a named group and is kept", () => {
+  assert.deepEqual(cleanAudience({ recipients: [OWNER], groups: ["everyone", " EVERYONE", "EVERYONE", "EVERYONE_IN_THREAD"] }, String(BOT)).groups, ["everyone", " EVERYONE"]);
+});
+
 test("outboundAudience: the channel's default recipients first, and only its recipients", () => {
   const channel = { use_default_recipients: true, default_recipients: [1000004, BOT], default_groups: ["g1"] };
   const thread = { creator: OWNER, recipients: [1000005], groups: ["g2"], participants: [1000006] };

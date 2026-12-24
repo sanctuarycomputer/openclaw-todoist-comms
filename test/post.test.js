@@ -313,10 +313,23 @@ test("N1 postToThread: only reply: true skips the own-posts list; an abort reach
   assert.equal(s.api.count("comments/add"), 1, "only the first post went out");
 });
 
-test("N1 the one addComment in src/ is postToThread's", () => {
+test("641 G1 postToThread sends a group whose name only looks like a marker as it was given", async () => {
+  const s = threadSetup();
+  await s.post({ audience: { recipients: [OWNER], groups: ["everyone", " EVERYONE"] } });
+  assert.deepEqual(s.api.commentAdds().map((c) => c.groups), [["everyone", " EVERYONE"]]);
+});
+
+test("641 T4 postToThread cleans the groups it is handed: no marker, each once", async () => {
+  const s = threadSetup();
+  await s.post({ audience: { recipients: [OWNER], groups: ["g1", "EVERYONE_IN_THREAD", "g1"] } });
+  assert.deepEqual(s.api.commentAdds().map((c) => c.groups), [["g1"]]);
+});
+
+test("N1 641 T7 the one addComment in src/, however it is reached, is postToThread's", () => {
   const dir = new URL("../src/", import.meta.url);
+  const code = (f) => readFileSync(new URL(f, dir), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "");
   const found = readdirSync(dir)
     .filter((f) => f.endsWith(".js"))
-    .flatMap((f) => (readFileSync(new URL(f, dir), "utf8").match(/\baddComment\(/g) ?? []).map(() => f));
+    .flatMap((f) => (code(f).match(/\baddComment\b/g) ?? []).map(() => f));
   assert.deepEqual(found, ["post.js"]);
 });

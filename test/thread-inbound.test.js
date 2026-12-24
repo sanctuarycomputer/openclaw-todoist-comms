@@ -463,7 +463,7 @@ test("M2 the producer and the consumer agree: a comment whose only mention is qu
   assert.equal(q.api.count("comments/add"), 0);
 });
 
-test("a DM posted while a thread read hangs is answered while it hangs: taken by the next DM cycle, one phase at a time (626)", { skip }, async (t) => {
+test("a DM posted while a thread read hangs is answered while it hangs: taken by the next DM cycle, one phase at a time (626; 641 T9)", { skip }, async (t) => {
   const h = await start(t, {
     threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: { groupPolicy: "open" }, threadPhaseMs: 60_000,
     over: { "threads/getone": (call) => new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(call.signal.reason), { once: true })) },

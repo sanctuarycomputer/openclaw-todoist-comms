@@ -192,6 +192,13 @@ test("B4 a cron recap to a thread posts nothing: the bot's comment there 10 minu
   }
 });
 
+test("641 T5 a thread recap's receipt is within the hour, as a DM's: the bot's comment of 61 minutes ago is none", { skip }, async (t) => {
+  const old = comment(0, { posted_ts: Math.floor(Date.now() / 1000) - 61 * 60 });
+  const s = setup(t, { threads: { [idOf(1)]: threadWith({ comments: [old] }) }, channels: { [channelOf(1)]: DEFAULTS }, section: OPEN });
+  assert.deepEqual(await s.send(`thread:${TPEER}`, RECAP), { messageId: undefined, suppressed: true });
+  assert.equal(s.api.count("comments/add"), 0);
+});
+
 test("B4 a recap that names the thread it posted to, by its peer, posts nothing there, as a DM's does (final-1b FB1)", { skip }, async (t) => {
   // A peer that starts with a letter, so no Twist thread number ("thread" and six digits) can match by accident.
   const peer = "a19b2f3a7c4d7e8fa1b2c3d4e5f60718";
@@ -215,6 +222,20 @@ test("B5 while threads are off (groupPolicy absent or disabled) a thread send is
       await assert.rejects(s.send(`thread:${TPEER}`, text), /threads are off/, JSON.stringify([section, text]));
       assert.deepEqual(s.api.calls, [], JSON.stringify([section, text]));
     }
+  }
+});
+
+test("641 B2 openclaw's restart notice to a thread: refused before any call while threads are off, one named-people comment once they are on", { skip }, async (t) => {
+  const NOTICE = "I'm continuing your interrupted request now (the gateway has just restarted).";
+  const threads = { [idOf(1)]: threadWith({ over: { recipients: [1000005], groups: ["EVERYONE"] } }) };
+  for (const to of [`thread:${TPEER}`, `todoist-comms:thread:${TPEER}`]) {
+    const off = setup(t, { threads, channels: { [channelOf(1)]: {} }, section: { groupPolicy: "disabled" } });
+    await assert.rejects(off.send(to, NOTICE), /threads are off/, to);
+    assert.deepEqual(off.api.calls, [], to);
+    const on = setup(t, { threads, channels: { [channelOf(1)]: {} }, section: OPEN });
+    await on.send(to, NOTICE);
+    assert.deepEqual(on.api.commentAdds().map((c) => [c.content, c.recipients, c.groups]), [[NOTICE, [1000005, OWNER], []]], to);
+    assertNeverWide(on.api);
   }
 });
 

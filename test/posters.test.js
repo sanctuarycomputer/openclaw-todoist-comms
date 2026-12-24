@@ -366,6 +366,10 @@ test("A6 probe of a thread reads its newest comments: a bot comment past the tur
   const holed = [...Array.from({ length: 40 }, (_, i) => ({ ...owner, id: `co${i}`, obj_index: i })).filter((c) => c.obj_index !== 11), bot(40)];
   const gap = await setup({ threads: { [idOf(1)]: threadWith({ comments: holed }) } });
   assert.equal(await gap.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 39 } })), true, "index 11 missing");
+  const twoHoles = await setup({ threads: { [idOf(1)]: threadWith({ comments: holed.filter((c) => c.obj_index !== 12) }) } });
+  assert.equal(await twoHoles.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 39 } })), true, "641 T1 indexes 11 and 12 missing: read on from where the page starts, not one further");
+  const second = await setup({ threads: { [idOf(1)]: threadWith({ comments: [bot(1)], last: 1 }) } });
+  assert.equal(await second.posters.probe(turn), true, "641 T2 the one comment left is where the page starts, and is read");
   const empty = await setup({ threads: { [idOf(1)]: threadWith() } });
   assert.equal(await empty.posters.probe(turn), false, "a thread with no comments: none read");
   assert.deepEqual(empty.api.paths(), ["threads/getone"]);

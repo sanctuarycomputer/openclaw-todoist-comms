@@ -34,6 +34,14 @@ test("A1 a thread mention is answered in its thread, to its author and the peopl
   assertNeverWide(h.api);
 });
 
+test("641 A1b the thread's own recipients, groups and participants are never told: only the trigger's author and the people it told", { skip }, async (t) => {
+  const over = { recipients: [1000005], groups: ["g9"], participants: [OWNER, BOT, 1000006] };
+  const h = await start(t, { threads: { [THREAD]: fresh({ over, comments: [comment(0, { recipients: [1000004], groups: [] })] }) }, config: OPEN });
+  await h.until(() => settled(h), "the answer");
+  assert.deepEqual(h.api.commentAdds().map((c) => [sorted(c.recipients), c.groups]), [[[OWNER, 1000004], []]]);
+  assertNeverWide(h.api);
+});
+
 test("A2 an EVERYONE trigger is answered to its author alone", { skip }, async (t) => {
   const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0, { recipients: [], groups: ["EVERYONE"] })] }) }, config: OPEN });
   await h.until(() => settled(h), "the answer");
