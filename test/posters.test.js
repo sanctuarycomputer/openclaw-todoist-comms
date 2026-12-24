@@ -366,10 +366,6 @@ test("A6 probe of a thread reads its newest comments: a bot comment past the tur
   const holed = [...Array.from({ length: 40 }, (_, i) => ({ ...owner, id: `co${i}`, obj_index: i })).filter((c) => c.obj_index !== 11), bot(40)];
   const gap = await setup({ threads: { [idOf(1)]: threadWith({ comments: holed }) } });
   assert.equal(await gap.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 39 } })), true, "index 11 missing");
-  const twoHoles = await setup({ threads: { [idOf(1)]: threadWith({ comments: holed.filter((c) => c.obj_index !== 12) }) } });
-  assert.equal(await twoHoles.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 39 } })), true, "641 T1 indexes 11 and 12 missing: read on from where the page starts, not one further");
-  const second = await setup({ threads: { [idOf(1)]: threadWith({ comments: [bot(1)], last: 1 }) } });
-  assert.equal(await second.posters.probe(turn), true, "641 T2 the one comment left is where the page starts, and is read");
   const empty = await setup({ threads: { [idOf(1)]: threadWith() } });
   assert.equal(await empty.posters.probe(turn), false, "a thread with no comments: none read");
   assert.deepEqual(empty.api.paths(), ["threads/getone"]);
@@ -377,4 +373,18 @@ test("A6 probe of a thread reads its newest comments: a bot comment past the tur
   const long = [...Array.from({ length: 40 }, (_, i) => ({ ...owner, id: `co${i}`, obj_index: i })), bot(40)];
   const deep = await setup({ threads: { [idOf(1)]: threadWith({ comments: long }) } });
   assert.equal(await deep.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 39 } })), true, "the newest page, not the first");
+});
+
+/** A comment at `i` in thread 1, the bot's. */
+const botComment = (i, over = {}) => ({ id: `cb${i}`, thread_id: idOf(1), obj_index: i, creator: BOT, creator_name: "User A", posted_ts: T0 / 1000 + i, content: "answer", system_message: null, deleted: false, ...over });
+
+test("641 T1 probe: with the newest page's first two rows gone, it reads on from where the page starts, not one further on", async () => {
+  const rows = Array.from({ length: 40 }, (_, i) => botComment(i, { id: `co${i}`, creator: OWNER, content: "a question" })).filter((c) => c.obj_index !== 11 && c.obj_index !== 12);
+  const s = await setup({ threads: { [idOf(1)]: threadWith({ comments: [...rows, botComment(40)] }) } });
+  assert.equal(await s.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 39 } })), true);
+});
+
+test("641 T2 probe: the one comment left, where the page starts, is read", async () => {
+  const s = await setup({ threads: { [idOf(1)]: threadWith({ comments: [botComment(1)], last: 1 }) } });
+  assert.equal(await s.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 0 } })), true);
 });
