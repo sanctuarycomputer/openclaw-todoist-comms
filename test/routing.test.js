@@ -538,6 +538,7 @@ test("641 W4 a recap that says it won't post twice is still a recap", () => {
     `Observations Digest delivered to thread ${p}, so not sent again.`,
     `Digest posted to thread:${p}. Nothing further was sent.`,
     `Digest posted to thread:${p}. I haven't posted it again.`,
+    `Understood. The digest was already delivered to thread ${p}, so there is nothing to do.`,
     `Understood. The digest was already delivered to thread ${p}, so it was not posted again.`,
   ]) assert.equal(isCronMetaRecap(text), true, text);
 });
@@ -565,6 +566,24 @@ test("641 W3 a note that something was not delivered is no recap: holding it bac
     (at) => `Run complete. The summary was not posted to ${at}.`,
     (at) => `Run complete. The summary couldn't be delivered to ${at}.`,
     (at) => `Understood. Nothing to add: ${at} is closed.`,
+    (at) => `Weekly review finished, but I couldn't post it to ${at}.`,
+    (at) => `Run complete, but I couldn’t post the summary to ${at}.`,
+    (at) => `Run complete. Delivery to ${at} failed.`,
+    (at) => `Run complete. Failure posting to ${at}.`,
+    (at) => `Run complete. Nothing was posted to ${at}.`,
+    (at) => `Run complete. No summary went to ${at}.`,
+    (at) => `Run complete. The summary has not been posted to ${at}.`,
+    (at) => `Run complete. The summary never reached ${at}.`,
+    (at) => `Run complete. I was unable to post to ${at}.`,
+    (at) => `Run complete. I cannot post to ${at}.`,
+    (at) => `Run complete. The post to ${at}: refused with a 403.`,
+    (at) => `Run complete. The post to ${at}: rejected with a 403.`,
+    // "Already" and "again" excuse a denial, not a failure.
+    (at) => `Run complete. The ${at} was already closed, so nothing was posted.`,
+    (at) => `Run complete. The post to ${at} failed again.`,
+    (at) => `Run complete. It was already late, so nothing went to ${at}.`,
+    // The price: a real recap that denies anything is posted, as noise.
+    (at) => `Digest delivered to ${at}. No new findings this week.`,
   ];
   for (const p of RECAP_PEERS) for (const at of [`thread:${p}`, `thread ${p}`, `conversation ${p}`]) for (const note of notes) assert.equal(isCronMetaRecap(note(at)), false, note(at));
 });
