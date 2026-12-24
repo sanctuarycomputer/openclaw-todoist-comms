@@ -179,6 +179,7 @@ test("own posts: the plugin's list sits in the state folder, beside the queue an
   const beside = names.map((n) => new URL(`../.state/${n}`, import.meta.url).pathname);
   // openclaw runs the plugin from a copy made anew at each boot, so nothing may be kept beside the code there.
   assert.deepEqual(pathsWith({ OPENCLAW_STATE_DIR: "/state" }), names.map((n) => `/state/comms-state/${n}`));
+  assert.deepEqual(pathsWith({ OPENCLAW_STATE_DIR: "/x/../state/" }), names.map((n) => `/state/comms-state/${n}`), "normalised");
   assert.deepEqual(pathsWith({}), beside, "off the box");
   assert.deepEqual(pathsWith({ OPENCLAW_STATE_DIR: "" }), beside, "empty is unset");
   const source = readFileSync(new URL("../src/channel.js", import.meta.url), "utf8");

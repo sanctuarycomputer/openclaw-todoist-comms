@@ -135,8 +135,8 @@ test("516: an unconfigured account is refused before the monitor starts", { skip
   await assert.rejects(within(start(ctx), "the unconfigured start with a refused folder"), /Todoist Comms is not configured for "default"/);
 });
 
-test("657: with OPENCLAW_STATE_DIR unset or empty, the start's state files are in the plugin's own .state, by absolute path", { skip }, async (t) => {
-  for (const value of [undefined, ""]) {
+for (const [what, value] of [["unset", undefined], ["empty", ""]]) {
+  test(`657: with OPENCLAW_STATE_DIR ${what}, the start's state files are in the plugin's own .state, by absolute path`, { skip }, async (t) => {
     withStateDir(t, value);
     const { ctx, ac } = ctxFor();
     const run = start(ctx);
@@ -146,15 +146,14 @@ test("657: with OPENCLAW_STATE_DIR unset or empty, the start's state files are i
     assert.deepEqual([queuePath, ownPostsPath, seen.cursorPaths.at(-1)], ["queue", "own-posts", "cursors"].map((n) => new URL(`../.state/${n}.json`, import.meta.url).pathname));
     ac.abort();
     await within(run, "the channel run after abort");
-  }
-});
+  });
+}
 
 for (const value of ["rel/state", "./state", "../state", ".", " ", "\t", " /state", "~/state"]) {
   test(`657: OPENCLAW_STATE_DIR ${JSON.stringify(value)} fails the start with an error that names it, before any state file is opened`, { skip }, async (t) => {
     withStateDir(t, value);
-    await assert.rejects(within(start(ctxFor().ctx), "the refused start"), (err) => {
-      assert.ok(err.message.startsWith(`todoist-comms: OPENCLAW_STATE_DIR is ${JSON.stringify(value)}, which is not an absolute path`), err.message);
-      return true;
+    await assert.rejects(within(start(ctxFor().ctx), "the refused start"), {
+      message: `todoist-comms: OPENCLAW_STATE_DIR is ${JSON.stringify(value)}, which is not an absolute path: set it to one, since the queue and the plugin's other state files are kept there`,
     });
     assert.deepEqual([seen.cursorPaths, seen.monitorCalls], [[], []]);
   });
