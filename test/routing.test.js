@@ -581,6 +581,14 @@ test("641 W3 a note that something was not delivered is no recap: holding it bac
     // "Already" and "again" excuse a denial, not a failure.
     (at) => `Run complete. The ${at} was already closed, so nothing was posted.`,
     (at) => `Run complete. The post to ${at} failed again.`,
+    (at) => `The digest was not posted to ${at}; I'll try again in an hour.`,
+    (at) => `Digest not sent to ${at}. Please run it again.`,
+    (at) => `Run complete. Tried again, but nothing was posted to ${at}.`,
+    (at) => `Run complete. The ${at} is closed.`,
+    (at) => `Run complete. Error posting to ${at}: 403 Forbidden.`,
+    (at) => `Run complete. Posting to ${at} timed out.`,
+    ...["denied", "forbidden", "blocked", "unsuccessful"].map((word) => (at) => `Run complete. The post to ${at} was ${word}.`),
+    ...["undelivered", "unsent"].map((word) => (at) => `Run complete. The digest for ${at} is ${word}.`),
     (at) => `Run complete. It was already late, so nothing went to ${at}.`,
     // The price: a real recap that denies anything is posted, as noise.
     (at) => `Digest delivered to ${at}. No new findings this week.`,
