@@ -9,7 +9,7 @@ import { createOwnPosts } from "../src/own-posts.js";
 import { fromPeer, toPeer } from "../comms-api/ids.js";
 import { skip, stubSdk } from "./sdk-stubs.js";
 import { BOT, DM, OPEN_CHANNEL, OWNER, PEER, STRANGER, channelOf, dmWith, fakeComms, idOf, peerOf, threadWith } from "./fake-comms.js";
-import { assertNeverWide } from "./thread-harness.js";
+import { assertNeverWide, dropping, notTold } from "./thread-harness.js";
 
 const outbound = stubSdk() ? await import("../src/outbound.js") : null;
 
@@ -26,12 +26,13 @@ after(() => {
 const RECAP = "Digest delivered to the owner's DM. Already posted to the Deliver To target.";
 const GETONE = "conversations/getone";
 
-function setup(t, { conversations = {}, section = {}, threads = {}, channels = {} } = {}) {
+function setup(t, { conversations = {}, section = {}, threads = {}, channels = {}, users, over } = {}) {
   const warned = t.mock.method(console, "warn", () => {});
-  const api = fakeComms({ conversations: { [DM.id]: { getone: DM, rows: [] }, ...conversations }, threads, channels });
+  const api = fakeComms({ conversations: { [DM.id]: { getone: DM, rows: [] }, ...conversations }, threads, channels, over, ...(users ? { users } : {}) });
+  const held = new Map(); // each case its own hold on repeated alerts (comms-plugin-641)
   const ownPostsPath = join(tempDir(), "own-posts.json");
   const cfg = { channels: { "todoist-comms": { token: "fake", workspaceId: 1000002, botUserId: BOT, dmPolicy: "allowlist", allowFrom: [String(OWNER)], defaultTo: `conv:${PEER}`, ...section } } };
-  const send = (to, text = "hello") => outbound.sendToComms({ cfg, to, text }, { fetchImpl: api.fetchImpl, ownPostsPath });
+  const send = (to, text = "hello") => outbound.sendToComms({ cfg, to, text }, { fetchImpl: api.fetchImpl, ownPostsPath, held });
   /** The ids a restart would find. */
   const recorded = (id) => {
     if (!existsSync(ownPostsPath)) return false;
@@ -128,7 +129,7 @@ test("send: a bare cron failure alert sends nothing", { skip }, async (t) => {
 test("send: sendText is one call of sendToComms, which by default keeps ids in the plugin's own file", () => {
   const source = readFileSync(new URL("../src/outbound.js", import.meta.url), "utf8");
   assert.match(source, /^ {4}sendText: \(\{ cfg, to, text \}\) => sendToComms\(\{ cfg, to, text \}\),$/m);
-  assert.match(source, /export async function sendToComms\(\{ cfg, to, text \}, \{ fetchImpl = fetch, ownPostsPath = OWN_POSTS_FILE \} = \{\}\)/);
+  assert.match(source, /export async function sendToComms\(\{ cfg, to, text \}, \{ fetchImpl = fetch, ownPostsPath = OWN_POSTS_FILE, held = HELD \} = \{\}\)/);
   assert.match(source, /import \{ OWN_POSTS_FILE \} from "\.\/paths\.js";/);
 });
 
@@ -247,4 +248,53 @@ test("B6 defaultTo and criticalTo stay conv: targets: a thread there is refused 
   assert.throws(() => criticalTarget({ criticalTo: `thread:${TPEER}` }, `conv:${PEER}`), /criticalTo must be a conv: target/);
   assert.throws(() => criticalTarget({ criticalTo: undefined }, `thread:${TPEER}`), /defaultTo must be a conv: target/);
   assert.deepEqual(criticalTarget({ criticalTo: `conv:${PEER}` }, `conv:${PEER}`), { kind: "conv", id: PEER });
+});
+
+// ---- comms-plugin-641: an outbound send Comms didn't tell everyone of
+
+const MISSED = { users: [{ id: OWNER, full_name: "User B" }, { id: 1000005, full_name: "Ben" }], channels: { [channelOf(1)]: {} }, section: OPEN };
+const missed = () => ({ [idOf(1)]: threadWith({ title: "Plans", over: { recipients: [1000005], groups: [] } }) });
+const soon = async (ok, what) => {
+  for (const from = Date.now(); !ok(); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() - from < 10_000, `${what} not within 10 s`);
+};
+
+test("641 D4 an outbound send Comms didn't notify a person of: its id, one comment, one alert to the ops target", { skip }, async (t) => {
+  const s = setup(t, { ...MISSED, threads: missed() });
+  dropping(s.api, [1000005]);
+  const answer = await s.send(`thread:${TPEER}`);
+  assert.deepEqual(answer, { messageId: s.api.commentAdds()[0].id });
+  await soon(() => notTold(s.api).length > 0, "the alert");
+  assert.match(notTold(s.api)[0], /Comms didn't notify Ben about the bot's post in “Plans”\./);
+  await s.send(`thread:${TPEER}`);
+  assert.equal(s.api.commentAdds().length, 2);
+  assert.equal(notTold(s.api).length, 1, "the same miss in the same thread within 6 hours");
+});
+
+test("641 D4 an alert that fails: the send still gives its id, and the failure is logged", { skip }, async (t) => {
+  const s = setup(t, { ...MISSED, threads: missed(), over: { "conversation_messages/add": () => new Response("", { status: 500 }) } });
+  dropping(s.api, [1000005]);
+  const { messageId } = await s.send(`thread:${TPEER}`);
+  assert.equal(messageId, s.api.commentAdds()[0].id);
+  await soon(() => s.warnings().some((w) => /alert delivery failed/.test(w)), "the failure's line");
+});
+
+test("641 D4 an alert that never ends: the send doesn't wait for it", { skip }, async (t) => {
+  let release;
+  const s = setup(t, { ...MISSED, threads: missed(), over: { "conversation_messages/add": () => new Promise((r) => { release = () => r(new Response("", { status: 500 })); }) } });
+  dropping(s.api, [1000005]);
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(() => r("still waiting after 2 s"), 2000); });
+  const sent = s.send(`thread:${TPEER}`);
+  const first = await Promise.race([sent, late]);
+  clearTimeout(timer);
+  await soon(() => release, "the alert's post");
+  release();
+  await sent;
+  assert.deepEqual(first, { messageId: s.api.commentAdds()[0].id });
+});
+
+test("641 D4 a suppressed send stays suppressed, with no alert", { skip }, async (t) => {
+  const s = setup(t, { ...MISSED, threads: missed() });
+  assert.deepEqual(await s.send(`thread:${TPEER}`, '⚠️ Cron job "x" failed: boom'), { messageId: undefined, suppressed: true });
+  assert.deepEqual(notTold(s.api), []);
 });

@@ -7,6 +7,7 @@ import { readNewest, readNewestComments } from "./pages.js";
 import { assertOwnersDm, postToComms, postToThread } from "./post.js";
 import { replyAudience } from "./audience.js";
 import { resolveOutboundTarget } from "./routing.js";
+import { createTeller } from "./untold.js";
 import { fromPeer } from "../comms-api/ids.js";
 
 
@@ -24,7 +25,7 @@ export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo
   const send = (peer, text, { reply }) => postToComms({ client, dms, owners, ownPosts, peer, text, reply });
   /** A comment on the item's thread, to `audience`: postToThread, the one thread post (comms-plugin-576). */
   const comment = (item, text, audience, { reply }) =>
-    postToThread({ client, ownPosts, policy, botUserId, threadId: item.threadId, text, audience, reply });
+    postToThread({ client, ownPosts, policy, botUserId, threadId: item.threadId, text, audience, reply, log });
   /** The newest messages of the owner's DM. Another conversation is refused, as a post to it would be. */
   const recent = async (peer, signal) => readNewest(client, await assertOwnersDm({ dms, owners, peer, signal }), signal);
 
@@ -48,14 +49,21 @@ export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo
     },
   });
 
+  /** In a thread, to its author alone. Comms not notifying them means nobody was told, so it fails (comms-plugin-641). */
+  const threadApology = async (item, text) => {
+    const posted = await comment(item, text, { recipients: [item.senderId], groups: [] }, { reply: false });
+    if (posted.dropped) throw new Error("todoist-comms: Comms didn't notify the author");
+    return posted;
+  };
+
   return {
     alert,
     critical,
+    /** Tells the owner whom Comms didn't notify of a turn's answer (untold.js). Never rejects. */
+    tellOwner: createTeller({ client, alert, log, now }),
     /** Tells the sender, in place, that their message won't be answered: in a thread, to its author alone. */
     apology: (item, text) =>
-      item.kind === "thread"
-        ? comment(item, text, { recipients: [item.senderId], groups: [] }, { reply: false })
-        : send(item.conversationId, text, { reply: false }),
+      item.kind === "thread" ? threadApology(item, text) : send(item.conversationId, text, { reply: false }),
     /** A turn's answer. */
     reply: (peer, text) => send(peer, text, { reply: true }),
     /** Whom a thread turn's answer tells (audience.js replyAudience, with the SDK's own rule): worked out once a turn. */

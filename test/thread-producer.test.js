@@ -941,7 +941,6 @@ test("A7 a thread item carries the comment's recipients and groups, the opening 
   });
 });
 
-
 test("641 T6 a queued item keeps its own copy of the trigger's lists: a later change to the row read from Comms doesn't reach it", async () => {
   const s = await setup({ [idOf(1)]: threadWith({ comments: [comment(1, 0, { content: `${MENTION} hi`, recipients: [1000004], groups: ["g1"] })] }) });
   let rows;

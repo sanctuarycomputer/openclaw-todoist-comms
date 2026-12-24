@@ -375,7 +375,7 @@ test("A6 probe of a thread reads its newest comments: a bot comment past the tur
   assert.equal(await deep.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 39 } })), true, "the newest page, not the first");
 });
 
-/** A comment at `i` in thread 1, the bot's. */
+/** A comment at `i` in thread 1: the bot's answer, unless `over` says otherwise. */
 const botComment = (i, over = {}) => ({ id: `cb${i}`, thread_id: idOf(1), obj_index: i, creator: BOT, creator_name: "User A", posted_ts: T0 / 1000 + i, content: "answer", system_message: null, deleted: false, ...over });
 
 test("641 T1 probe: with the newest page's first two rows gone, it reads on from where the page starts, not one further on", async () => {

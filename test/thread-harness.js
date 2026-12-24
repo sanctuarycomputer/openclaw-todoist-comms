@@ -36,6 +36,24 @@ export const comment = (i, over = {}) => ({
   id: `cm${i}`, thread_id: THREAD, obj_index: i, creator: OWNER, creator_name: "User B",
   posted_ts: T0 / 1000 - 5, content: `${MENTION} hello`, attachments: [], system_message: null, deleted: false, ...over,
 });
+/** 540's recorded comments/add answer: every key the SDK reads a comment with. */
+const ADDED = JSON.parse(readFileSync(new URL("../comms-api/fixtures/540/add-first.json", import.meta.url), "utf8")).response.body;
+/**
+ * comments/add answered as 639 recorded: 200, whom Comms can't tell left out of the answer (comms-plugin-641). `drop`:
+ * people and groups, or `(n) => those` of the nth post from 0.
+ */
+export function dropping(api, drop) {
+  let posts = 0;
+  api.over["comments/add"] = ({ body: { recipients, groups, id, thread_id, content } }) => {
+    const gone = typeof drop === "function" ? drop(posts++) : drop;
+    const { comments } = api.threads[thread_id];
+    const row = { ...structuredClone(ADDED), obj_index: 1 + comments.length, posted_ts: T0 / 1000, id, thread_id, creator: BOT, creator_name: "User A", content, recipients: recipients.filter((r) => !gone.includes(r)), groups: groups.filter((g) => !gone.includes(g)) };
+    comments.push(row);
+    return row;
+  };
+}
+/** The alerts that Comms didn't notify somebody a thread post named (src/untold.js). */
+export const notTold = (api) => api.posts().map((p) => p.content).filter((c) => c.includes("Comms didn't notify"));
 export const fresh = (over = {}) => threadWith({ title: "Plans", content: "the opening post", posted_ts: T0 / 1000 - 60, ...over });
 export const SECTION = { token: "fake", workspaceId: 1000002, botUserId: String(BOT), dmPolicy: "allowlist", allowFrom: [String(OWNER)], defaultTo: `conv:${PEER}`, pollIntervalMs: 20 };
 
@@ -44,15 +62,16 @@ export const SECTION = { token: "fake", workspaceId: 1000002, botUserId: String(
  * a new object, as openclaw does. `dispatch(ctx, delivery)` is the agent's turn (default: it answers "hello"). `queue`, items
  * by id, is the queue file as the monitor finds it at boot. `sweepFirst` holds every DM poll after the first, and so every
  * tick, until the first thread sweep has sent its mark: for a case about the sweep's own order (comms-plugin-626).
+ * `users` replaces the fake's workspace users.
  */
-export async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, threadPhaseGraceMs, loadSdk, at = {}, statusSink, queue, sweepFirst = false } = {}) {
+export async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, threadPhaseGraceMs, loadSdk, at = {}, statusSink, queue, sweepFirst = false, users } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "commsti-"));
   // `queue`: items by id, on disk before the monitor starts, as a process that died left them (src/queue.js's shape).
   if (queue) writeFileSync(join(dir, "queue.json"), JSON.stringify({ items: queue, tombstones: [] }));
   const clock = { t: T0 };
   const now = () => clock.t;
   // The owner's DM, with no unread message: its last index matches its rows, so its sweep reports nothing.
-  const api = fakeComms({ conversations: { [DM.id]: { getone: { ...DM, last_obj_index: -1 }, rows: [] }, ...conversations }, threads, now, fail, over });
+  const api = fakeComms({ conversations: { [DM.id]: { getone: { ...DM, last_obj_index: -1 }, rows: [] }, ...conversations }, threads, now, fail, over, ...(users ? { users } : {}) });
   if (sweepFirst) {
     let lists = 0;
     api.over["conversations/get_unread"] = async () => {

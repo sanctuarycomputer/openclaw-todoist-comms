@@ -1,6 +1,6 @@
 // The one way the plugin posts a message to Comms: postToComms to a DM, postToThread to a thread. No openclaw SDK import.
 import { fromPeer, newPostId } from "../comms-api/ids.js";
-import { cleanAudience } from "./audience.js";
+import { cleanAudience, droppedFrom } from "./audience.js";
 import { isBareCronFailureAlert, stripPreHeaderNarration } from "./routing.js";
 
 /** The API's id of a peer's conversation, or a throw unless it is the bot's DM with someone in allowFrom. */
@@ -59,7 +59,8 @@ export function assertThreadsOn(policy) {
 }
 
 /**
- * Comment `text` on a thread (a peer) → `{ messageId }`, or `{ messageId: undefined, suppressed: true }` for the bare
+ * Comment `text` on a thread (a peer) → `{ messageId }`, with `dropped` when Comms didn't notify everyone it names
+ * (audience.js droppedFrom, comms-plugin-641), or `{ messageId: undefined, suppressed: true }` for the bare
  * cron failure alert. The plugin's one `addComment` (comms-plugin-576). Refused, with nothing sent or recorded:
  * - while threads are off: `policy()`, read at the call, is anything but "open" or "allowlist" (a policy that throws,
  *   or none, is off: a post fails safe);
@@ -69,7 +70,7 @@ export function assertThreadsOn(policy) {
  * @param {{ client: any, ownPosts: any, policy: () => string, botUserId: string|number, threadId: string, text: string,
  *   audience: any, reply?: boolean, signal?: AbortSignal }} p
  */
-export async function postToThread({ client, ownPosts, policy, botUserId, threadId, text, audience, reply, signal }) {
+export async function postToThread({ client, ownPosts, policy, botUserId, threadId, text, audience, reply, signal, log = (m) => console.warn(`[todoist-comms] ${m}`) }) {
   assertThreadsOn(policy);
   const told = cleanAudience(audience, botUserId);
   if (told.recipients.length === 0) throw new TypeError("todoist-comms: a thread post needs a person to notify: nothing was sent");
@@ -87,5 +88,9 @@ export async function postToThread({ client, ownPosts, policy, botUserId, thread
   // The client has checked the answer is this comment, at this thread; an answer without its index (a 2xx with no
   // comment, which the client gives back as the post sent) shows nothing landed, as a DM's (spec Design 2).
   if (!Number.isInteger(answer?.obj_index)) throw new Error(`todoist-comms: Comms didn't confirm the post to thread:${threadId}`);
-  return { messageId: id };
+  // It has landed, so whom Comms left out is said and handed back, never thrown: a retry would be a second comment.
+  const dropped = droppedFrom(told, answer);
+  if (!dropped) return { messageId: id };
+  log(`Comms didn't notify everyone comment ${id} on thread:${threadId} named: people [${dropped.recipients.join(", ")}], groups [${dropped.groups.join(", ")}]`);
+  return { messageId: id, dropped };
 }

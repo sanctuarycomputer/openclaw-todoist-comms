@@ -925,3 +925,15 @@ test("C25 a dead letter's alert says they were told only when the apology landed
   }
   assert.match(deadLetterAlertText(baseItem("conv-msg:d3"), 6, "boom"), /they were told/, "told unless said otherwise");
 });
+
+test("641 a turn that gives a reason is done with it, and ✅; one that gives none is done without a reason", async () => {
+  const told = await harness({ items: [baseItem("conv-msg:1")], runTurn: async () => ({ reason: "not-told" }) });
+  await drain(told.consumer);
+  const { state, reason } = told.queue.get("conv-msg:1");
+  assert.deepEqual({ state, reason }, { state: "done", reason: "not-told" });
+  assert.ok(told.calls.reacts.some(([, verb, emoji]) => verb === "add" && emoji === "✅"));
+  const plain = await harness({ items: [baseItem("conv-msg:1")], runTurn: async () => undefined });
+  await drain(plain.consumer);
+  assert.equal(plain.queue.get("conv-msg:1").state, "done");
+  assert.ok(!("reason" in plain.queue.get("conv-msg:1")));
+});

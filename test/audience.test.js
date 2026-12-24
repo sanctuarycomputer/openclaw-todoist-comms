@@ -2,7 +2,7 @@ import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createCommsClient } from "../comms-api/client.js";
-import { cleanAudience, outboundAudience, replyAudience } from "../src/audience.js";
+import { cleanAudience, droppedFrom, outboundAudience, replyAudience } from "../src/audience.js";
 import { BOT, OWNER } from "./fake-comms.js";
 
 // comms-plugin-576: who a thread post tells. A reply's audience comes from the trigger through the SDK's own rule, an
@@ -54,6 +54,16 @@ test("cleanAudience: numbers only, no bot, no marker, no repeat; lists that aren
 
 test("641 G1 a group whose name only looks like a marker, by case or a space, is a named group and is kept", () => {
   assert.deepEqual(cleanAudience({ recipients: [OWNER], groups: ["everyone", " EVERYONE", "EVERYONE", "EVERYONE_IN_THREAD"] }, String(BOT)).groups, ["everyone", " EVERYONE"]);
+});
+
+test("641 D3 droppedFrom: whom the answer leaves out; nobody for the same names in another order, or an answer without lists", () => {
+  const told = { recipients: [1, 2], groups: ["a"] };
+  assert.equal(droppedFrom(told, { recipients: [2, 1], groups: ["a"] }), null, "another order");
+  assert.equal(droppedFrom(told, {}), null, "no lists");
+  assert.equal(droppedFrom(told, undefined), null, "no answer");
+  assert.equal(droppedFrom(told, { recipients: null, groups: "a" }), null, "lists that aren't lists");
+  assert.deepEqual(droppedFrom(told, { recipients: [2], groups: [] }), { recipients: [1], groups: ["a"] });
+  assert.deepEqual(droppedFrom(told, { recipients: [1, 2], groups: [] }), { recipients: [], groups: ["a"] }, "a group alone");
 });
 
 test("outboundAudience: the channel's default recipients first, and only its recipients", () => {

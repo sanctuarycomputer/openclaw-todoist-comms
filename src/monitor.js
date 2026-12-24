@@ -22,6 +22,7 @@ import { botIdOf, createDms, ownersOf, postableTo, startNotes } from "./dms.js";
 import { createDmReports } from "./dm-reports.js";
 import { createOwnPosts } from "./own-posts.js";
 import { createPosters } from "./posters.js";
+import { mergeDropped } from "./untold.js";
 import { readCommentsForward, readNewest } from "./pages.js";
 import { createBotSenders } from "./bot-senders.js";
 import { createMuteList, muteFilePath } from "./mutes.js";
@@ -155,7 +156,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
       return "disabled";
     }
   };
-  const { alert, critical, apology, reply, react, probe, threadAudience, threadReply } = createPosters({ client, dms, owners: postableTo(account.config), ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal, policy: livePolicy });
+  const { alert, critical, apology, reply, react, probe, threadAudience, threadReply, tellOwner } = createPosters({ client, dms, owners: postableTo(account.config), ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal, policy: livePolicy });
   const reports = createDmReports({ alert, owners, botSenders, log, now });
   // Monitor-lived: a restart resets the windows (at most one more window of turns); the
   // mutes it writes persist in the file.
@@ -240,7 +241,8 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
    * A thread's turn (comms-plugin-576): whom its answer tells, worked out once before the agent runs; the thread (its
    * title, and its opening post as the transcript's first row), and for a comment the comments before it. Each block of
    * the answer is one comment to that audience (posters.js threadReply); a turn with nothing delivered is retried, as a
-   * DM's (turnDeliveryVerdict).
+   * DM's (turnDeliveryVerdict). An answer that landed but that Comms didn't notify everyone of is never retried: the
+   * owner gets one alert for the turn, and the item is done as "not-told" (comms-plugin-641).
    */
   async function runThreadTurn(item, { commandAuthorized }) {
     const audience = await threadAudience(item);
@@ -268,12 +270,17 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     const message = toThreadMessage(item, thread, transcript);
     log(`dispatching ${message.kind} ${message.peerId} from ${message.senderName}`);
     const deliveries = [];
+    const drops = [];
     await handleCommsInbound({
       message,
       account: live,
       cfg: core.config.current() ?? cfg,
       runtime,
-      reply: (_conversationId, text) => threadReply(item, audience, text),
+      reply: async (_conversationId, text) => {
+        const { dropped, ...posted } = await threadReply(item, audience, text);
+        if (dropped) drops.push(dropped);
+        return posted;
+      },
       statusSink,
       verdict: { admit: true, admission: "dispatch", commandAuthorized },
       onDelivery: (outcome) => deliveries.push(outcome),
@@ -281,6 +288,10 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     const { retry } = turnDeliveryVerdict(deliveries);
     if (retry === "incomplete-turn") throw new Error("incomplete-turn fallback suppressed — retrying");
     if (retry === "delivery-failed") throw new Error("reply delivery to Comms failed — retrying");
+    const dropped = mergeDropped(drops);
+    if (!dropped) return;
+    await tellOwner({ peer: item.threadId, title: thread?.title, dropped });
+    return { reason: "not-told" };
   }
 
   const runTurn = async (item, { commandAuthorized }) => {

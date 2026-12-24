@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { skip } from "./sdk-stubs.js";
 import { BOT, OWNER } from "./fake-comms.js";
-import { CHANNEL_PEER, MENTION, T0, THREAD, TPEER, assertNeverWide, comment, fresh, lines, start } from "./thread-harness.js";
+import { CHANNEL_PEER, MENTION, T0, THREAD, TPEER, assertNeverWide, comment, dropping, fresh, lines, notTold, start } from "./thread-harness.js";
 
 const OPEN = { groupPolicy: "open" };
 const APOLOGY = "I hit an error answering this and have exhausted retries — it's been flagged for review.";
@@ -30,6 +30,7 @@ test("A1 a thread mention is answered in its thread, to its author and the peopl
   assert.deepEqual([sorted(sent[0].recipients), sent[0].groups], [[OWNER, 1000004], ["g1"]]);
   assert.ok(lines(h.api).includes("add ✅ comment cm0"), lines(h.api).join("\n"));
   assert.equal(h.count("conversation_messages/add"), 0, "nothing in the owner's DM");
+  assert.ok(!("reason" in h.threadItems()[0]), "641 D3 everyone told: no reason");
   assert.ok(!h.ownPosts().includes(sent[0].id), "a reply, so a restart's probe can find it (task-4 TG2)");
   assertNeverWide(h.api);
 });
@@ -220,4 +221,72 @@ test("A9 a trigger with no person to tell is skipped before the agent runs: no d
   assert.equal(h.contexts.length, 0);
   assert.deepEqual(h.api.commentAdds(), []);
   assert.deepEqual([h.count("threads/getone"), h.count("comments/get")], [0, 0], "skipped before the thread is read");
+});
+
+// ---- comms-plugin-641: Comms answers 200 to a post that names somebody it can't notify, and leaves the name out (639)
+
+const [OTHER, AWAY] = [1000004, 1000005];
+const USERS = [[OWNER, "User B"], [BOT, "User A"], [OTHER, "Ada"], [AWAY, "Ben"]].map(([id, full_name]) => ({ id, full_name, is_agent: id === BOT }));
+/** A turn whose answer's blocks are `texts`, asked by a comment that told `told`, with `drop` left out of Comms' answers. */
+async function untold(t, told, drop, texts = ["one"]) {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0, { recipients: [], groups: [], ...told })] }) }, config: OPEN, users: USERS,
+    dispatch: async (_, d) => { dropping(h.api, drop); for (const text of texts) await d.deliver({ text }); },
+  });
+  await h.until(() => ["done", "failed", "skipped"].includes(h.threadItems()[0]?.state) || h.threadItems()[0]?.attempts > 1, "the settle");
+  return h;
+}
+const outcome = (h) => { const [{ state, reason, attempts }] = h.threadItems(); return { state, reason, attempts, posts: h.api.commentAdds().length, runs: h.contexts.length }; };
+
+test("641 D1 an answer Comms told nobody of lands once, is done as not-told, and the owner is alerted once, by name", { skip }, async (t) => {
+  const h = await untold(t, { recipients: [AWAY] }, [OWNER, AWAY], ["one", "two"]);
+  assert.deepEqual(outcome(h), { state: "done", reason: "not-told", attempts: 1, posts: 2, runs: 1 });
+  assert.equal(notTold(h.api).length, 1, "one alert for the turn");
+  assert.match(notTold(h.api)[0], /Comms didn't notify (User B and Ben|Ben and User B) about the bot's post in “Plans”\./);
+  assert.ok(lines(h.api).includes("add ✅ comment cm0"));
+  assertNeverWide(h.api);
+});
+
+test("641 D1b blocks that miss different people are one alert, which names each once", { skip }, async (t) => {
+  const h = await untold(t, { recipients: [OTHER, AWAY] }, (n) => [[AWAY], [OTHER], [AWAY]][n], ["one", "two", "three"]);
+  assert.equal(outcome(h).reason, "not-told");
+  assert.equal(notTold(h.api).length, 1);
+  assert.match(notTold(h.api)[0], /didn't notify Ben and Ada about/);
+  assert.equal(h.logs.filter((l) => l.includes(`thread:${TPEER}`) && l.includes("didn't notify")).length, 3, "each block's drop is logged as it lands");
+});
+
+test("641 D2 a post that told some names only whom it missed: a person", { skip }, async (t) => {
+  const h = await untold(t, { recipients: [OTHER, AWAY] }, [AWAY]);
+  assert.deepEqual(outcome(h), { state: "done", reason: "not-told", attempts: 1, posts: 1, runs: 1 });
+  assert.equal(notTold(h.api).length, 1);
+  assert.match(notTold(h.api)[0], /didn't notify Ben about/);
+  assert.doesNotMatch(notTold(h.api)[0], /Ada|User B/);
+});
+
+test("641 D2 a post that told some names only whom it missed: a group", { skip }, async (t) => {
+  const h = await untold(t, { recipients: [OTHER], groups: ["everyone"] }, ["everyone"]);
+  assert.equal(outcome(h).reason, "not-told");
+  assert.equal(notTold(h.api).length, 1);
+  assert.match(notTold(h.api)[0], /didn't notify 1 group about/);
+});
+
+test("641 D2 a drop, then a dispatch that fails: the drop is still logged", { skip }, async (t) => {
+  let h;
+  h = await start(t, {
+    threads: { [THREAD]: fresh({ comments: [comment(0, { recipients: [AWAY] })] }) }, config: OPEN, users: USERS,
+    dispatch: async (_, d) => { dropping(h.api, [AWAY]); await d.deliver({ text: "one" }); throw new Error("the agent failed"); },
+  });
+  await h.until(() => h.threadItems()[0]?.attempts >= 1 && h.threadItems()[0].state === "queued", "the retry");
+  assert.equal(h.logs.filter((l) => l.includes(`didn't notify`) && l.includes(String(AWAY))).length, 1, h.logs.join("\n"));
+});
+
+test("641 D5 an apology whose author Comms didn't notify is not called told, and is no alert of its own", { skip }, async (t) => {
+  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0)] }) }, config: OPEN, users: USERS, dispatch: async () => { throw new Error("the agent failed"); } });
+  dropping(h.api, [OWNER]);
+  await h.ladder();
+  await h.until(() => h.deadLetters().length >= 1, "the dead-letter alert");
+  assert.match(h.deadLetters()[0].content, /nobody has told them/);
+  assert.deepEqual(notTold(h.api), []);
+  assert.ok(h.logs.some((l) => l.includes("didn't notify") && l.includes(String(OWNER))), h.logs.join("\n"));
 });
