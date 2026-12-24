@@ -122,7 +122,7 @@ test("507: a message with text and a file keeps its text as the body, unchanged"
 test("652: a DM's route, session store and envelope are what the deprecated call built", { skip }, async (t) => {
   const plain = globalThis.builderOf652;
   t.after(() => { globalThis.builderOf652 = plain; });
-  const cfg = { session: { store: "/stores/{agentId}/sessions.json", dmScope: "per-channel-peer" }, bindings: [] }; // bindings: openclaw routes by more than `session`
+  const cfg = { session: { store: "/stores/{agentId}/sessions.json", dmScope: "per-channel-peer" } };
   const route = { agentId: "helper", sessionKey: "agent:helper:todoist-comms:direct:dm:01a26df1bf15742eb486521d76ee92f7", accountId: "work" };
   const asked = [];
   let prepared = false;
@@ -154,6 +154,8 @@ test("652: a DM's route, session store and envelope are what the deprecated call
     // These four and no more: openclaw's formatter also takes a previousTimestamp and envelope options, which the old call never passed.
     ["format", { channel: "Todoist Comms", from: "User A", timestamp: Date.UTC(2026, 11, 23, 15), body: forAgent }],
   ]);
+  // The config itself, not a copy with a part left out: openclaw routes by more than `session`.
+  for (const [name, p] of asked) if (name === "route" || name === "envelope") assert.equal(p.cfg, cfg, `${name}: the config whole`);
   const { agentId, routeSessionKey, storePath, ctxPayload } = captured;
   assert.deepEqual({ agentId, routeSessionKey, storePath }, { agentId: "helper", routeSessionKey: "agent:helper:todoist-comms:direct:dm:01a26df1bf15742eb486521d76ee92f7", storePath: "/stores/helper/sessions.json" });
   const { SessionKey, AccountId, Body, BodyForAgent, RawBody } = ctxPayload;
