@@ -33,7 +33,7 @@ export async function sendToComms({ cfg, to, text }, { fetchImpl = fetch, ownPos
   const log = (m) => console.warn(`[todoist-comms] ${m}`);
   const client = createCommsClient({ token, workspaceId, fetchImpl });
   if (kind === "thread") return sendToThread({ account, client, log, peer, text, ownPostsPath, held });
-  const dms = createDms({ client, botUserId, log });
+  const dms = createDms({ client, botUserId, workspaceId, log });
   const owners = postableTo(account.config);
 
   if (isCronMetaRecap(text)) {
@@ -56,7 +56,7 @@ export async function sendToComms({ cfg, to, text }, { fetchImpl = fetch, ownPos
 async function sendToThread({ account, client, log, peer, text, ownPostsPath, held }) {
   const policy = () => groupPolicyOf(account);
   assertThreadsOn(policy);
-  const { botUserId } = account;
+  const { botUserId, workspaceId } = account;
   if (isCronMetaRecap(text)) {
     const prior = await findRecentSelfPost(client, { peer, kind: "thread", botUserId });
     log(`suppressed cron meta-recap to thread:${peer} (${prior ? `deliverable already tool-posted as ${prior.messageId}` : "no recent bot post found — claim unverified, run reported not-delivered"}): ${String(text).slice(0, 160)}`);
@@ -80,7 +80,7 @@ async function sendToThread({ account, client, log, peer, text, ownPostsPath, he
   const ownPosts = createOwnPosts({ path: ownPostsPath });
   const { dropped, ...sent } = await postToThread({ client, ownPosts, policy, botUserId, threadId: peer, text, audience, reply: false, log });
   if (dropped) {
-    const dms = createDms({ client, botUserId, log });
+    const dms = createDms({ client, botUserId, workspaceId, log });
     const alert = createOpsAlert({
       target: () => resolveOutboundTarget(null, account.defaultTo),
       readRecent: async () => [], // never asked: the teller keeps its own hold

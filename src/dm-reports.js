@@ -1,6 +1,6 @@
 // Reports about a DM whose messages can't be read: out of order, a stall, or a gap (see pages.js and producer.js).
-// Each is logged every time. Only a DM with someone in allowFrom is also reported to the ops target: nobody else's
-// messages would be answered. Built once per monitor, so its memory outlives the producer, which is made per poll.
+// Each is logged every time. Only a DM with someone the bot answers is also reported, and only to the ops target: nobody
+// else's messages would be answered, nor a bot's. Built once per monitor, so its memory outlives the producer, which is made per poll.
 import { ALERT_HEADER, INCIDENT_REPEAT_MS } from "./consumer.js";
 
 const RETRY_MS = 10 * 60_000; // after a post that failed
@@ -18,8 +18,8 @@ const TEXTS = {
 /**
  * @param {object} deps
  * @param {ReturnType<typeof import("./ops-alert.js").createOpsAlert>} deps.alert
- * @param {Set<string>} deps.owners who the bot answers (dms.js ownersOf)
- * @param {ReturnType<typeof import("./bot-senders.js").createBotSenders>} deps.botSenders names people
+ * @param {{ has: (id: string) => boolean }} deps.owners who the bot answers (dms.js ownersOf)
+ * @param {ReturnType<typeof import("./bot-senders.js").createBotSenders>} deps.botSenders names people, and says who is a bot
  */
 export function createDmReports({ alert, owners, botSenders, log, now = Date.now }) {
   const last = new Map(); // `<kind> <peer>` -> { at, waitMs }: no new report of it before then
@@ -42,6 +42,8 @@ export function createDmReports({ alert, owners, botSenders, log, now = Date.now
     async report({ kind, peer, other, from, to }) {
       log(`conv:${peer}: ${kind === "gap" ? `messages ${from} to ${to} are gone (gap)` : kind === "stall" ? "Comms has newer messages but sent none (stall)" : "a page came out of order"}`);
       if (!owners.has(String(other))) return;
+      await botSenders.prime([other]);
+      if (botSenders.isBot(other)) return;
       if (kind === "gap") return postGap({ kind, other, from, to });
 
       const key = `${kind} ${peer}`;

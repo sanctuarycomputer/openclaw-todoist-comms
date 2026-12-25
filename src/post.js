@@ -3,7 +3,7 @@ import { fromPeer, newPostId } from "../comms-api/ids.js";
 import { cleanAudience, droppedFrom } from "./audience.js";
 import { isBareCronFailureAlert, stripMentionMarkup, stripPreHeaderNarration } from "./routing.js";
 
-/** The API's id of a peer's conversation, or a throw unless it is the bot's DM with someone in allowFrom. */
+/** The API's id of a peer's conversation, or a throw unless it is the bot's DM with one of `owners` (dms.js postableTo, or answerableTo for an answer). */
 export async function assertOwnersDm({ dms, owners, peer, signal }) {
   const conversationId = fromPeer(peer);
   const { dm, other, why } = await dms.check(conversationId, signal);

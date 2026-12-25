@@ -12,7 +12,7 @@ import { createConsumer } from "../src/consumer.js";
 import { createQueueStore } from "../src/queue.js";
 import { stripMentionMarkup } from "../src/routing.js";
 import { isPostId, toPeer } from "../comms-api/ids.js";
-import { BOT, DM, OPEN_CHANNEL, OWNER, PEER, STRANGER, dmWith, fakeComms, idOf, threadWith } from "./fake-comms.js";
+import { BOT, DM, OPEN_CHANNEL, OWNER, PEER, STRANGER, dmWith, fakeComms, idOf, threadWith, WORKSPACE } from "./fake-comms.js";
 
 const tempDirs = [];
 const tempDir = () => {
@@ -34,7 +34,7 @@ function setup({ conversations = {}, fail, over, ownPosts, owners = OWNERS, path
   const api = fakeComms({ conversations: { [DM.id]: { getone: DM, rows: [] }, ...conversations }, fail, over });
   const logs = [];
   const log = (m) => logs.push(m);
-  const dms = createDms({ client: api.client, botUserId: String(BOT), log });
+  const dms = createDms({ client: api.client, workspaceId: WORKSPACE, botUserId: String(BOT), log });
   ownPosts ??= createOwnPosts({ path, now: Date.now, log });
   const post = (opts = {}) => postToComms({ client: api.client, dms, owners, ownPosts, peer: PEER, text: "hello", reply: true, ...opts });
   return { api, logs, dms, owners, ownPosts, path, post };

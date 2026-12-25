@@ -14,7 +14,7 @@ import { createOpsAlert } from "../src/ops-alert.js";
 import { createDmReports } from "../src/dm-reports.js";
 import { createDms, ownersOf } from "../src/dms.js";
 import { ALERT_HEADER } from "../src/consumer.js";
-import { fakeComms, dmWith, DM, PEER, OWNER, BOT, STRANGER } from "./fake-comms.js";
+import { fakeComms, dmWith, DM, PEER, OWNER, BOT, STRANGER, WORKSPACE } from "./fake-comms.js";
 
 const tempDirs = [];
 after(() => { for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true }); });
@@ -32,22 +32,22 @@ const TEXT = {
 };
 
 /** `posts` is the ops target: what went out, as the recent read returns it (or throws, with `recentFails`). */
-async function setup({ other = OWNER, recentFails = false, fail, allowBots } = {}) {
+async function setup({ other = OWNER, recentFails = false, fail, allowBots, users, botUserIds, section = { allowFrom: [String(OWNER)] } } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "commsr-"));
   tempDirs.push(dir);
   const s = { clock: { t: NOW }, logs: [], posts: [], attempts: 0, recentFails, postFails: false };
   const log = (m) => s.logs.push(m);
   const now = () => s.clock.t;
   s.conversation = dmWith(other, [row(0, { creator: other })]);
-  s.api = fakeComms({ conversations: { [DM.id]: s.conversation }, fail });
+  s.api = fakeComms({ conversations: { [DM.id]: s.conversation }, fail, ...(users ? { users } : {}) });
   const queue = createQueueStore(join(dir, "queue.json"));
   s.cursors = createCursorStore(join(dir, "cursors.json"));
   await queue.load();
   await s.cursors.load();
-  const owners = ownersOf({ allowFrom: [String(OWNER)] });
+  const owners = ownersOf(section);
   /** What one monitor builds once: the alert, the bot filter, the reports and the gate. */
   s.restart = () => {
-    const botSenders = createBotSenders({ client: s.api.client, log, now, env: {}, allowBots });
+    const botSenders = createBotSenders({ client: s.api.client, log, now, env: {}, allowBots, botUserIds });
     s.alert = createOpsAlert({
       target: () => ({ kind: "conv", id: "ops" }),
       readRecent: async () => { if (s.recentFails) throw new Error("recent read down"); return s.posts; },
@@ -55,7 +55,7 @@ async function setup({ other = OWNER, recentFails = false, fail, allowBots } = {
       botUserId: BOT, log, now,
     });
     s.reports = createDmReports({ alert: s.alert, owners, botSenders, log, now });
-    const dms = createDms({ client: s.api.client, botUserId: BOT, log, now });
+    const dms = createDms({ client: s.api.client, workspaceId: WORKSPACE, botUserId: BOT, log, now });
     s.poll = () => createProducer({
       client: s.api.client, queue, cursors: s.cursors, botUserId: BOT, freshSinceTs: 0, now, log, dms, botSenders,
       admits: (id) => owners.has(String(id)), reports: s.reports,
@@ -225,4 +225,53 @@ test("one DM's report does not hold back another's", async () => {
   await s.reports.report({ kind: "stall", peer: PEER, other: OWNER });
   await s.reports.report({ kind: "stall", peer: "0".repeat(32), other: OWNER });
   assert.equal(s.attempts, 2);
+});
+
+// ------------------------------------------------------------------- comms-plugin-677
+
+const OPEN = { dmPolicy: "open", allowFrom: ["*"] };
+const people = (isAgent) => [{ id: STRANGER, full_name: "User C", is_agent: isAgent }];
+const BREAKS = [["a stall", STALL], ["out of order", ORDER], ["a gap", (c) => c.rows.push(row(2, { creator: STRANGER }))]];
+
+for (const [what, breakIt] of BREAKS) {
+  const run = async (over) => {
+    const s = await setup({ other: STRANGER, section: OPEN, users: people(false), ...over });
+    await s.poll();
+    breakIt(s.conversation);
+    s.clock.t += 11 * MINUTE;
+    await s.poll();
+    return s;
+  };
+
+  test(`677: open to anybody: ${what} in any member's DM is reported, to the ops target`, async () => {
+    const s = await run();
+    assert.equal(s.posts.length, 1);
+    assert.match(s.texts()[0], /User C/);
+  });
+
+  test(`677: open to anybody: ${what} in a bot's DM is logged, never reported: its messages are never answered`, async () => {
+    for (const over of [{ users: people(true) }, { botUserIds: [STRANGER] }]) {
+      const s = await run(over);
+      assert.equal(s.attempts, 0, JSON.stringify(over));
+      assert.ok(s.logs.some((l) => l.startsWith(`conv:${PEER}: `)), "logged");
+    }
+  });
+}
+
+test("677: a bot's stall is known for one before the bot has sent anything this process has seen", async () => {
+  const s = await setup({ section: OPEN, users: people(true) });
+  await s.reports.report({ kind: "stall", peer: PEER, other: STRANGER });
+  assert.equal(s.attempts, 0);
+});
+
+test("677: with allowBots a bot is answered, so its DM is reported like anybody's", async () => {
+  const s = await setup({ section: OPEN, allowBots: true, users: people(true) });
+  await s.reports.report({ kind: "stall", peer: PEER, other: STRANGER });
+  assert.equal(s.posts.length, 1);
+});
+
+test("677: a bot that allowFrom lists is never answered either, so its DM is not reported under a closed policy", async () => {
+  const s = await setup({ section: { dmPolicy: "allowlist", allowFrom: [String(STRANGER)] }, users: people(true) });
+  await s.reports.report({ kind: "stall", peer: PEER, other: STRANGER });
+  assert.equal(s.attempts, 0);
 });

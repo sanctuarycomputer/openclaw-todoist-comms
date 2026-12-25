@@ -16,7 +16,7 @@ import { allowEntry } from "./dms.js";
 const CHANNEL_ID = "todoist-comms";
 
 // Entries are read as the plugin's own gate reads them (dms.js allowEntry), so both name the same person for an entry;
-// "*" admits nobody in the plugin's gate either way (milestone 1).
+// a bare "*" is openclaw's wildcard (isWildcardEntry), which the plugin's gate takes only with dmPolicy "open".
 export const commsIngressIdentity = defineStableChannelIngressIdentity({
   key: "todoist-comms-id",
   normalizeEntry: (v) => {
