@@ -84,7 +84,7 @@ function refusal(conversation, other, botId, workspaceId) {
     // No other person, or an id that isn't an integer: not a DM, like any other odd list of people.
     if (!(err instanceof TypeError)) throw err;
   }
-  if (dm && String(conversation.workspace_id) === String(workspaceId)) return null;
+  if (dm && workspaceId != null && String(conversation.workspace_id) === String(workspaceId)) return null;
   if (dm) return { why: "not in the configured workspace", field: "workspace_id" };
   if (conversation?.private !== true) return { why: "not private", field: "private" };
   if (conversation.title !== null && conversation.title !== "") return { why: "it has a title", field: "title" };

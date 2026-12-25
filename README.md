@@ -43,8 +43,8 @@ A retry, a dead letter, the storage, backlog and hung-turn alerts and a loop-bre
 | `botUserId` | integer or non-empty string | The bot's own user id, so it skips its own messages. `COMMS_BOT_USER_ID` |
 | `botUserIds` | array of ids | Other bot accounts, never answered |
 | `pollIntervalMs` | integer, 2000-600000 | Default 15000. `COMMS_POLL_INTERVAL_MS` |
-| `dmPolicy` | `pairing`, `allowlist`, `open`, `disabled` | `disabled` answers nobody. `open` with `"*"` in `allowFrom` answers anybody in the workspace but bots, and gives them text commands, in threads too. Anything else answers only the people in `allowFrom` |
-| `allowFrom` | array of ids | Who is answered, and whose DM may be posted to unasked. An entry that is just `"*"` means anybody is answered with `dmPolicy: "open"`, and nobody with any other; it never lets a post out, so list the person of `defaultTo` and `criticalTo` beside it |
+| `dmPolicy` | `pairing`, `allowlist`, `open`, `disabled` | `disabled` answers nobody. `open` with `"*"` in `allowFrom` answers anybody in the workspace but bots. Anything else answers only the people in `allowFrom` |
+| `allowFrom` | array of ids | Who is answered, and whose DM may be posted to unasked. An entry that is just `"*"` means anybody is answered with `dmPolicy: "open"`, and nobody with any other; in channel threads it gives everybody text commands, whatever `dmPolicy` is. It never lets a post out, so list the person of `defaultTo` and `criticalTo` beside it |
 | `groupPolicy` | `open`, `allowlist`, `disabled` | Channel threads. Absent means `disabled`: no comment is read and the threads are marked read at their end. `allowlist` answers only the people in `groupAllowFrom`. Replies come with comms-plugin-576 |
 | `groupAllowFrom`, `groups` | array of ids; `{ "<channel peer>" or "*": { "requireMention": false } }` | Who is answered in threads under `allowlist`; the channels (32-hex peer, or `*` for all) whose threads need no @mention of the bot |
 | `mentionPatterns` | | Kept from openclaw-twist; unused |

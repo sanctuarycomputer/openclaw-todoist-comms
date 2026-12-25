@@ -410,3 +410,9 @@ test("677: an answer and an apology go to a person `answered` names; an alert th
   await s.posters.critical("a loop");
   assert.deepEqual(s.api.posts().map((p) => [p.conversation_id, p.content]), [[idOf(7), "answer"], [idOf(7), "sorry"]]);
 });
+
+test("677: an incident alert to somebody only `answered` names reads nothing in their DM either", async () => {
+  const s = await setup({ conversations: { [idOf(7)]: dmWith(STRANGER, []) }, answered: { has: () => true }, defaultTo: `conv:${peerOf(7)}` });
+  await s.posters.alert(`${ALERT_HEADER}\nthe disk is full`);
+  assert.deepEqual([s.api.reads(), s.api.posts()], [[], []]);
+});
