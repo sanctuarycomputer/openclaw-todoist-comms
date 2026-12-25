@@ -1,4 +1,4 @@
-// Which conversations the bot may read, and whom it may answer there (milestone 1: the owner's DM only).
+// Which conversations the bot may read, and whom it may answer there: 1:1 DMs, with the people the config lets in.
 //
 // An unread row says nothing about who is in a conversation, so every conversation is looked up with
 // conversations/getone before anything else is done with it. The rule itself is comms-api/client.js's isOwnerDm:
@@ -42,20 +42,41 @@ export function allowEntry(v) {
   return s || null;
 }
 
-/** The user ids whose DM the bot may post to, as strings: `allowFrom`, whatever the DM policy. */
-export function postableTo(section) {
-  const allowFrom = section?.allowFrom;
-  return new Set(Array.isArray(allowFrom) ? allowFrom.map(allowEntry).filter((e) => e !== null) : []);
-}
+const entriesOf = (section) => (Array.isArray(section?.allowFrom) ? section.allowFrom : []);
 
 /**
- * The user ids the bot answers, as strings: `allowFrom`, whatever the DM policy, except that "disabled" answers
- * nobody. "*" is only an id nobody has: DMs from anyone else are milestone 2 (contract comms-channel 1.0 §1).
+ * The people whose DM the bot may post to of its own accord (the message tool, a cron delivery, an alert), as strings:
+ * those `allowFrom` lists, whatever the DM policy. A "*" is only an id nobody has: it opens answers, never a send
+ * (contract comms-channel 1.3 §3).
  */
-export const ownersOf = (section) => (section?.dmPolicy === "disabled" ? new Set() : postableTo(section));
+export const postableTo = (section) => new Set(entriesOf(section).map(allowEntry).filter((e) => e !== null));
+
+/** Everybody. Asked only about the other person of a DM createDms let through, one in this workspace; bots are the bot rule's. */
+const ANYONE = Object.freeze({ has: () => true });
+
+/**
+ * Whether anybody may DM the bot (contract comms-channel 1.3 §3): "*" in `allowFrom`, with dmPolicy "open" and no other.
+ * openclaw's gate lets everybody in for a "*" under "allowlist" and "pairing" too, so this rule is the one that keeps
+ * them out. The "*" is read as that gate reads it (inbound.js isWildcardEntry): with nothing beside it but white space.
+ */
+const isOpen = (section) => section?.dmPolicy === "open" && entriesOf(section).some((v) => isId(v) && String(v).trim() === "*");
+
+/**
+ * The people a turn's answer may go to, in their own DM, by `has(id)`, an id as a string: anybody when the DMs are open
+ * (isOpen), else those `allowFrom` lists. "disabled" doesn't hold back the answer of a turn that already runs.
+ * @returns {{ has: (id: string) => boolean }}
+ */
+export const answerableTo = (section) => (isOpen(section) ? ANYONE : postableTo(section));
+
+/**
+ * The people the bot answers ("owners" in monitor.js, producer.js and dm-reports.js; contract comms-channel 1.3 §3): those of
+ * answerableTo, except that "disabled" answers nobody.
+ * @returns {{ has: (id: string) => boolean }}
+ */
+export const ownersOf = (section) => (section?.dmPolicy === "disabled" ? new Set() : answerableTo(section));
 
 /** Why a conversation is not a DM and the getone field that decided it, or null when it is one. */
-function refusal(conversation, other, botId) {
+function refusal(conversation, other, botId, workspaceId) {
   let dm = false;
   try {
     dm = isOwnerDm(conversation, { ownerId: other, botId });
@@ -63,7 +84,8 @@ function refusal(conversation, other, botId) {
     // No other person, or an id that isn't an integer: not a DM, like any other odd list of people.
     if (!(err instanceof TypeError)) throw err;
   }
-  if (dm) return null;
+  if (dm && workspaceId != null && String(conversation.workspace_id) === String(workspaceId)) return null;
+  if (dm) return { why: "not in the configured workspace", field: "workspace_id" };
   if (conversation?.private !== true) return { why: "not private", field: "private" };
   if (conversation.title !== null && conversation.title !== "") return { why: "it has a title", field: "title" };
   return { why: "not exactly two people, the bot and one other", field: "user_ids" };
@@ -73,9 +95,11 @@ function refusal(conversation, other, botId) {
  * The DM gate. `check(conversationId, signal)` takes the API's base58 id and gives
  * `{ dm, other, why, field, lastObjIndex }`: `other` is the other person's id in a DM, `why` is the reason it isn't one
  * and `field` what decided it (a getone field, or `botUserId`; null for a DM).
+ * Comms is asked by id alone, and the bot's account may be in other workspaces, so a DM of another one is refused here:
+ * open DMs let anybody in (comms-plugin-677).
  * An answer is kept for 10 minutes. A failed lookup throws and is not kept, so nothing is decided on a guess.
  */
-export function createDms({ client, botUserId, log, now = Date.now, ttlMs = ANSWER_TTL_MS }) {
+export function createDms({ client, botUserId, workspaceId, log, now = Date.now, ttlMs = ANSWER_TTL_MS }) {
   const botId = botIdOf(botUserId);
   const answers = new Map(); // conversation id -> { at, answer }
   /** The kept answer while it is under ttlMs old. One from the future (the clock was set back) is not kept. */
@@ -96,7 +120,7 @@ export function createDms({ client, botUserId, log, now = Date.now, ttlMs = ANSW
       if (meanwhile) return meanwhile;
       const users = Array.isArray(conversation?.user_ids) ? conversation.user_ids : [];
       const other = users.find((id) => id !== botId);
-      const { why, field } = refusal(conversation, other, botId) ?? { why: null, field: null };
+      const { why, field } = refusal(conversation, other, botId, workspaceId) ?? { why: null, field: null };
       const answer = Object.freeze({
         dm: why === null,
         other: why === null ? other : null,
@@ -116,10 +140,13 @@ export function startNotes({ config, botUserId }) {
   const { dmPolicy } = config ?? {};
   const notes = [];
   if (dmPolicy === "disabled") notes.push("dmPolicy is disabled: the bot answers nobody");
-  else if (dmPolicy !== "allowlist") notes.push(`dmPolicy is ${dmPolicy ?? "not set"}: the bot still answers only the people in allowFrom (DMs from anyone else are milestone 2)`);
-  // Entries that name no Comms user id (empty, "*", another channel's) leave the bot nobody to answer, silently.
+  else if (dmPolicy !== "allowlist" && !isOpen(config)) notes.push(`dmPolicy is ${dmPolicy ?? "not set"}: the bot answers only the people in allowFrom (anyone else needs dmPolicy open and "*" in allowFrom)`);
+  // Entries that name no Comms user id (empty, "*", another channel's) leave the bot nobody to answer, or, with the DMs
+  // open, nobody an alert may reach, silently.
   if (dmPolicy !== "disabled" && ![...postableTo(config)].some((e) => /^[1-9]\d*$/.test(e))) {
-    notes.push("allowFrom names nobody the bot can answer (no entry is a Comms user id): the bot answers nobody");
+    notes.push(isOpen(config)
+      ? "allowFrom lists nobody by id: the bot answers anybody's DM, but no alert, tool send or cron delivery can reach a DM (list the ops target's person beside \"*\")"
+      : "allowFrom names nobody the bot can answer (no entry is a Comms user id): the bot answers nobody");
   }
   if (botIdOf(botUserId) === null) notes.push("the bot's user id in the config is not an integer: no conversation can be read or answered");
   return notes;

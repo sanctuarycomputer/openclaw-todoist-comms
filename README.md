@@ -4,14 +4,14 @@ The Todoist Comms channel plugin for [OpenCLAW](https://openclaw.ai). It lets an
 
 Forked from [openclaw-twist](https://github.com/sanctuarycomputer/openclaw-twist), Sanctuary Computer's Twist channel plugin, whose queue, loop guards and tests it keeps. Built for Sanctuary Computer's Stacksbot assistant.
 
-> **Status: 0.1.0.** Direct messages between the bot and the people in `allowFrom`, over the Comms API. Channel threads are read only when `groupPolicy` is `open` or `allowlist` (absent means `disabled`): a mention there reaches the agent, but its answer is not posted until comms-plugin-576. Group DMs are not read: they come with milestone 2.
+> **Status: 0.1.0.** Direct messages between the bot and the people in `allowFrom`, or anybody in the workspace when the DMs are open, over the Comms API. Channel threads are read only when `groupPolicy` is `open` or `allowlist` (absent means `disabled`): a mention there reaches the agent, but its answer is not posted until comms-plugin-576. Group DMs are not read: they come with milestone 2.
 
 ## What it does
 
-- **Direct messages.** A conversation is read only when Comms says it is private, has no title and holds exactly the bot and one other person. Every message there from someone in `allowFrom` is queued and answered, one turn per conversation at a time and at most three at once. The session is kept per DM.
+- **Direct messages.** A conversation is read only when Comms says it is private, has no title and holds exactly the bot and one other person. Every message there from someone the bot answers (`dmPolicy` and `allowFrom`, below) is queued and answered, one turn per conversation at a time and at most three at once. The session is kept per DM.
 - **Peers.** OpenCLAW knows a conversation by its Comms id as 32 lowercase hex characters (`conv:<peer>`), because it lowercases ids; the base58 ids the API uses are turned into that form and back at the edge.
-- **One post per message.** Every post carries an id the plugin made, so a retried request can't post twice, and it counts only when Comms answers with that id. Posts go to the DMs of people in `allowFrom` and nowhere else.
-- **What can't be read is said.** When Comms skips messages, or stops sending them, the DM is reported to `defaultTo`.
+- **One post per message.** Every post carries an id the plugin made, so a retried request can't post twice, and it counts only when Comms answers with that id. An answer goes to the DM it answers. Any other post (an alert, a tool send, a cron delivery) goes only to a DM the bot already has in `workspaceId` with someone `allowFrom` lists by id; the plugin never starts a conversation.
+- **What can't be read is said.** When Comms skips messages, or stops sending them, the DM is reported to `defaultTo` and nowhere else, if it is with someone the bot answers. The DM of a bot it doesn't answer is only logged.
 - **Reactions as status.** ⏳ when a message is durably queued (acknowledged, not yet answered), ✅ when it is answered, ❌ only when it has finally failed after its retries. The ⏳ stays through the retries and is cleared only by a final outcome. A message with no text and no file gets no ⏳: it is skipped as `empty`, so nothing shows it as answered.
 - **Messages that are only files.** A message with no text and at least one file attached reaches the agent as a fixed note saying it has no text and how many files it has; the files themselves, their names and links don't reach it.
 - **A durable queue.** A producer polls for new messages and enqueues each one by id (idempotent); a consumer claims, answers and records a terminal state for every item (`done`, `skipped:<reason>`, `failed`). Every state change is written with a tmp file, fsync and rename, and a claim is written before its turn runs. A failed turn retries at 30s, 2m, 10m, 1h, 1h; a turn that delivered nothing counts as a failure. After the last attempt the item fails loudly: ❌, a reply telling the sender, and an alert. On boot, an item left `processing` by a crash is marked done when the bot has replied in that DM since it was claimed, and is requeued otherwise; alerts, apologies and tool posts don't count as a reply.
@@ -43,8 +43,8 @@ A retry, a dead letter, the storage, backlog and hung-turn alerts and a loop-bre
 | `botUserId` | integer or non-empty string | The bot's own user id, so it skips its own messages. `COMMS_BOT_USER_ID` |
 | `botUserIds` | array of ids | Other bot accounts, never answered |
 | `pollIntervalMs` | integer, 2000-600000 | Default 15000. `COMMS_POLL_INTERVAL_MS` |
-| `dmPolicy` | `pairing`, `allowlist`, `open`, `disabled` | Use `allowlist`. `disabled` answers nobody; the others still answer only the people in `allowFrom` |
-| `allowFrom` | array of ids | Who is answered, and whose DM may be posted to. `"*"` stands for nobody |
+| `dmPolicy` | `pairing`, `allowlist`, `open`, `disabled` | `disabled` answers nobody. `open` with `"*"` in `allowFrom` answers anybody in the workspace but bots. Anything else answers only the people in `allowFrom` |
+| `allowFrom` | array of ids | Who is answered, and whose DM may be posted to unasked. An entry that is just `"*"` means anybody is answered with `dmPolicy: "open"`, and nobody with any other; in channel threads it gives everybody text commands, whatever `dmPolicy` is. It never lets a post out, so list the person of `defaultTo` and `criticalTo` beside it |
 | `groupPolicy` | `open`, `allowlist`, `disabled` | Channel threads. Absent means `disabled`: no comment is read and the threads are marked read at their end. `allowlist` answers only the people in `groupAllowFrom`. Replies come with comms-plugin-576 |
 | `groupAllowFrom`, `groups` | array of ids; `{ "<channel peer>" or "*": { "requireMention": false } }` | Who is answered in threads under `allowlist`; the channels (32-hex peer, or `*` for all) whose threads need no @mention of the bot |
 | `mentionPatterns` | | Kept from openclaw-twist; unused |

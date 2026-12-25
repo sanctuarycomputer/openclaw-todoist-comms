@@ -13,7 +13,7 @@ import { readForward } from "../src/pages.js";
 import { createBotSenders, MISS_REFRESH_MS } from "../src/bot-senders.js";
 import { createMuteList } from "../src/mutes.js";
 import { createDms, ownersOf } from "../src/dms.js";
-import { fakeComms, dmWith, idOf, peerOf, DM, DM_ROWS, OPEN_CHANNEL, PEER, OWNER, BOT, STRANGER } from "./fake-comms.js";
+import { fakeComms, dmWith, idOf, peerOf, DM, DM_ROWS, OPEN_CHANNEL, PEER, OWNER, BOT, STRANGER, WORKSPACE } from "./fake-comms.js";
 
 // Every temp folder this file makes is removed after its tests, pass or fail.
 const tempDirs = [];
@@ -56,7 +56,7 @@ async function setup(conversations, { config = { dmPolicy: "allowlist", allowFro
   const owners = ownersOf(config);
   const deps = {
     client: api.client, queue, cursors, botUserId: BOT, freshSinceTs: FRESH_TS, now, log, abortSignal, mutes,
-    dms: createDms({ client: api.client, botUserId: String(BOT), log, now }),
+    dms: createDms({ client: api.client, workspaceId: WORKSPACE, botUserId: String(BOT), log, now }),
     admits: (senderId) => owners.has(String(senderId)),
     reports: { retryGaps: async () => {}, report: async (r) => { reported.push({ ...r, cursor: cursors.getCursor("conversations", r.peer) }); } },
     botSenders: botSenders ?? createBotSenders({ client: api.client, log, now, env: {}, botUserIds }),
@@ -218,14 +218,14 @@ const owner = [String(OWNER)];
 for (const [what, config, want] of [
   ["allowlist", { dmPolicy: "allowlist", allowFrom: owner }, ["mine"]],
   ["open", { dmPolicy: "open", allowFrom: owner }, ["mine"]],
-  ["open with *", { dmPolicy: "open", allowFrom: ["*"] }, []],
+  ["open with *", { dmPolicy: "open", allowFrom: ["*"] }, ["mine", "theirs"]],
   ["pairing", { dmPolicy: "pairing", allowFrom: owner }, ["mine"]],
   ["no dmPolicy", { allowFrom: owner }, ["mine"]],
   ["disabled", { dmPolicy: "disabled", allowFrom: owner }, []],
   ["an empty allowFrom", { dmPolicy: "allowlist", allowFrom: [] }, []],
   ['allowFrom ["*"]', { dmPolicy: "allowlist", allowFrom: ["*"] }, []],
 ]) {
-  test(`admission by policy: ${what} queues ${want.length ? "the owner only" : "nobody"}`, async () => {
+  test(`admission by policy: ${what} queues ${["nobody", "the owner only", "everybody"][want.length]}`, async () => {
     const s = await setup({ [idOf(1)]: dmWith(OWNER, [row(0, { id: "mine" })]), [idOf(2)]: dmWith(STRANGER, [row(0, { id: "theirs", creator: STRANGER })]) }, { config });
     await s.poll();
     assert.deepEqual([s.queued(), s.acked], [want, want.map((id) => `conv-msg:${id}`)]);

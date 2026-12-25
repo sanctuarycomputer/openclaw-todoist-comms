@@ -3,7 +3,7 @@ import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { botIdOf, createDms, ownersOf, postableTo, startNotes } from "../src/dms.js";
+import { answerableTo, botIdOf, createDms, ownersOf, postableTo, startNotes } from "../src/dms.js";
 import { toPeer } from "../comms-api/ids.js";
 
 const body = (name) => JSON.parse(readFileSync(new URL(`../comms-api/fixtures/${name}.json`, import.meta.url), "utf8")).response.body;
@@ -15,7 +15,7 @@ const THIRD = 1000009;
 const MINUTE = 60_000;
 
 /** A gate on a fake client: `answers` are given in order, the last one repeated; a function is called. */
-function setup({ botUserId = String(BOT), answers = [DM] } = {}) {
+function setup({ botUserId = String(BOT), workspaceId = DM.workspace_id, answers = [DM] } = {}) {
   const s = { asked: [], logs: [], t: 1_700_000_000_000 };
   const client = {
     getConversation: async (id, signal) => {
@@ -24,7 +24,7 @@ function setup({ botUserId = String(BOT), answers = [DM] } = {}) {
       return typeof a === "function" ? a() : a;
     },
   };
-  s.dms = createDms({ client, botUserId, log: (m) => s.logs.push(m), now: () => s.t });
+  s.dms = createDms({ client, botUserId, workspaceId, log: (m) => s.logs.push(m), now: () => s.t });
   return s;
 }
 
@@ -169,12 +169,12 @@ test("lastObjIndex is null unless the answer has an index, an integer from 0", a
   }
 });
 
-test("owners: allowFrom under every policy but disabled, as strings, and * is no wildcard", () => {
+test("owners: allowFrom under every policy but disabled, as strings", () => {
   for (const dmPolicy of ["allowlist", "open", "pairing", undefined]) {
     assert.deepEqual([...ownersOf({ dmPolicy, allowFrom: [OWNER, "1000009"] })], ["1000003", "1000009"], String(dmPolicy));
   }
   assert.equal(ownersOf({ dmPolicy: "disabled", allowFrom: [OWNER] }).size, 0);
-  for (const allowFrom of [undefined, null, [], ["*"], "*"]) {
+  for (const allowFrom of [undefined, null, [], "*"]) {
     assert.equal(ownersOf({ dmPolicy: "open", allowFrom }).has(String(OWNER)), false, JSON.stringify(allowFrom));
   }
   assert.equal(ownersOf(undefined).size, 0);
@@ -191,7 +191,7 @@ test("startNotes: what in the config means someone gets no answer, a line each",
   const notes = (config, botUserId = "1000001") => startNotes({ config: { allowFrom: ["1000003"], ...config }, botUserId });
   assert.deepEqual(notes({ dmPolicy: "allowlist" }), []);
   for (const dmPolicy of ["open", "pairing", undefined]) {
-    assert.deepEqual(notes({ dmPolicy }), [`dmPolicy is ${dmPolicy ?? "not set"}: the bot still answers only the people in allowFrom (DMs from anyone else are milestone 2)`]);
+    assert.deepEqual(notes({ dmPolicy }), [`dmPolicy is ${dmPolicy ?? "not set"}: the bot answers only the people in allowFrom (anyone else needs dmPolicy open and "*" in allowFrom)`]);
   }
   assert.deepEqual(notes({ dmPolicy: "disabled" }), ["dmPolicy is disabled: the bot answers nobody"]);
   assert.deepEqual(notes({ dmPolicy: "allowlist" }, "stacksbot"), ["the bot's user id in the config is not an integer: no conversation can be read or answered"]);
@@ -232,4 +232,71 @@ test("510: a refusal names the getone field that decided it", async () => {
   }
   assert.equal((await setup({ botUserId: "abc" }).dms.check(DM.id)).field, "botUserId");
   assert.equal((await setup().dms.check(DM.id)).field, null, "a DM has none");
+});
+
+// ------------------------------------------------------------------- comms-plugin-677
+
+const ANYONE = [["*"], [" * "], ["*", OWNER]];
+
+test("677: dmPolicy open with * in allowFrom: the bot answers anybody", () => {
+  for (const allowFrom of ANYONE) {
+    for (const rule of [ownersOf, answerableTo]) {
+      const people = rule({ dmPolicy: "open", allowFrom });
+      for (const id of [OWNER, THIRD]) assert.equal(people.has(String(id)), true, `${rule.name} ${JSON.stringify(allowFrom)} ${id}`);
+    }
+  }
+});
+
+for (const dmPolicy of ["allowlist", "pairing", "disabled", undefined, "OPEN"]) {
+  test(`677: * names nobody when dmPolicy is ${dmPolicy}`, () => {
+    for (const allowFrom of ANYONE) {
+      for (const rule of [ownersOf, answerableTo]) assert.equal(rule({ dmPolicy, allowFrom }).has(String(THIRD)), false, `${rule.name} ${JSON.stringify(allowFrom)}`);
+    }
+  });
+}
+
+test("677: open without a bare * answers the listed people only; openclaw's gate takes no prefixed * either", () => {
+  for (const allowFrom of [[OWNER], ["todoist-comms:*"], ["**"], [["*"]], "*"]) {
+    for (const rule of [ownersOf, answerableTo]) assert.equal(rule({ dmPolicy: "open", allowFrom }).has(String(THIRD)), false, `${rule.name} ${JSON.stringify(allowFrom)}`);
+  }
+});
+
+test('677: a "*" is never somebody to post to, whatever the policy', () => {
+  for (const dmPolicy of ["open", "allowlist", "disabled", undefined]) {
+    for (const allowFrom of ANYONE) assert.equal(postableTo({ dmPolicy, allowFrom }).has(String(THIRD)), false, `${dmPolicy} ${JSON.stringify(allowFrom)}`);
+  }
+  assert.equal(postableTo({ dmPolicy: "open", allowFrom: ["*", OWNER] }).has(String(OWNER)), true);
+});
+
+test("677: disabled answers nobody, and lets the answer of a running turn out to the listed people only", () => {
+  const section = { dmPolicy: "disabled", allowFrom: ["*", OWNER] };
+  assert.deepEqual([OWNER, THIRD].map((id) => [ownersOf(section).has(String(id)), answerableTo(section).has(String(id))]), [[false, true], [false, false]]);
+});
+
+test("677: the start notes of open DMs: none with an id listed, and that no alert can arrive without one", () => {
+  const notes = (allowFrom) => startNotes({ config: { dmPolicy: "open", allowFrom }, botUserId: String(BOT) });
+  assert.deepEqual(notes(["*", OWNER]), []);
+  assert.deepEqual(notes(["*"]), ['allowFrom lists nobody by id: the bot answers anybody\'s DM, but no alert, tool send or cron delivery can reach a DM (list the ops target\'s person beside "*")']);
+  assert.equal(notes(["todoist-comms:*"]).length, 2);
+});
+
+for (const [what, workspace_id] of [["another workspace", Number(`${DM.workspace_id}9`)], ["no workspace named", undefined], ["null for its workspace", null]]) {
+  test(`677: a DM with ${what} is refused, and says which field decided it`, async () => {
+    const s = setup({ answers: [{ ...DM, workspace_id }] });
+    const { dm, other, why, field } = await s.dms.check(DM.id);
+    assert.deepEqual([dm, other, why, field], [false, null, "not in the configured workspace", "workspace_id"]);
+  });
+}
+
+test("677: the workspace is compared as text, since config may hold it as a string", async () => {
+  assert.equal((await setup({ workspaceId: String(DM.workspace_id) }).dms.check(DM.id)).dm, true);
+});
+
+test("677: a gate that was given no workspace lets no DM in, one that names none included", async () => {
+  for (const workspaceId of [null, undefined]) {
+    for (const workspace_id of [null, undefined, DM.workspace_id]) {
+      const dms = createDms({ client: { getConversation: async () => ({ ...DM, workspace_id }) }, botUserId: String(BOT), workspaceId, log: () => {} });
+      assert.equal((await dms.check(DM.id)).dm, false, `${workspaceId} ${workspace_id}`);
+    }
+  }
 });

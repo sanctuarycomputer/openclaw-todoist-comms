@@ -591,3 +591,100 @@ test("510: recovery goes by the index kept at the turn's start, not the item's o
   assert.equal(s.logs.filter((l) => l.includes(`boot recovery: ${item.id} -> requeued`)).length, 1);
   assert.deepEqual(s.turns.map((c) => c.MessageSid), [idOf(101)]);
 });
+
+// ------------------------------------------------------------------- comms-plugin-677
+
+const OPEN = { dmPolicy: "open", allowFrom: ["*"] };
+
+test("677: open to anybody: a member nobody listed is answered in their own DM", { skip }, async (t) => {
+  const s = await start(t, { conversations: { [idOf(1)]: dmWith(STRANGER, [row(0, { creator: STRANGER })]) }, config: OPEN });
+  const id = `conv-msg:${idOf(100)}`;
+  await until("done", () => s.state(id)?.state === "done");
+  await s.polls(2);
+  assert.deepEqual(s.turns.map((c) => c.SenderId), [String(STRANGER)]);
+  assert.deepEqual(s.api.posts().map((p) => [p.conversation_id, p.content]), [[idOf(1), "hello"]]);
+  assert.equal(s.logs.some((l) => l.includes("dmPolicy is open")), false);
+});
+
+test("677: open to anybody: a bot, listed or flagged by Comms, gets nothing; the cursor passes both", { skip }, async (t) => {
+  const FLAGGED = 1000011;
+  const s = await start(t, {
+    conversations: { [idOf(1)]: dmWith(FLAGGED, [row(0, { creator: FLAGGED })]), [idOf(2)]: dmWith(LISTED_BOT, [row(1, { creator: LISTED_BOT })]) },
+    users: [{ id: FLAGGED, full_name: "A bot", is_agent: true }, { id: LISTED_BOT, full_name: "Another", is_agent: false }],
+    config: { ...OPEN, botUserIds: [String(LISTED_BOT)] },
+  });
+  await until("both passed", () => s.cursors.getCursor("conversations", peerOf(1)) === 0 && s.cursors.getCursor("conversations", peerOf(2)) === 1);
+  await s.polls(2);
+  assert.deepEqual([s.turns, s.api.posts(), s.api.reactions()], [[], [], []]);
+});
+
+test("677: open to anybody: a group with a member in it is not read", { skip }, async (t) => {
+  const s = await start(t, { conversations: { [idOf(1)]: dmWith(STRANGER, [row(0, { creator: STRANGER })], { user_ids: [STRANGER, OWNER, BOT] }) }, config: OPEN });
+  await s.polls(2);
+  assert.deepEqual([s.turns, s.api.posts(), s.api.reads()], [[], [], []]);
+});
+
+test("677: open to anybody: a member's DM that stalls is reported in defaultTo and nowhere else", { skip }, async (t) => {
+  const s = await start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0)]), [idOf(1)]: { ...dmWith(STRANGER, [row(0, { creator: STRANGER })]), page: () => [], last: 5 } },
+    at: { [PEER]: 0, [peerOf(1)]: 0 }, config: { dmPolicy: "open", allowFrom: ["*", String(OWNER)] },
+  });
+  await until("reported", () => s.api.posts().length > 0);
+  await s.polls(2);
+  assert.deepEqual(s.api.posts().map((p) => p.conversation_id), [DM.id]);
+  assert.match(s.api.posts()[0].content, /User C has newer messages/);
+});
+
+test("677: open to anybody: a member's turn that was answered before a crash is found answered, and not run again", { skip }, async (t) => {
+  const item = queued({ peerId: `conv:${peerOf(1)}`, conversationId: peerOf(1), senderId: STRANGER, state: "processing", claimedAt: NOW - 30_000, attempts: 1, turnStart: { claimedAt: NOW - 30_000, objIndex: 0 } });
+  const s = await start(t, {
+    conversations: { [idOf(1)]: dmWith(STRANGER, [row(0, { creator: STRANGER }), row(1, { creator: BOT, content: "the answer", posted_ts: NOW / 1000 - 20 })]) }, at: { [peerOf(1)]: 1 },
+    files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } }, config: OPEN,
+  });
+  await until("settled", () => s.state(item.id)?.state === "done");
+  assert.deepEqual([s.turns, s.api.posts()], [[], []]);
+});
+
+test('677: open to anybody with "*" alone: a report is refused, since allowFrom lists nobody it may be posted to', { skip }, async (t) => {
+  const s = await start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0)]), [idOf(1)]: { ...dmWith(STRANGER, [row(0, { creator: STRANGER })]), page: () => [], last: 5 } },
+    at: { [PEER]: 0, [peerOf(1)]: 0 }, config: OPEN,
+  });
+  await until("refused", () => s.logs.some((l) => l.includes("not the owner's DM: nothing was sent")));
+  await s.polls(2);
+  assert.deepEqual(s.api.posts(), []);
+});
+
+test("677: open to anybody: a member's turn cut off by a crash before its answer is run again, and answered", { skip }, async (t) => {
+  const item = queued({ peerId: `conv:${peerOf(1)}`, conversationId: peerOf(1), senderId: STRANGER, state: "processing", claimedAt: NOW - 30_000, attempts: 1, turnStart: { claimedAt: NOW - 30_000, objIndex: 0 } });
+  const s = await start(t, {
+    conversations: { [idOf(1)]: dmWith(STRANGER, [row(0, { creator: STRANGER })]) }, at: { [peerOf(1)]: 0 },
+    files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } }, config: OPEN,
+  });
+  await until("done", () => s.state(item.id)?.state === "done");
+  assert.deepEqual(s.api.posts().map((p) => [p.conversation_id, p.content]), [[idOf(1), "hello"]]);
+});
+
+test("677: a closed policy: a turn of somebody no longer listed, given up after a crash, gets no apology", { skip }, async (t) => {
+  const item = queued({ peerId: `conv:${peerOf(1)}`, conversationId: peerOf(1), senderId: STRANGER, state: "processing", claimedAt: NOW - 30_000, attempts: 6, turnStart: { claimedAt: NOW - 30_000, objIndex: 0 } });
+  const s = await start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0)]), [idOf(1)]: dmWith(STRANGER, [row(0, { creator: STRANGER })]) }, at: { [PEER]: 0, [peerOf(1)]: 0 },
+    files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } }, config: { dmPolicy: "allowlist", allowFrom: [String(OWNER)] },
+  });
+  await until("failed", () => s.state(item.id)?.state === "failed");
+  await s.polls(2);
+  assert.deepEqual(s.api.posts().filter((p) => p.conversation_id === idOf(1)), []);
+});
+
+test("677: dmPolicy disabled: a listed person's turn that was answered before a crash is found answered", { skip }, async (t) => {
+  const { item, ...dm } = answeredOrphan();
+  const s = await start(t, { ...dm, config: { dmPolicy: "disabled" } });
+  await until("settled", () => s.state(item.id)?.state !== "processing");
+  assert.deepEqual([s.state(item.id).state, s.turns, s.api.posts()], ["done", [], []]);
+  assert.ok(s.logs.some((l) => l.includes(`boot recovery: ${item.id} -> done (reply found)`)));
+});
+
+test("677: openclaw's gate is told that only a bare * is the wildcard, as the plugin reads it", { skip }, async () => {
+  const { isWildcardEntry } = (await import("../src/inbound.js")).commsIngressIdentity;
+  assert.deepEqual(["*", " * ", "todoist-comms:*", "**", "1000003", "", null, undefined].map((e) => isWildcardEntry(e)), [true, true, false, false, false, false, false, false]);
+});

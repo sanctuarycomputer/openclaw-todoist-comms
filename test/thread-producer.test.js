@@ -80,7 +80,7 @@ async function setup(threads, { policy = "open", cursorFile, at = {}, users, fai
   const threadState = state ?? producer.createThreadState?.();
   const deps = {
     client: loadSdk ? createCommsClient({ token: TOKEN, workspaceId: WORKSPACE, loadSdk, fetchImpl: api.fetchImpl }) : api.client, queue, cursors, botUserId: BOT, freshSinceTs: FRESH_TS, now, log, mutes,
-    dms: createDms({ client: api.client, botUserId: String(BOT), log, now }),
+    dms: createDms({ client: api.client, workspaceId: WORKSPACE, botUserId: String(BOT), log, now }),
     admits: () => true,
     reports: { retryGaps: async () => {}, report: async (r) => { reported.push(r); } },
     botSenders: createBotSenders({ client: api.client, log, now, env, botUserIds }),

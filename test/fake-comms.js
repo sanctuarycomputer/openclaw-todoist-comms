@@ -22,7 +22,7 @@ export const peerOf = (n) => `0000000000007000a${String(n).padStart(15, "0")}`;
 export const idOf = (n) => fromPeer(peerOf(n));
 
 /** A DM between the bot and `other`, with these rows. */
-export const dmWith = (other, rows, over = {}) => ({ rows, getone: { private: true, title: null, user_ids: [other, BOT], ...over } });
+export const dmWith = (other, rows, over = {}) => ({ rows, getone: { workspace_id: WORKSPACE, private: true, title: null, user_ids: [other, BOT], ...over } });
 
 /** The bot's channel for threads, by a small number like peerOf's: its base58 id. */
 export const channelOf = (n) => idOf(900 + n);
@@ -64,7 +64,7 @@ export function fakeComms({ conversations = {}, threads = {}, channels = {}, ove
       const c = api.conversations[query.id];
       if (!c) return new Response(JSON.stringify({ error_code: 110, error_string: "no such conversation" }), { status: 404 });
       if (!c.getone) return null;
-      return { id: query.id, last_obj_index: c.last ?? Math.max(-1, ...c.rows.map((r) => r.obj_index)), ...c.getone };
+      return { id: query.id, workspace_id: WORKSPACE, last_obj_index: c.last ?? Math.max(-1, ...c.rows.map((r) => r.obj_index)), ...c.getone };
     },
     "conversation_messages/get": ({ query }) => {
       const c = api.conversations[query.conversation_id];

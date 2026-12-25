@@ -11,7 +11,7 @@ import { createLoopBreaker } from "../src/loop-breaker.js";
 import { createMuteList } from "../src/mutes.js";
 import { createOwnPosts } from "../src/own-posts.js";
 import { createPosters } from "../src/posters.js";
-import { BOT, OWNER, dmWith, fakeComms, idOf, peerOf } from "./fake-comms.js";
+import { BOT, OWNER, dmWith, fakeComms, idOf, peerOf, WORKSPACE } from "./fake-comms.js";
 
 const tempDirs = [];
 after(() => {
@@ -31,7 +31,7 @@ async function trip({ fail, over } = {}) {
   const log = () => {};
   const api = fakeComms({ conversations: { [idOf(CRITICAL)]: dmWith(OWNER, []), [idOf(OPS)]: dmWith(OWNER, []) }, now, fail, over });
   const posters = createPosters({
-    client: api.client, dms: createDms({ client: api.client, botUserId: String(BOT), log, now }), owners: new Set([String(OWNER)]),
+    client: api.client, dms: createDms({ client: api.client, workspaceId: WORKSPACE, botUserId: String(BOT), log, now }), owners: new Set([String(OWNER)]),
     ownPosts: createOwnPosts({ path: join(dir, "own-posts.json"), now, log }),
     guards: { criticalTo: `conv:${peerOf(CRITICAL)}` }, defaultTo: `conv:${peerOf(OPS)}`, botUserId: String(BOT), log, now,
   });

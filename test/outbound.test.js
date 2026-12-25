@@ -355,3 +355,39 @@ test("657: after a tool send, comms-state/own-posts.json holds its id", { skip }
   const { messageId } = await (await sendAsOpenclaw(t, state)).sent;
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(state, "comms-state", "own-posts.json"), "utf8")).posts), [messageId]);
 });
+
+// ------------------------------------------------------------------- comms-plugin-677
+
+const ANYBODY = { dmPolicy: "open", allowFrom: ["*", String(OWNER)] };
+
+test("677: open to anybody: a send still reaches only the DM of somebody allowFrom lists by id", { skip }, async (t) => {
+  const conversations = { [idOf(7)]: dmWith(STRANGER, [botPost(idOf(2))]) };
+  for (const text of ["hello", RECAP]) {
+    const s = setup(t, { section: ANYBODY, conversations });
+    await assert.rejects(s.send(`conv:${peerOf(7)}`, text), /not the owner's DM: nothing was sent \(the other person is not in allowFrom\)/, text);
+    assert.deepEqual(s.api.paths(), [GETONE]);
+  }
+  const s = setup(t, { section: ANYBODY, conversations });
+  await s.send(undefined);
+  assert.deepEqual(s.api.posts().map((p) => p.conversation_id), [DM.id], "defaultTo, the listed owner's DM");
+});
+
+test('677: open to anybody with "*" alone: no send reaches a DM, the ops target\'s included', { skip }, async (t) => {
+  const s = setup(t, { section: { dmPolicy: "open", allowFrom: ["*"] } });
+  await assert.rejects(s.send(undefined), /not the owner's DM/);
+  assert.deepEqual(s.api.posts(), []);
+});
+
+test("677: a listed person's DM in another workspace is refused", { skip }, async (t) => {
+  const s = setup(t, { section: { allowFrom: [String(STRANGER)] }, conversations: { [idOf(7)]: dmWith(STRANGER, [], { workspace_id: 1000099 }) } });
+  await assert.rejects(s.send(`conv:${peerOf(7)}`), /not the owner's DM.*not in the configured workspace/);
+  assert.deepEqual(s.api.posts(), []);
+});
+
+test('677: open to anybody with "*" alone: the alert about a person Comms did not notify is refused too', { skip }, async (t) => {
+  const s = setup(t, { ...MISSED, threads: missed(), section: { ...OPEN, dmPolicy: "open", allowFrom: ["*"] } });
+  dropping(s.api, [1000005]);
+  await s.send(`thread:${TPEER}`);
+  await soon(() => s.warnings().some((w) => w.includes("not the owner's DM: nothing was sent")), "the refusal");
+  assert.deepEqual(s.api.posts(), []);
+});

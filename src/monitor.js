@@ -18,7 +18,7 @@ import { contentMentionsBot, routingPeer, buildTranscript, turnDeliveryVerdict, 
 import { admissionVerdict, handleCommsInbound } from "./inbound.js";
 import { createQueueStore } from "./queue.js";
 import { createProducer, createThreadState, LIST_LOG_MS } from "./producer.js";
-import { botIdOf, createDms, ownersOf, postableTo, startNotes } from "./dms.js";
+import { answerableTo, botIdOf, createDms, ownersOf, postableTo, startNotes } from "./dms.js";
 import { createDmReports } from "./dm-reports.js";
 import { createOwnPosts } from "./own-posts.js";
 import { createPosters } from "./posters.js";
@@ -142,7 +142,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // These outlive the producer, which is rebuilt per cycle: each holds what it has learned or said so far.
   const threadState = createThreadState();
   const owners = ownersOf(account.config);
-  const dms = createDms({ client, botUserId, log, now });
+  const dms = createDms({ client, botUserId, workspaceId: account.workspaceId, log, now });
   const botSenders = createBotSenders({ client, log, now, env, allowBots: account.config.allowBots === true, botUserIds: account.config.botUserIds });
   // The shared mute list (Spend Guard + loop breaker). Re-read cheaply on change, so an
   // unmute in the file takes effect within seconds without a restart.
@@ -157,7 +157,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
       return "disabled";
     }
   };
-  const { alert, critical, apology, reply, react, probe, threadAudience, threadReply, tellOwner } = createPosters({ client, dms, owners: postableTo(account.config), ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal, policy: livePolicy });
+  const { alert, critical, apology, reply, react, probe, threadAudience, threadReply, tellOwner } = createPosters({ client, dms, owners: postableTo(account.config), answered: answerableTo(account.config), ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal, policy: livePolicy });
   const reports = createDmReports({ alert, owners, botSenders, log, now });
   // Monitor-lived: a restart resets the windows (at most one more window of turns); the
   // mutes it writes persist in the file.

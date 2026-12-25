@@ -573,7 +573,7 @@ test("twist-plugin-402: Ada notices in a muted DM with no reply write no wake an
   const { createQueueStore } = await import("../src/queue.js");
   const { createCursorStore } = await import("../src/state.js");
   const { createDms } = await import("../src/dms.js");
-  const { dmWith, fakeComms, idOf, peerOf } = await import("./fake-comms.js");
+  const { dmWith, fakeComms, idOf, peerOf, WORKSPACE } = await import("./fake-comms.js");
   const ADA_BOT_USER_ID = 2601; // Ada Bot: flagged `is_agent` by this test's user lookup
   const SELF = 634870;
   const dir = tmp();
@@ -600,7 +600,7 @@ test("twist-plugin-402: Ada notices in a muted DM with no reply write no wake an
   await cursors.setCursor("conversations", CONV, 9);
   const producer = createProducer({
     client, queue, cursors, botUserId: SELF, freshSinceTs: 0, now: () => clock.t, log, botSenders: bots, mutes,
-    dms: createDms({ client, botUserId: SELF, log, now: () => clock.t }),
+    dms: createDms({ client, workspaceId: WORKSPACE, botUserId: SELF, log, now: () => clock.t }),
     admits: () => true, // the config can't be what drops them
     reports: { retryGaps: async () => {}, report: async () => {} },
   });

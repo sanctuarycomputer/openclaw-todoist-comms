@@ -14,20 +14,22 @@ import { fromPeer } from "../comms-api/ids.js";
 /**
  * @param {object} deps
  * @param {ReturnType<typeof import("./dms.js").createDms>} deps.dms
- * @param {Set<string>} deps.owners whose DM it may post to (dms.js postableTo)
+ * @param {Set<string>} deps.owners whose DM it may post an alert to (dms.js postableTo)
+ * @param {{ has: (id: string) => boolean }} [deps.answered] whose own DM a turn's answer or apology may go to, and the probe read
+ *   (dms.js answerableTo); `owners` without it
  * @param {ReturnType<typeof import("./own-posts.js").createOwnPosts>} deps.ownPosts
  * @param {{criticalTo?: string}} deps.guards the account's loop guards
  * @param {string} [deps.defaultTo] the ops target
  * @param {AbortSignal} [deps.signal] stops a reaction or an alert's read; a post and a probe are always finished
  * @param {() => string} [deps.policy] the thread policy, read at each thread post (comms-plugin-576); none is off
  */
-export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo, botUserId, log, now, signal: stopped, policy = () => "disabled" }) {
-  const send = (peer, text, { reply }) => postToComms({ client, dms, owners, ownPosts, peer, text, reply });
+export function createPosters({ client, dms, owners, answered = owners, ownPosts, guards, defaultTo, botUserId, log, now, signal: stopped, policy = () => "disabled" }) {
+  const send = (peer, text, { reply, to = owners }) => postToComms({ client, dms, owners: to, ownPosts, peer, text, reply });
   /** A comment on the item's thread, to `audience`: postToThread, the one thread post (comms-plugin-576). */
   const comment = (item, text, audience, { reply }) =>
     postToThread({ client, ownPosts, policy, botUserId, threadId: item.threadId, text, audience, reply, log });
-  /** The newest messages of the owner's DM. Another conversation is refused, as a post to it would be. */
-  const recent = async (peer, signal) => readNewest(client, await assertOwnersDm({ dms, owners, peer, signal }), signal);
+  /** The newest messages of a DM with one of `among`. Another conversation is refused, as a post to it would be. */
+  const recent = async (peer, signal, among = owners) => readNewest(client, await assertOwnersDm({ dms, owners: among, peer, signal }), signal);
 
 
   /** To the ops target. An incident alert already there within 6 hours is held back; a failed read never holds it. */
@@ -68,9 +70,9 @@ export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo
     tellOwner: createTeller({ client, alert, log, now }),
     /** Tells the sender, in place, that their message won't be answered: in a thread, to its author alone. */
     apology: (item, text) =>
-      item.kind === "thread" ? threadApology(item, text) : send(item.conversationId, text, { reply: false }),
+      item.kind === "thread" ? threadApology(item, text) : send(item.conversationId, text, { reply: false, to: answered }),
     /** A turn's answer. */
-    reply: (peer, text) => send(peer, text, { reply: true }),
+    reply: (peer, text) => send(peer, text, { reply: true, to: answered }),
     /** Whom a thread turn's answer tells (audience.js replyAudience, with the SDK's own rule): worked out once a turn. */
     threadAudience: async (item) => replyAudience(item, botUserId, await client.replyRule()),
     /** One block of a thread turn's answer, to the audience the turn worked out. */
@@ -101,7 +103,7 @@ export function createPosters({ client, dms, owners, ownPosts, guards, defaultTo
      * answered again. Recovery runs once per process, so a stop doesn't cut its reads short. A thread's are its newest
      * comments (comms-plugin-576), a DM's its newest messages.
      */
-    probe: async (item) => replyLanded(item.kind === "thread" ? await readNewestComments(client, fromPeer(item.threadId)) : await recent(item.conversationId), {
+    probe: async (item) => replyLanded(item.kind === "thread" ? await readNewestComments(client, fromPeer(item.threadId)) : await recent(item.conversationId, undefined, answered), {
       claimedAt: item.claimedAt,
       // Only the index kept for this claim: one from an earlier attempt sits below that attempt's own posts.
       after: item.turnStart && item.turnStart.claimedAt === item.claimedAt ? item.turnStart.objIndex : undefined,

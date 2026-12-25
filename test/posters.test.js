@@ -15,7 +15,7 @@ import { createPosters } from "../src/posters.js";
 import { createQueueStore } from "../src/queue.js";
 import { toPeer } from "../comms-api/ids.js";
 import { skip, stubSdk } from "./sdk-stubs.js";
-import { BOT, DM, OWNER, PEER, STRANGER, dmWith, fakeComms, idOf, peerOf, threadWith } from "./fake-comms.js";
+import { BOT, DM, OWNER, PEER, STRANGER, dmWith, fakeComms, idOf, peerOf, threadWith, WORKSPACE } from "./fake-comms.js";
 
 const outbound = stubSdk() ? await import("../src/outbound.js") : null;
 
@@ -38,15 +38,15 @@ const item = (n, over = {}) => ({
 });
 
 /** One process over the files in `dir`: new stores, new posters, a new consumer. */
-async function boot(dir, { api, clock, logs = [], runTurn = async () => {}, breaker = {}, guards = {}, defaultTo = `conv:${PEER}`, signal, ownPostsPath = join(dir, "own-posts.json"), policy = () => "open" }) {
+async function boot(dir, { api, clock, logs = [], runTurn = async () => {}, breaker = {}, guards = {}, defaultTo = `conv:${PEER}`, signal, ownPostsPath = join(dir, "own-posts.json"), policy = () => "open", answered }) {
   // `policy: "omit"` builds the posters with no policy at all, as a caller that forgets it would.
   const now = () => clock.t;
   const log = (m) => logs.push(m);
   const queue = createQueueStore(join(dir, "queue.json"));
   await queue.load();
   const ownPosts = createOwnPosts({ path: ownPostsPath, now, log });
-  const dms = createDms({ client: api.client, botUserId: String(BOT), log, now });
-  const posters = createPosters({ client: api.client, dms, owners: new Set([String(OWNER)]), ownPosts, guards, defaultTo, botUserId: String(BOT), log, now, signal, ...(policy === "omit" ? {} : { policy }) });
+  const dms = createDms({ client: api.client, workspaceId: WORKSPACE, botUserId: String(BOT), log, now });
+  const posters = createPosters({ client: api.client, dms, owners: new Set([String(OWNER)]), answered, ownPosts, guards, defaultTo, botUserId: String(BOT), log, now, signal, ...(policy === "omit" ? {} : { policy }) });
   const mutes = createMuteList({ path: join(dir, "comms-muted.json"), log, now });
   const loopBreaker = createLoopBreaker({ mutes, notify: posters.critical, config: { enabled: true, maxTurns: 100, windowMinutes: 10, muteHours: 6, ...breaker }, log, now, env: { OPENCLAW_STATE_DIR: dir } });
   const consumer = createConsumer({
@@ -401,3 +401,29 @@ test("641 T2 probe: the one comment left, where the page starts, is read", async
   const s = await setup({ threads: { [idOf(1)]: threadWith({ comments: [botComment(1)], last: 1 }) } });
   assert.equal(await s.posters.probe(threadItem({ claimedAt: T0, turnStart: { claimedAt: T0, objIndex: 0 } })), true);
 });
+
+test("677: an answer and an apology go to a person `answered` names; an alert there is refused", async () => {
+  const s = await setup({ conversations: { [idOf(7)]: dmWith(STRANGER, []) }, answered: { has: () => true }, defaultTo: `conv:${peerOf(7)}` });
+  await s.posters.reply(peerOf(7), "answer");
+  await s.posters.apology(item(1, { conversationId: peerOf(7) }), "sorry");
+  await s.posters.alert("disk full");
+  await s.posters.critical("a loop");
+  assert.deepEqual(s.api.posts().map((p) => [p.conversation_id, p.content]), [[idOf(7), "answer"], [idOf(7), "sorry"]]);
+});
+
+test("677: an incident alert to somebody only `answered` names reads nothing in their DM either", async () => {
+  const s = await setup({ conversations: { [idOf(7)]: dmWith(STRANGER, []) }, answered: { has: () => true }, defaultTo: `conv:${peerOf(7)}` });
+  await s.posters.alert(`${ALERT_HEADER}\nthe disk is full`);
+  assert.deepEqual([s.api.reads(), s.api.posts()], [[], []]);
+});
+
+for (const [what, answered] of [["a closed `answered`", new Set([String(OWNER)])], ["no `answered`", undefined]]) {
+  test(`677: with ${what}, a stranger's DM gets no answer and no apology, and is not read for one`, async () => {
+    const s = await setup({ conversations: { [idOf(7)]: dmWith(STRANGER, []) }, answered });
+    const theirs = item(1, { conversationId: peerOf(7), claimedAt: T0 });
+    await assert.rejects(s.posters.reply(peerOf(7), "answer"), /not the owner's DM: nothing was sent/);
+    await assert.rejects(s.posters.apology(theirs, "sorry"), /not the owner's DM: nothing was sent/);
+    await assert.rejects(s.posters.probe(theirs), /not the owner's DM/);
+    assert.deepEqual([s.api.posts(), s.api.reads()], [[], []]);
+  });
+}
