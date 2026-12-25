@@ -293,7 +293,10 @@ test("677: the workspace is compared as text, since config may hold it as a stri
 });
 
 test("677: a gate that was given no workspace lets no DM in, one that names none included", async () => {
-  for (const workspace_id of [null, undefined, DM.workspace_id]) {
-    assert.equal((await setup({ workspaceId: null, answers: [{ ...DM, workspace_id }] }).dms.check(DM.id)).dm, false, String(workspace_id));
+  for (const workspaceId of [null, undefined]) {
+    for (const workspace_id of [null, undefined, DM.workspace_id]) {
+      const dms = createDms({ client: { getConversation: async () => ({ ...DM, workspace_id }) }, botUserId: String(BOT), workspaceId, log: () => {} });
+      assert.equal((await dms.check(DM.id)).dm, false, `${workspaceId} ${workspace_id}`);
+    }
   }
 });
