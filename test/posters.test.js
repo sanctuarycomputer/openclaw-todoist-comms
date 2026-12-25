@@ -416,3 +416,14 @@ test("677: an incident alert to somebody only `answered` names reads nothing in 
   await s.posters.alert(`${ALERT_HEADER}\nthe disk is full`);
   assert.deepEqual([s.api.reads(), s.api.posts()], [[], []]);
 });
+
+for (const [what, answered] of [["a closed `answered`", new Set([String(OWNER)])], ["no `answered`", undefined]]) {
+  test(`677: with ${what}, a stranger's DM gets no answer and no apology, and is not read for one`, async () => {
+    const s = await setup({ conversations: { [idOf(7)]: dmWith(STRANGER, []) }, answered });
+    const theirs = item(1, { conversationId: peerOf(7), claimedAt: T0 });
+    await assert.rejects(s.posters.reply(peerOf(7), "answer"), /not the owner's DM: nothing was sent/);
+    await assert.rejects(s.posters.apology(theirs, "sorry"), /not the owner's DM: nothing was sent/);
+    await assert.rejects(s.posters.probe(theirs), /not the owner's DM/);
+    assert.deepEqual([s.api.posts(), s.api.reads()], [[], []]);
+  });
+}

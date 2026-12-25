@@ -664,3 +664,27 @@ test("677: open to anybody: a member's turn cut off by a crash before its answer
   await until("done", () => s.state(item.id)?.state === "done");
   assert.deepEqual(s.api.posts().map((p) => [p.conversation_id, p.content]), [[idOf(1), "hello"]]);
 });
+
+test("677: a closed policy: a turn of somebody no longer listed, given up after a crash, gets no apology", { skip }, async (t) => {
+  const item = queued({ peerId: `conv:${peerOf(1)}`, conversationId: peerOf(1), senderId: STRANGER, state: "processing", claimedAt: NOW - 30_000, attempts: 6, turnStart: { claimedAt: NOW - 30_000, objIndex: 0 } });
+  const s = await start(t, {
+    conversations: { [DM.id]: dmWith(OWNER, [row(0)]), [idOf(1)]: dmWith(STRANGER, [row(0, { creator: STRANGER })]) }, at: { [PEER]: 0, [peerOf(1)]: 0 },
+    files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } }, config: { dmPolicy: "allowlist", allowFrom: [String(OWNER)] },
+  });
+  await until("failed", () => s.state(item.id)?.state === "failed");
+  await s.polls(2);
+  assert.deepEqual(s.api.posts().filter((p) => p.conversation_id === idOf(1)), []);
+});
+
+test("677: dmPolicy disabled: a listed person's turn that was answered before a crash is found answered", { skip }, async (t) => {
+  const { item, ...dm } = answeredOrphan();
+  const s = await start(t, { ...dm, config: { dmPolicy: "disabled" } });
+  await until("settled", () => s.state(item.id)?.state !== "processing");
+  assert.deepEqual([s.state(item.id).state, s.turns, s.api.posts()], ["done", [], []]);
+  assert.ok(s.logs.some((l) => l.includes(`boot recovery: ${item.id} -> done (reply found)`)));
+});
+
+test("677: openclaw's gate is told that only a bare * is the wildcard, as the plugin reads it", { skip }, async () => {
+  const { isWildcardEntry } = (await import("../src/inbound.js")).commsIngressIdentity;
+  assert.deepEqual(["*", " * ", "todoist-comms:*", "**", "1000003", "", null, undefined].map((e) => isWildcardEntry(e)), [true, true, false, false, false, false, false, false]);
+});

@@ -280,7 +280,7 @@ test("677: the start notes of open DMs: none with an id listed, and that no aler
   assert.equal(notes(["todoist-comms:*"]).length, 2);
 });
 
-for (const [what, workspace_id] of [["another workspace", Number(`${DM.workspace_id}9`)], ["no workspace named", undefined]]) {
+for (const [what, workspace_id] of [["another workspace", Number(`${DM.workspace_id}9`)], ["no workspace named", undefined], ["null for its workspace", null]]) {
   test(`677: a DM with ${what} is refused, and says which field decided it`, async () => {
     const s = setup({ answers: [{ ...DM, workspace_id }] });
     const { dm, other, why, field } = await s.dms.check(DM.id);
