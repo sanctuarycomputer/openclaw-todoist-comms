@@ -75,6 +75,14 @@ export function hungTurnAlertText(minutes) {
 // first seen): this guard applies at every encounter, however the item got queued.
 export const REPLAY_HORIZON_MS = 24 * 3600 * 1000;
 
+/**
+ * openclaw ended the turn and nothing of it reached the person (comms-plugin-694). openclaw remembers the id of every
+ * turn it has ended and refuses that id again, so the next try must go under a new one (`retry` in runTurn's options).
+ * Only this error earns a new id. After any other one openclaw may still hold the turn, and finish it after a boot;
+ * a second id would then get the person two answers.
+ */
+export class NoAnswerError extends Error {}
+
 // Permanent = the message/target is gone; retrying can never help. Generic 400s (bad
 // request) are NOT included — they may be transient (rate-limit-shaped, malformed by a
 // retry-able upstream hiccup, etc.) and should ride the backoff ladder like anything else.
@@ -278,7 +286,29 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
     const delay = BACKOFF_MS[Math.min(attempts - 1, BACKOFF_MS.length - 1)];
     log(`turn failed for ${item.id} (attempt ${attempts}), retrying in ${delay}ms: ${String(err)}`);
     emitLine({ source: "comms-inbox-retry", what: "consumer", class: "retry", cause: failureCause(String(err)), alerted: false, attempt: attempts, at: now() }, failureLimiter);
-    await queue.transition(item.id, { state: "queued", nextAttemptAt: now() + delay, lastError: String(err) }, now());
+    // Kept in the row: a boot before the next try must not send the old id again. `after` and `to` say when this try
+    // ran: the place's last index as it started, and the time it ended.
+    const noAnswer = err instanceof NoAnswerError ? { noAnswer: { tries: (item.noAnswer?.tries ?? 0) + 1, after: queue.get(item.id).turnStart?.objIndex, to: now() } } : {};
+    await queue.transition(item.id, { state: "queued", nextAttemptAt: now() + delay, lastError: String(err), ...noAnswer }, now());
+  }
+
+  /**
+   * Did the bot post here while the last try ran, though openclaw gave no answer? The agent can post with a script, and a
+   * post Comms never confirmed can still have landed; asking again would answer the person twice. Only that try's own
+   * time counts: a later post answers a later message, or is a report or an alert that a script sends to the same DM.
+   * Comms dates posts in whole seconds, so a later turn's answer can carry the second this try ended in: a post above
+   * the index a later turn started from is that turn's.
+   */
+  async function lastTryPosted(item) {
+    if (!item.noAnswer) return false;
+    try {
+      const { after, to } = item.noAnswer;
+      const later = queue.itemsOfPeer(item.peerId).filter((i) => i.id !== item.id && i.turnStart?.claimedAt >= to).map((i) => i.turnStart.objIndex);
+      return await probe(item, { after, upTo: Math.min(...later), until: to });
+    } catch (err) {
+      log(`probe failed for ${item.id}: ${String(err)}`);
+      return false;
+    }
   }
 
   async function settle(item) {
@@ -286,6 +316,13 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
       let answered;
       try {
         const verdict = await policyVerdict(item);
+        if (!verdict.skip && (await lastTryPosted(item))) {
+          log(`${item.id} (${item.peerId}): the last try had posted, not asking again`);
+          await safeReact(item, "remove", "⏳");
+          await safeReact(item, "add", "✅");
+          await queue.transition(item.id, { state: "done" }, now());
+          return;
+        }
         // The breaker counts turns about to run, so it is asked only once every other policy
         // has said yes. A trip mutes the peer and this item becomes its first `muted` skip.
         if (!verdict.skip && loopBreaker && !(await loopBreaker.admit(item, { kind: verdict.kind }))) verdict.skip = "muted";
@@ -299,7 +336,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
           return;
         }
         await safeReact(item, "add", "⏳");
-        answered = await runTurn(item, { commandAuthorized: verdict.commandAuthorized });
+        answered = await runTurn(item, { commandAuthorized: verdict.commandAuthorized, retry: item.noAnswer?.tries ?? 0 });
       } catch (err) {
         // None of this may throw out of settle(): settle() is fired-and-forgotten by tick(),
         // so an escaping rejection would become an unhandled rejection and (Node >=20) kill

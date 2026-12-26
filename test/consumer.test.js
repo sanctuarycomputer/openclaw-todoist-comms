@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQueueStore } from "../src/queue.js";
-import { createConsumer, BACKOFF_MS, MAX_ATTEMPTS, MAX_GLOBAL_TURNS, HIGH_WATER, HUNG_TURN_ALERT_MS, REPLAY_HORIZON_MS, isPermanentError, syncSkipReason } from "../src/consumer.js";
+import { createConsumer, BACKOFF_MS, MAX_ATTEMPTS, MAX_GLOBAL_TURNS, HIGH_WATER, HUNG_TURN_ALERT_MS, REPLAY_HORIZON_MS, NoAnswerError, isPermanentError, syncSkipReason } from "../src/consumer.js";
 import { storageAlertText, isRepeatIncident, incidentKey, ALERT_HEADER, backlogAlertText, hungTurnAlertText } from "../src/consumer.js";
 
 // twist-plugin-399: every temp folder this file makes is removed after its tests, pass or fail.
@@ -936,4 +936,99 @@ test("641 a turn that gives a reason is done with it, and ✅; one that gives no
   await drain(plain.consumer);
   assert.equal(plain.queue.get("conv-msg:1").state, "done");
   assert.ok(!("reason" in plain.queue.get("conv-msg:1")));
+});
+
+/** A turn that fails the way monitor.js reports no answer, having kept its start as monitor.js does. */
+const startsAt = (queue, objIndex) => (item) => queue.transition(item.id, { turnStart: { claimedAt: item.claimedAt, objIndex } });
+async function ticks(h, clock, waits) {
+  for (const ms of waits) {
+    await h.consumer.tick();
+    await h.consumer.idle();
+    clock.t += ms;
+  }
+}
+
+test("694: a try that failed any other way keeps its id: openclaw may still finish that turn itself", async () => {
+  const clock = { t: T0 };
+  const retries = [];
+  const errors = [new Error("GatewayDrainingError"), new NoAnswerError("no answer"), new Error("GatewayDrainingError")];
+  const h = await harness({
+    clock, items: [baseItem("conv-msg:500")],
+    runTurn: async (item, { retry }) => { await startsAt(h.queue, 0)(item); retries.push(retry); const err = errors.shift(); if (err) throw err; },
+  });
+  await ticks(h, clock, BACKOFF_MS.slice(0, 4));
+  assert.deepEqual(retries, [0, 0, 1, 1]);
+});
+
+test("694: the look for a post of the last try starts where that try did, and one that fails does not stop the retry", async () => {
+  const clock = { t: T0 };
+  const looks = [];
+  let turns = 0;
+  const h = await harness({
+    clock, items: [baseItem("conv-msg:500")],
+    probe: async (_item, between) => { looks.push(between); throw new Error("Comms is down"); },
+    runTurn: async (item) => { await startsAt(h.queue, 7 + turns)(item); clock.t += 5000; if (++turns < 3) throw new NoAnswerError("no answer"); },
+  });
+  await ticks(h, clock, BACKOFF_MS.slice(0, 3));
+  // Each look is of the try before it, from the index it started at to the time it ended.
+  assert.deepEqual(looks, [{ after: 7, upTo: Infinity, until: T0 + 5000 }, { after: 8, upTo: Infinity, until: T0 + 5000 + BACKOFF_MS[0] + 5000 }]);
+  assert.equal(turns, 3);
+  assert.equal(h.queue.get("conv-msg:500").state, "done");
+});
+
+test("694: that look ends where the first later turn in the same place began, not where an earlier one or another place's did", async () => {
+  const clock = { t: T0 };
+  const looks = [];
+  const starts = { "conv-msg:400": 3, "conv-msg:500": 7, "conv-msg:600": 12, "conv-msg:700": 11, "conv-msg:300": 9, "conv-msg:900": 8 };
+  const h = await harness({
+    clock, items: [baseItem("conv-msg:400", { objIndex: -1 }), baseItem("conv-msg:500")],
+    probe: async (_item, between) => { looks.push(between); return true; },
+    runTurn: async (item) => { await startsAt(h.queue, starts[item.id])(item); if (item.id === "conv-msg:500") throw new NoAnswerError("no answer"); if (item.id === "conv-msg:300") throw new Error("Comms is down"); },
+  });
+  await ticks(h, clock, [1000, 0]);
+  await h.queue.enqueueAll([baseItem("conv-msg:600", { objIndex: 1 }), baseItem("conv-msg:300", { objIndex: -2 }), baseItem("conv-msg:700", { objIndex: 2 }), baseItem("conv-msg:900", { peerId: "conv:2" })], clock.t);
+  await ticks(h, clock, [0, 0, 0, 0, BACKOFF_MS[0], 0, 0]);
+  assert.deepEqual(looks, [{ after: 7, upTo: 9, until: T0 + 1000 }]);
+});
+
+test("694: that look is not bounded by a later claim that ran no turn", async () => {
+  const clock = { t: T0 };
+  const looks = [];
+  const starts = { "conv-msg:400": 3, "conv-msg:500": 7 };
+  const h = await harness({
+    clock, items: [baseItem("conv-msg:400", { objIndex: -1 }), baseItem("conv-msg:500")],
+    probe: async (item, between) => { looks.push([item.id, between]); return true; },
+    runTurn: async (item) => { await startsAt(h.queue, starts[item.id])(item); clock.t += 1000; throw new NoAnswerError("no answer"); },
+  });
+  await ticks(h, clock, [1000, BACKOFF_MS[0], 0, 0]);
+  assert.deepEqual(looks, [
+    ["conv-msg:400", { after: 3, upTo: 7, until: T0 + 1000 }], // closed by its look, so claimed after the second's try, with an older turn's index
+    ["conv-msg:500", { after: 7, upTo: Infinity, until: T0 + 3000 }],
+  ]);
+});
+
+test("694: a message whose last try had posted is not counted by the loop breaker, since no turn runs", async () => {
+  const clock = { t: T0 };
+  let asked = 0;
+  const h = await harness({
+    clock, items: [baseItem("conv-msg:500")], probe: async () => true,
+    loopBreaker: { admit: async () => ++asked < 2 },
+    runTurn: async (item) => { await startsAt(h.queue, 0)(item); throw new NoAnswerError("no answer"); },
+  });
+  await ticks(h, clock, [BACKOFF_MS[0], 0]);
+  assert.deepEqual([h.queue.get("conv-msg:500").state, asked], ["done", 1]);
+});
+
+test("694: a message whose last try had posted, but whose sender is now denied, is skipped, not done", async () => {
+  const clock = { t: T0 };
+  let turns = 0;
+  const h = await harness({
+    clock, items: [baseItem("conv-msg:500")], probe: async () => true,
+    admission: async () => ({ admit: turns === 0, admission: "dispatch", commandAuthorized: false }),
+    runTurn: async (item) => { turns++; await startsAt(h.queue, 0)(item); throw new NoAnswerError("no answer"); },
+  });
+  await ticks(h, clock, BACKOFF_MS.slice(0, 2));
+  assert.equal(turns, 1);
+  assert.equal(h.queue.get("conv-msg:500").state, "skipped");
+  assert.equal(h.calls.reacts.some(([, , emoji]) => emoji === "✅"), false);
 });
