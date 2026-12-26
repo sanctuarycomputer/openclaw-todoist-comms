@@ -16,10 +16,14 @@ const any = (...forms) => `(?:${forms.join("|")})`;
 // A place is replaced by a mark before the text is cut into clauses, so that its own punctuation cuts nothing.
 const PLACE = "\u0001"; // says which place
 const VAGUE = "\u0002"; // "the thread", "the owner's DM": says no place, so a claim with this alone proves nothing
-const WHERE = `[${PLACE}${VAGUE}]`;
+const COMMS = "\u0003"; // Comms, and no place in it
+const WHERE = `[${PLACE}${VAGUE}${COMMS}]`;
+const NAMES_PLACE = new RegExp(`[${PLACE}${COMMS}]`, "u");
+const NAMES_PLACE_ALL = new RegExp(NAMES_PLACE, "gu");
 
 const KIND = any("conversation", "conv", "dm", "thread");
 const SERVICE = any("todoist comms", "comms");
+const IS_COMMS = new RegExp(`^${SERVICE}$`, "iu");
 const QUOTE = "[`\"'*]{0,3}";
 /** A Comms peer, or the number the older service gave a place. A longer run of hex is neither. */
 const ID = `${QUOTE}(?:[0-9a-f]{32}|\\d{6,})\\b${QUOTE}`;
@@ -57,7 +61,7 @@ const TO = `(?: successfully)? (?:to|in|on|with) ${WHERE}${ASKED}${HOW}`;
 
 /** "already posted": a claim even where it names no place, because it says the post was made before this one. */
 const BEFORE = "already (?:been )?(?:posted|delivered)";
-const EVIDENCE = new RegExp(`${PLACE}|\\b${BEFORE}\\b`, "iu");
+const EVIDENCE = new RegExp(`${NAMES_PLACE.source}|\\b${BEFORE}\\b`, "iu");
 
 /** @param {string[]} forms */
 const clause = (...forms) => new RegExp(`^${any(...forms)}$`, "iu");
@@ -100,23 +104,70 @@ const NOT_TWICE = /\balready (?:been )?(?:delivered|posted|sent|shared)\b|(?:\b(
 const OVER_FIRST = /\b(?:done|complete|completed|finished|wrapped up)\b/i;
 const SAID_FIRST = /\b(?:delivered|posted|sent)\b|^(?:[^\p{L}\p{N}\s]+\s*)?(?:I(?:['’]ve| have)? )?shared (?:the|this|that|it|your|a|an|today['’]s)\b[^,;:]*\b(?:in|to|with|on) (?:the )?(?:todoist )?(?:comms )?(?:conv(?:ersation)?|dm|thread)\b/iu;
 
+/** @param {string} text */
+const firstSentence = (text) => text.split(/(?<=[.!])\s+/)[0];
 /** Whether the rule before this one held `text`, for a text that the grammar above accepts. @param {string} text */
 function heldBefore(text) {
   const first = text.split(/\n\s*\n/)[0].replace(/\s+/g, " ");
   if (first.length > 400 || !NAMED_BEFORE.test(first) || FAILED.test(first)) return false;
   if (DENIED.test(first) && !NOT_TWICE.test(first)) return false;
-  const sentence = first.split(/(?<=[.!])\s+/)[0];
+  const sentence = firstSentence(first);
   return OPENED.test(first) || OVER_FIRST.test(sentence) || (sentence.length <= 200 && SAID_FIRST.test(sentence));
 }
 
-const NAMED_FAILED = new RegExp(`\\bobserve: (?=${FAILED.source})\\p{L}+ `, "giu");
-/** `text` with the five forms this rule adds written as the rule before it knew them. @param {string} text */
-const asBefore = (text) => text
-  .replace(/\s*\n\s*/g, " ") // a recap split over paragraphs
-  .replace(/\b(posted|sent)((?: (?!and |shared |delivered )[^\s.!;,—–-]+)*?) to ((?:todoist )?comms)\b(?! (?:conv|dm|thread))/giu, "$1$2, delivered to $3") // only "Comms" named
-  .replace(/\bshared with\b/giu, "posted to")
-  .replace(/\b(?:so )?(?:nothing (?:more|else) (?:was |is )?(?:sent|posted|needed)|there is nothing(?: more| else)? to do)\b[.!;,]?\s*/giu, "")
-  .replace(NAMED_FAILED, "observe "); // a job named after a failure
+/** The five forms this rule holds and the rule before it posted, each as that rule would have known it; the first is in isCronMetaRecap. */
+const NOTHING_ELSE = clause("(?:so )?nothing (?:more|else) (?:was |is )?(?:sent|posted|needed)", "(?:so )?there is nothing(?: more| else)? to do");
+const ONLY_COMMS = new RegExp(`\\b(posted|sent)\\b(.*) to ${COMMS}`, "iu");
+const NAMED_FAILED = new RegExp(`^observe: (?=${FAILED.source})\\p{L}+ `, "iu");
+/** One clause of the grammar, its places still marks. @param {string} words */
+const asBefore = (words) => words
+  .replace(ONLY_COMMS, `$1$2, delivered to ${COMMS}`)
+  .replace(/\bshared with\b/iu, "posted to")
+  .replace(NAMED_FAILED, "observe ");
+
+/** Bold, or a tick between words: the rule before read them, the grammar doesn't, so no form is looked for beside them. */
+const MARKED = /\*\*|\S\s*[✅✔☑]\u{FE0F}?\s*[\p{L}\p{N}]/u;
+
+/**
+ * Reads one paragraph by the grammar: null when a clause says more than a recap does. `was` is the paragraph as the rule before
+ * would have known it.
+ * @param {string} paragraph
+ * @param {boolean} claimed whether a paragraph before made the claim
+ */
+function read(paragraph, claimed) {
+  let place = false, was = "", end = "";
+  for (const line of paragraph.split("\n")) {
+    const plain = line.replace(/\*\*|[✅✔☑]\u{FE0F}?/gu, "").replace(/\s+/g, " ").trim();
+    const label = claimed ? TALLY_LABEL.exec(plain)?.[0] : undefined;
+    if (label) {
+      if (!plain.slice(label.length).replace(BY_GRADE, "").split(CLAUSE_END).every((part) => !part.trim() || TALLY.test(part.trim()))) return null;
+      was += `${end} ${plain}`;
+      end = "";
+      continue;
+    }
+    /** @type {string[]} */
+    const places = [];
+    /** @type {string[]} */
+    const vague = [];
+    const said = plain
+      .replace(PLACES, (name) => { places.push(name); return IS_COMMS.test(name) ? COMMS : PLACE; })
+      .replace(VAGUE_PLACES, (name) => { vague.push(name); return VAGUE; });
+    const ends = [...said.matchAll(new RegExp(CLAUSE_END, "gu"))].map((m) => m[0]);
+    for (const [i, part] of said.split(CLAUSE_END).entries()) {
+      const words = part.trim();
+      if (words && !BESIDE.test(words)) {
+        if (!CLAIM.test(words)) return null;
+        if (EVIDENCE.test(words)) claimed = true;
+        if (NAMES_PLACE.test(words)) place = true;
+      }
+      // "Nothing else was posted" is left out and a full stop stands for it, so that what was apart stays apart.
+      if (NOTHING_ELSE.test(words)) { end = was ? "." : ""; continue; }
+      was += `${end} ${asBefore(words).replace(NAMES_PLACE_ALL, () => places.shift() ?? "").replaceAll(VAGUE, () => vague.shift() ?? "")}`;
+      end = ends[i] ?? "";
+    }
+  }
+  return { claimed, place, was: (was + end).trim() };
+}
 
 /**
  * Whether a send only says that something was already delivered, and where. Any clause that says more makes it false, and
@@ -126,18 +177,20 @@ const asBefore = (text) => text
 export function isCronMetaRecap(text) {
   const s = typeof text === "string" ? text.trim() : "";
   if (!s || s.length > MAX_CHARS) return false;
-  let claimed = false;
-  for (const line of s.replace(/^❌\s*/u, "").split("\n")) {
-    const plain = line.replace(/\*\*|[✅✔☑]\u{FE0F}?/gu, "").replace(/\s+/g, " ").trim();
-    const label = claimed ? TALLY_LABEL.exec(plain)?.[0] : undefined;
-    const said = label ? plain.slice(label.length).replace(BY_GRADE, "") : plain.replace(PLACES, PLACE).replace(VAGUE_PLACES, VAGUE);
-    for (const part of said.split(CLAUSE_END)) {
-      const words = part.trim();
-      if (!words) continue;
-      if (label ? TALLY.test(words) : BESIDE.test(words)) continue;
-      if (label || !CLAIM.test(words)) return false;
-      if (EVIDENCE.test(words)) claimed = true;
-    }
+  const paragraphs = s.replace(/^❌\s*/u, "").split(/\n\s*\n/);
+  const all = [];
+  for (const p of paragraphs) {
+    const one = read(p, all.at(-1)?.claimed ?? false);
+    if (!one) return false;
+    all.push(one);
   }
-  return claimed && (heldBefore(s) || heldBefore(asBefore(s)));
+  const at = all.findIndex((one) => one.claimed);
+  if (at < 0) return false;
+  if (heldBefore(s)) return true;
+  // The lengths are read on the text as written: a form taken out makes no long one short.
+  const own = paragraphs[at].replace(/\s+/g, " ").trim();
+  if (MARKED.test(own) || own.length > 400 || firstSentence(own).length > 200) return false;
+  // The first form: the claim's paragraph comes after others. It names a place and is a recap by itself, and they deny nothing.
+  if (at > 0 && (!all[at].place || all.slice(0, at).some((one) => DENIED.test(one.was)))) return false;
+  return heldBefore(all[at].was) && heldBefore(all.map((one) => one.was).join(" "));
 }

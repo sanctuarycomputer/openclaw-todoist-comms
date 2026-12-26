@@ -417,9 +417,10 @@ for (const [path, extra] of [["a cron delivery", {}], ["a message-tool send", { 
     assert.equal((await send(`conv:${PEER}`, bare)).suppressed, true);
     assert.deepEqual(await send(`thread:${TPEER}`, bare), { messageId: "cb0", suppressed: true });
     assert.deepEqual([s.api.posts().length, s.api.count("comments/add")], [0, 0]);
-    await send(`conv:${PEER}`, news);
-    await send(`thread:${TPEER}`, news);
-    assert.deepEqual([s.api.posts().map((p) => p.content), s.api.commentAdds().map((c) => c.content)], [[news], [news]]);
+    // News after a first paragraph, and after the first 160 characters, that are a bare recap.
+    const late = `${bare}${" ".repeat(160 - bare.length)}\n\nThe Stripe sync is down.`;
+    for (const text of [news, late]) { await send(`conv:${PEER}`, text); await send(`thread:${TPEER}`, text); }
+    assert.deepEqual([s.api.posts().map((p) => p.content), s.api.commentAdds().map((c) => c.content)], [[news, late], [news, late]]);
     assertNeverWide(s.api);
   });
 }

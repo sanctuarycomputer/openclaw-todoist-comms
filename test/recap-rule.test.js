@@ -164,3 +164,45 @@ test("683: what the rule before this one let through, and only the grammar stops
     assert.equal(isCronMetaRecap(text), false, text);
   }
 });
+
+test("683: only Comms named means Comms and no place in it, however the place is spelled (finals FB1, FB2)", () => {
+  const p = PEERS[0];
+  for (const text of [
+    "Digest sent to Comms  conversation 7080480.", `Digest sent to Comms  thread (${p}).`, "Digest posted to Comms  dm 7080480.", "Digest sent to Comms\tconversation 7080480.",
+    "Digest sent to comms:conversation 7080480.", "Digest sent to comms:dm:7080480.", `Digest posted to comms:thread (${p}).`,
+    "Sent\n**shared** to Comms.", "Posted in the thread:\nI've **delivered** it to Comms.", "Posted in the thread:\nI've delivered it to Comms.", "Posted\nI've delivered the digest to Comms.",
+    "Digest posted **to the correct destination**. Nothing else was posted.",
+  ]) assert.equal(isCronMetaRecap(text), false, text);
+});
+
+test("683: \"nothing else was posted\" taken out leaves no evidence of its own (finals FA2)", () => {
+  for (const text of ["Digest posted to conversation 7080480. Delivered — nothing else was posted.", "Digest posted to conversation 7080480. Delivered — nothing else was posted. Run complete.",
+    `Plus the summary. Nothing more is needed — the digest was posted to thread ${PEERS[0]}.`, `Digest posted to Comms thread (${PEERS[0]}). Delivered — there is nothing to do.`]) {
+    assert.equal(isCronMetaRecap(text), false, text);
+  }
+});
+
+test("683: a later paragraph excuses nothing in the one before it (finals FA1, FB3)", () => {
+  posted(
+    "Digest posted to @.\nRun summary: No new Challenge proposals filed this run.\n\nAlready posted.", "Digest posted to @.\nRun summary: No new Challenge proposals filed this run.\n\nI won't post it again.",
+    "Digest posted to @, so no further message is needed.\n\nAlready delivered.", "Digest posted to @, so no further message is needed.\n\nNot sent again.", "Digest shared in @\n\nRun complete",
+    "No further message is needed.\n\nDigest already posted to @.", "Run complete.\n\nDigest shared in @.", "I won't post it again.\n\nDigest posted to @.",
+    "Not sent again.\n\nDigest posted to @.", "Plus the summary.\n\nDigest posted to @.", "Q4 budget shared with @.\n\nSummary: No new findings filed.",
+  );
+  for (const text of ["Digest posted to the thread.\n\nAlready posted.", "Run complete.\n\nAlready posted."]) assert.equal(isCronMetaRecap(text), false, text);
+  held("Run complete.\n\nUnderstood.\n\nDigest posted to @.", "✅ Run complete.\n\nDigest posted to @ ✅\n\n**Result:** ✅ Success.", "**Run complete.**\n\nDigest posted to @.");
+});
+
+test("683: a long note posted for its length stays posted when a form is in it", () => {
+  const over400 = `${Array(6).fill(`Weekly digest posted to thread ${PEERS[0]}.`).join(" ")} Nothing else was posted.`;
+  assert.ok(over400.length > 400 && over400.length - 25 <= 400, String(over400.length));
+  assert.equal(isCronMetaRecap(over400), false);
+  const over200 = `${Array(3).fill(`weekly digest posted to thread ${PEERS[0]}`).join(", ")}, nothing else was posted.`;
+  assert.ok(over200.length > 200 && over200.length - 26 <= 200, String(over200.length));
+  assert.equal(isCronMetaRecap(over200), false);
+});
+
+test("683: a word more in a claim's own slots is news (finals FA3)", () => {
+  posted("Digest posted to @ as a draft.", "Digest posted to @ late.", "Digest posted to @ incomplete.", "Digest posted to @, plus two invoices are overdue.", "Digest already posted to @. No digest posted to @.");
+  assert.equal(isCronMetaRecap("Digest delivered to the designated thread."), true);
+});
