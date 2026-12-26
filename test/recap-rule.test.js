@@ -270,3 +270,41 @@ test("683: a job's name and what opens a note are read as the rule before read t
   assert.equal(isCronMetaRecap(`It shared in thread ${PEERS[0]}. Observe: Errors finished — report already delivered.`), true);
   posted("Just shared the digest in @.", "Run complete. Digest already po\u017fted.", "Delivered — digest already \u017fent to @, no further message needed.");
 });
+
+test("683: only the forms are undone, where they stand; every other character counts as written (task review 1, pass 7)", () => {
+  const claim = `digest posted to thread ${PEERS[0]}`;
+  // A blank before an end, at the opener's 80 characters: no form in the first, one paragraph more in the second.
+  const shared = (/** @type {string} */ end) => `It shared in thread ${PEERS[0]} as required${end} Observe: Bugs finished — report already delivered.`;
+  assert.deepEqual([shared("."), shared(" ."), `Run complete.\n\n${shared(" .")}`].map(isCronMetaRecap), [true, false, false]);
+  // And at the 200 of a first sentence, behind the fourth form.
+  const parts = [claim, `q1 q1 q1 q1 q1 ${claim}`, `q1 q1 q1 q1 ${claim}`];
+  assert.equal(isCronMetaRecap(`Nothing else was posted. ${parts.join(", ")}`), true);
+  assert.equal(isCronMetaRecap(`Nothing else was posted. ${parts.join(" , ")}`), false);
+  // A form cut out of a sentence doesn't make two of it; one that stood between two doesn't make one.
+  const [a, b] = [`${claim}, q1 q1 q1 q1 q1 ${claim}`, `q1 q1 q1 q1 ${claim}, q1 q1 ${claim}`];
+  for (const end of [", ", " and ", "\n"]) assert.equal(isCronMetaRecap(`Nothing else was posted. ${a}${end}nothing more is needed${end}${b}`), false, end);
+  assert.deepEqual([`${a}, nothing more is needed. ${b}`, `${a}. Nothing more is needed, ${b}`, `${a}. Nothing more is needed. ${b}`].map(isCronMetaRecap), [false, false, true]);
+  posted("Q4 budget shared in @ — There is nothing to do, Observe: Bugs finished", "Report shared in @:\nUnderstood\nNothing else was posted — Run complete.");
+  // What stays when a sentence at the start goes must be plain.
+  posted("✅ Nothing more is needed. — Understood. Digest posted to @.", "✅ There is nothing to do. — I've shared the digest in @.");
+  held("✅ Nothing more is needed. Understood. Digest posted to @.", "Nothing more is needed. There is nothing to do. Digest posted to @.", "✅\nDigest shared with @.",
+    "Digest posted to @, nothing else was posted, run complete.", "Digest posted to @. Nothing else was posted. There is nothing to do. ✅");
+  // The blank before an empty line, with a form in a paragraph of 400.
+  const full = `Nothing else was posted. ${["", "ads ", "q1 q1 ", "q1 q1 ", "q1 q1 ", "q1 q1 "].map((name) => `${name}${claim}.`).join(" ")}`;
+  assert.equal(full.length, 400);
+  assert.deepEqual([`${full}\n\n✅`, `${full} \n\n✅`].map(isCronMetaRecap), [true, false]);
+  // With u, the denial words' ends move too.
+  posted("Observe: No\u017f finished. Digest posted to @.");
+  // Four sentences of the fourth form at most, over the whole text.
+  const more = "\n\nGot it. There is nothing to do. Understood.";
+  held(`Digest posted to @. Nothing else was posted. Got it.${more.repeat(3)}`);
+  posted(`Digest posted to @. Nothing else was posted. Got it.${more.repeat(4)}`);
+  // A tick between two clauses, and the character that stands for Comms after a real one.
+  posted("Digest posted to @ ✔. Nothing else was posted.", "Digest posted to @ ☑. Nothing else was posted.");
+  assert.equal(isCronMetaRecap("Digest posted to Comms. Digest delivered to \u0003."), false);
+  // A mark counts unless a blank and the first word come after it.
+  for (const text of ["❌Digest sent to Comms.", "❌ ; Digest sent to Comms.", "✅Digest sent to Comms."]) assert.equal(isCronMetaRecap(text), false, text);
+  held("❌ Digest shared with @.");
+  // Two places in one clause.
+  held("Digest shared with @ as required by the job's Deliver To field.");
+});

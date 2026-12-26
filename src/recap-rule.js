@@ -9,6 +9,8 @@
 // The rule reads the text alone. A cron delivery and the agent's message tool reach sendToComms alike, and it holds for both.
 
 const MAX_CHARS = 1500;
+/** How many sentences of the fourth form a text may have; each can be cut out in three ways. One with more is posted. */
+const MAX_CUT = 4;
 
 /** @param {string[]} forms */
 const any = (...forms) => `(?:${forms.join("|")})`;
@@ -111,50 +113,53 @@ const firstSentence = (text) => text.split(/(?<=[.!])\s+/)[0];
 /**
  * Whether the rule before this one held `text`, for a text that the grammar above accepts.
  * @param {string} text
- * @param {number} left how many characters of the text as written `text` has left out; they count toward the lengths
  */
-function heldBefore(text, left = 0) {
+function heldBefore(text) {
   const first = text.split(/\n\s*\n/)[0].replace(/\s+/g, " ");
-  if (first.length + left > 400 || !NAMED_BEFORE.test(first) || FAILED.test(first)) return false;
+  if (first.length > 400 || !NAMED_BEFORE.test(first) || FAILED.test(first)) return false;
   if (DENIED.test(first) && !NOT_TWICE.test(first)) return false;
   const sentence = firstSentence(first);
-  return OPENED.test(first) || OVER_FIRST.test(sentence) || (sentence.length + left <= 200 && (SAID_FIRST.test(sentence) || SHARED_FIRST.test(sentence)));
+  return OPENED.test(first) || OVER_FIRST.test(sentence) || (sentence.length <= 200 && (SAID_FIRST.test(sentence) || SHARED_FIRST.test(sentence)));
 }
 
 /** The five forms this rule holds and the rule before it posted, each as that rule would have known it; the first is in isCronMetaRecap. */
 const NOTHING_ELSE = clause("(?:so )?nothing (?:more|else) (?:was |is )?(?:sent|posted|needed)", "(?:so )?there is nothing(?: more| else)? to do");
 const ONLY_COMMS = new RegExp(`\\b(posted|sent)\\b(.*) to ${COMMS}`, "iu");
 const NAMED_FAILED = new RegExp(`^(observe: )((?=${FAILED.source})\\p{L}+) `, "iu");
-/** One clause of the grammar, its places still marks; never shorter than it was, for the lengths. @param {string} words */
+/** One clause of the grammar, its places still marks; never shorter than it was, for the old lengths. @param {string} words */
 const asBefore = (words) => words
   .replace(ONLY_COMMS, `$1$2, delivered to ${COMMS}`)
   .replace(/\bshared with\b(.*)/iu, "posted to$1 x")
   .replace(NAMED_FAILED, (_, observe, name) => `${observe}${"x".repeat(name.length)} `);
 
-/** A paragraph without the one mark before its first word and the tick at its end. @param {string} paragraph */
-const bare = (paragraph) => paragraph.replace(/\s+/g, " ").trim().replace(/^[❌✅✔☑]\u{FE0F}? (?=\p{L})/u, "").replace(/ ?[✅✔☑]\u{FE0F}?$/u, "");
 /**
- * Whether a paragraph has no mark that the grammar passes over and the rule before read: bold, a tick, a cross. One mark before the
- * first word and a tick at the end said nothing to that rule either.
+ * Whether a paragraph has bold, a tick or a cross in it, which the grammar passes over; no form is looked for beside one. One mark and a
+ * blank before the first word, or a tick at the end, doesn't count.
  * @param {string} paragraph
  */
-const unmarked = (paragraph) => !["**", "✅", "✔", "☑", "❌"].some((mark) => bare(paragraph).includes(mark));
+const marked = (paragraph) => /\*\*|[❌✅✔☑]/u.test(paragraph.replace(/\s+/g, " ").trim().replace(/^[❌✅✔☑]\u{FE0F}? (?=\p{L})/u, "").replace(/ ?[✅✔☑]\u{FE0F}?$/u, ""));
 
+/** What the grammar passes over anywhere in a line: bold and ticks. */
+const PASSED_OVER = /\*\*|[✅✔☑]\u{FE0F}?/gu;
 /**
- * Reads one paragraph by the grammar: null when a clause says more than a recap does. `was` is the paragraph as the rule before
- * would have known it.
+ * A clause's words as written, and as the rule before would have known them: null for the fourth form, which it had no reading of.
+ * @typedef {{ said: string, was: string | null }} Clause
+ */
+/**
+ * Reads one paragraph by the grammar: null when a clause says more than a recap does.
  * @param {string} paragraph
  * @param {boolean} claimed whether a paragraph before made the claim
  */
 function read(paragraph, claimed) {
-  let place = false, was = "", end = "";
+  let place = false;
+  /** @type {Clause[]} */
+  const clauses = [];
   for (const line of paragraph.split("\n")) {
-    const plain = line.replace(/\*\*|[✅✔☑]\u{FE0F}?/gu, "").replace(/\s+/g, " ").trim();
+    const plain = line.replace(PASSED_OVER, "").replace(/\s+/g, " ").trim();
     const label = claimed ? TALLY_LABEL.exec(plain)?.[0] : undefined;
     if (label) {
       if (!plain.slice(label.length).replace(BY_GRADE, "").split(CLAUSE_END).every((part) => !part.trim() || TALLY.test(part.trim()))) return null;
-      was += `${end} ${plain}`;
-      end = "";
+      clauses.push({ said: plain, was: plain });
       continue;
     }
     /** @type {string[]} */
@@ -164,21 +169,55 @@ function read(paragraph, claimed) {
     const said = plain
       .replace(PLACES, (name) => { places.push(name); return IS_COMMS.test(name) ? COMMS : PLACE; })
       .replace(VAGUE_PLACES, (name) => { vague.push(name); return VAGUE; });
-    const ends = [...said.matchAll(new RegExp(CLAUSE_END, "gu"))].map((m) => m[0]);
-    for (const [i, part] of said.split(CLAUSE_END).entries()) {
+    for (const part of said.split(CLAUSE_END)) {
       const words = part.trim();
-      if (words && !BESIDE.test(words)) {
+      if (!words) continue;
+      if (!BESIDE.test(words)) {
         if (!CLAIM.test(words)) return null;
         if (EVIDENCE.test(words)) claimed = true;
         if (NAMES_PLACE.test(words)) place = true;
       }
-      // "Nothing else was posted" is left out and a full stop stands for it, so that what was apart stays apart.
-      if (NOTHING_ELSE.test(words)) { end = was ? "." : ""; continue; }
-      was += `${end} ${asBefore(words).replace(NAMES_PLACE_ALL, () => places.shift() ?? "").replaceAll(VAGUE, () => vague.shift() ?? "")}`;
-      end = ends[i] ?? "";
+      const [named, unnamed] = [places.splice(0, words.match(NAMES_PLACE_ALL)?.length ?? 0), vague.splice(0, words.split(VAGUE).length - 1)];
+      const spelled = (/** @type {string} */ text) => {
+        const [a, b] = [[...named], [...unnamed]];
+        return text.replace(NAMES_PLACE_ALL, () => a.shift() ?? "").replaceAll(VAGUE, () => b.shift() ?? "");
+      };
+      clauses.push({ said: spelled(words), was: NOTHING_ELSE.test(words) ? null : spelled(asBefore(words)) });
     }
   }
-  return { claimed, place, was: (was + end).trim() };
+  return { claimed, place, clauses };
+}
+
+/**
+ * A paragraph as written, with the forms alone undone, each where it stands; every other character stays, so a text with no form
+ * comes back as it was. A clause of the fourth form is cut out with the end before it, or the one after it, or both for a full
+ * stop: each way is given, for the rule before must have held them all. None is given when it can't be told what goes, and the text is posted.
+ * @param {string} paragraph
+ * @param {Clause[]} clauses
+ */
+function undone(paragraph, clauses) {
+  const text = paragraph.replace(/\s+/g, " ");
+  /** What stands between the clauses. @type {string[]} */
+  const between = [];
+  let from = 0;
+  for (const { said } of clauses) {
+    const at = text.indexOf(said, from);
+    if (at < 0) return [];
+    between.push(text.slice(from, at));
+    from = at + said.length;
+  }
+  between.push(text.slice(from));
+  let ways = [between[0]];
+  for (let i = 0; i < clauses.length; i++) {
+    const { was } = clauses[i], first = i;
+    if (was !== null) { ways = ways.map((way) => way + was + between[i + 1]); continue; }
+    while (clauses[i + 1]?.was === null) i++;
+    const after = between[i + 1];
+    if (first > 0) ways = ways.flatMap((way) => { const head = way.slice(0, way.length - between[first].length); return [way, head + after, `${head}. `]; });
+    // At the start only its own end goes; with another end behind that, it isn't plain what stays.
+    else if (i + 1 < clauses.length && after.trim().includes(" ")) return [];
+  }
+  return ways;
 }
 
 /**
@@ -190,6 +229,7 @@ export function isCronMetaRecap(text) {
   const s = typeof text === "string" ? text.trim() : "";
   if (!s || s.length > MAX_CHARS) return false;
   const paragraphs = s.split(/\n\s*\n/);
+  /** @type {{ claimed: boolean, place: boolean, clauses: Clause[] }[]} */
   const all = [];
   for (const p of paragraphs) {
     const one = read(all.length ? p : p.replace(/^❌\s*/u, ""), all.at(-1)?.claimed ?? false);
@@ -203,11 +243,14 @@ export function isCronMetaRecap(text) {
   if ([PLACE, VAGUE, COMMS].some((mark) => s.includes(mark))) return false;
   // The long s and the Kelvin sign: the patterns of the forms read them as s and k, most of the rule before's didn't.
   if (/[\u017f\u212a]/.test(s)) return false;
-  // The lengths are read on the text as written: neither a form nor a mark taken out makes a long one short.
+  // The old lengths hold for the text as written too: a form cut out makes no long one short.
   const own = paragraphs[at].replace(/\s+/g, " ");
-  if (!paragraphs.slice(0, at + 1).every(unmarked) || own.length > 400 || firstSentence(own).length > 200) return false;
+  if (paragraphs.slice(0, at + 1).some(marked) || own.length > 400 || firstSentence(own).length > 200) return false;
+  if (all.flatMap((one) => one.clauses).filter((one) => one.was === null).length > MAX_CUT) return false;
+  const ways = paragraphs.map((p, i) => undone(i > at ? p.replace(PASSED_OVER, "") : p, all[i].clauses));
   // The first form: the claim's paragraph comes after others. It names a place and is a recap by itself, and they deny nothing.
-  if (at > 0 && (!all[at].place || all.slice(0, at).some((one) => DENIED.test(one.was)))) return false;
-  const left = paragraphs.slice(0, at + 1).reduce((n, p) => n + p.replace(/\s+/g, " ").length - bare(p).length, 0);
-  return heldBefore(all[at].was, left) && heldBefore(all.map((one) => one.was).join(" "), left);
+  if (at > 0 && (!all[at].place || ways.slice(0, at).flat().some((way) => DENIED.test(way)))) return false;
+  let joined = [""];
+  for (const each of ways) joined = joined.flatMap((before) => each.map((way) => `${before} ${way}`));
+  return joined.length > 0 && [...ways[at], ...joined.map((way) => way.slice(1))].every((way) => heldBefore(way));
 }
