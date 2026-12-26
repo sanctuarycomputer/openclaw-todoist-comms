@@ -234,11 +234,25 @@ test("683: a blank before an empty line counts toward the old limits, as it did"
     assert.equal(isCronMetaRecap(`${text}\n\n✅`), true, text);
     assert.equal(isCronMetaRecap(`${text} \n\n✅`), false, text);
   }
+  // A claim split over paragraphs is as long as its paragraphs together, the marks counted.
+  const split = [3, 3, 2, 2, 2, 2].map((n) => `${"q1 ".repeat(n)}${claim}.`).join(" ");
+  assert.equal(`Understood ${split}`.length, 400);
+  assert.equal(isCronMetaRecap(`Understood\n\n${split}`), true);
+  assert.equal(isCronMetaRecap(`❌ Understood\n\n${split}`), false);
+  // Beside a form too: the mark before the first word and the tick at the end count (task review 1, pass 6).
+  const s199 = `${claim}, q1 q1 q1 q1 q1 ${claim}, q1 q1 q1 q1 ${claim}`;
+  assert.equal(s199.length, 199);
+  assert.equal(isCronMetaRecap(`Nothing else was posted. ${s199}`), true);
+  for (const text of [`Nothing else was posted. ${s199} ✅`, `❌ Nothing else was posted. ${s199}`, `Run complete.\n\nNothing else was posted. ${s199} ✅`, `Nothing else was posted. ${s199.replace("posted to", "shared with")}`]) {
+    assert.equal(isCronMetaRecap(text), false, text);
+  }
 });
 
 test("683: a letter that only the flag u reads as s or k is another letter, as it was (finals FA1, FB1)", () => {
-  posted("Digest po\u017fted to @.", "Report \u017fent to @.", "I've po\u017fted the digest to @.", "Digest posted to @. Nothing el\u017fe was posted.", "Digest posted to @. There i\u017f nothing to do.");
-  for (const text of ["Digest po\u017fted to Comms.", "Digest \u017fent to Comms.", "DIGEST PO\u017fTED TO THREAD 7080480."]) assert.equal(isCronMetaRecap(text), false, text);
+  posted("Digest po\u017fted to @.", "Report \u017fent to @.", "I've po\u017fted the digest to @.", "Digest posted to @. Nothing el\u017fe was posted.", "Digest posted to @. There i\u017f nothing to do.",
+    "Digest already \u017fhared to @. No further message is needed.", "Weekly review fini\u017fhed. Digest shared in @.");
+  held("Digest posted to Clo\u017fed @.");
+  for (const text of ["Digest po\u017fted to Comms.", "Digest \u017fent to Comms.", "DIGEST PO\u017fTED TO THREAD 7080480.", "Wee\u212aly report posted to Comms.", "Digest already po\u017fted to the thread."]) assert.equal(isCronMetaRecap(text), false, text);
 });
 
 test("683: a cross on a later paragraph, six digits, a semicolon and blanks around the note (finals FA3, FB3)", () => {
@@ -249,4 +263,10 @@ test("683: a cross on a later paragraph, six digits, a semicolon and blanks arou
 
 test("683: forms one and four together are posted where only the claim's opening makes it a recap (finals FB2)", () => {
   posted("There is nothing to do.\n\nI have shared the digest in @.", "There is nothing to do.\n\nGot it. Digest posted to @.");
+});
+
+test("683: a job's name and what opens a note are read as the rule before read them", () => {
+  assert.equal(isCronMetaRecap(`It shared in thread ${PEERS[0]} as required. Observe: Errors finished — report already delivered.`), false);
+  assert.equal(isCronMetaRecap(`It shared in thread ${PEERS[0]}. Observe: Errors finished — report already delivered.`), true);
+  posted("Just shared the digest in @.", "Run complete. Digest already po\u017fted.", "Delivered — digest already \u017fent to @, no further message needed.");
 });

@@ -108,32 +108,37 @@ const SHARED_FIRST = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:I(?:['’]ve| have)? )?shared 
 
 /** @param {string} text */
 const firstSentence = (text) => text.split(/(?<=[.!])\s+/)[0];
-/** Whether the rule before this one held `text`, for a text that the grammar above accepts. @param {string} text */
-function heldBefore(text) {
+/**
+ * Whether the rule before this one held `text`, for a text that the grammar above accepts.
+ * @param {string} text
+ * @param {number} left how many characters of the text as written `text` has left out; they count toward the lengths
+ */
+function heldBefore(text, left = 0) {
   const first = text.split(/\n\s*\n/)[0].replace(/\s+/g, " ");
-  if (first.length > 400 || !NAMED_BEFORE.test(first) || FAILED.test(first)) return false;
+  if (first.length + left > 400 || !NAMED_BEFORE.test(first) || FAILED.test(first)) return false;
   if (DENIED.test(first) && !NOT_TWICE.test(first)) return false;
   const sentence = firstSentence(first);
-  return OPENED.test(first) || OVER_FIRST.test(sentence) || (sentence.length <= 200 && (SAID_FIRST.test(sentence) || SHARED_FIRST.test(sentence)));
+  return OPENED.test(first) || OVER_FIRST.test(sentence) || (sentence.length + left <= 200 && (SAID_FIRST.test(sentence) || SHARED_FIRST.test(sentence)));
 }
 
 /** The five forms this rule holds and the rule before it posted, each as that rule would have known it; the first is in isCronMetaRecap. */
 const NOTHING_ELSE = clause("(?:so )?nothing (?:more|else) (?:was |is )?(?:sent|posted|needed)", "(?:so )?there is nothing(?: more| else)? to do");
 const ONLY_COMMS = new RegExp(`\\b(posted|sent)\\b(.*) to ${COMMS}`, "iu");
-const NAMED_FAILED = new RegExp(`^observe: (?=${FAILED.source})\\p{L}+ `, "iu");
-/** One clause of the grammar, its places still marks. @param {string} words */
+const NAMED_FAILED = new RegExp(`^(observe: )((?=${FAILED.source})\\p{L}+) `, "iu");
+/** One clause of the grammar, its places still marks; never shorter than it was, for the lengths. @param {string} words */
 const asBefore = (words) => words
   .replace(ONLY_COMMS, `$1$2, delivered to ${COMMS}`)
-  .replace(/\bshared with\b/iu, "posted to")
-  .replace(NAMED_FAILED, "observe ");
+  .replace(/\bshared with\b(.*)/iu, "posted to$1 x")
+  .replace(NAMED_FAILED, (_, observe, name) => `${observe}${"x".repeat(name.length)} `);
 
+/** A paragraph without the one mark before its first word and the tick at its end. @param {string} paragraph */
+const bare = (paragraph) => paragraph.replace(/\s+/g, " ").trim().replace(/^[❌✅✔☑]\u{FE0F}? (?=\p{L})/u, "").replace(/ ?[✅✔☑]\u{FE0F}?$/u, "");
 /**
  * Whether a paragraph has no mark that the grammar passes over and the rule before read: bold, a tick, a cross. One mark before the
  * first word and a tick at the end said nothing to that rule either.
  * @param {string} paragraph
  */
-const unmarked = (paragraph) => !["**", "✅", "✔", "☑", "❌"].some((mark) => paragraph.trim()
-  .replace(/^[❌✅✔☑]\u{FE0F}? (?=\p{L})/u, "").replace(/ ?[✅✔☑]\u{FE0F}?$/u, "").includes(mark));
+const unmarked = (paragraph) => !["**", "✅", "✔", "☑", "❌"].some((mark) => bare(paragraph).includes(mark));
 
 /**
  * Reads one paragraph by the grammar: null when a clause says more than a recap does. `was` is the paragraph as the rule before
@@ -196,12 +201,13 @@ export function isCronMetaRecap(text) {
   if (heldBefore(s)) return true;
   // A text with one of the characters that places are swapped for can't be put back as it was.
   if ([PLACE, VAGUE, COMMS].some((mark) => s.includes(mark))) return false;
-  // The long s and the Kelvin sign: the patterns of the forms read them as s and k, the rule before didn't.
+  // The long s and the Kelvin sign: the patterns of the forms read them as s and k, most of the rule before's didn't.
   if (/[\u017f\u212a]/.test(s)) return false;
-  // The lengths are read on the text as written: a form taken out makes no long one short.
+  // The lengths are read on the text as written: neither a form nor a mark taken out makes a long one short.
   const own = paragraphs[at].replace(/\s+/g, " ");
   if (!paragraphs.slice(0, at + 1).every(unmarked) || own.length > 400 || firstSentence(own).length > 200) return false;
   // The first form: the claim's paragraph comes after others. It names a place and is a recap by itself, and they deny nothing.
   if (at > 0 && (!all[at].place || all.slice(0, at).some((one) => DENIED.test(one.was)))) return false;
-  return heldBefore(all[at].was) && heldBefore(all.map((one) => one.was).join(" "));
+  const left = paragraphs.slice(0, at + 1).reduce((n, p) => n + p.replace(/\s+/g, " ").length - bare(p).length, 0);
+  return heldBefore(all[at].was, left) && heldBefore(all.map((one) => one.was).join(" "), left);
 }
