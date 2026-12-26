@@ -1,7 +1,7 @@
 // Receipt for a suppressed cron meta-recap.
 //
 // The outbound adapter drops a header-less final message that only recaps "already
-// posted" (see isCronMetaRecap in routing.js). openclaw counts a cron delivery as
+// posted" (see isCronMetaRecap in recap-rule.js). openclaw counts a cron delivery as
 // delivered only when the channel returns at least one message id
 // (run-delivery: `delivered = deliveryResults.length > 0`), so a bare suppression is
 // recorded as deliveryStatus "not-delivered" even though the report is sitting in the

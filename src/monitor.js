@@ -158,7 +158,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     }
   };
   const { alert, critical, apology, reply, react, probe, threadAudience, threadReply, tellOwner } = createPosters({ client, dms, owners: postableTo(account.config), answered: answerableTo(account.config), ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal, policy: livePolicy });
-  const reports = createDmReports({ alert, owners, botSenders, log, now });
+  const reports = createDmReports({ alert, owners, botSenders, defaultTo: account.defaultTo, log, now });
   // Monitor-lived: a restart resets the windows (at most one more window of turns); the
   // mutes it writes persist in the file.
   const loopBreaker = createLoopBreaker({ mutes, notify: critical, config: guards.loopBreaker, log, now, env });

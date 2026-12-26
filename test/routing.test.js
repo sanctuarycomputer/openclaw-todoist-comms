@@ -2,7 +2,6 @@ import "./no-network.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  isCronMetaRecap,
   parseTarget,
   resolveOutboundTarget,
   cleanCommsMarkup,
@@ -23,6 +22,7 @@ import {
   firstSightCursor,
   routingPeer,
 } from "../src/routing.js";
+import { isCronMetaRecap } from "../src/recap-rule.js";
 
 const BOT = 634870; // Stacksbot
 

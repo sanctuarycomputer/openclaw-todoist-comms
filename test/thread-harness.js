@@ -7,15 +7,17 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCursorStore } from "../src/state.js";
+import { ownRuntime, startOwn } from "./own-start.js";
 import { session, stubSdk } from "./sdk-stubs.js";
 import { BOT, DM, OWNER, PEER, fakeComms, idOf, peerOf, threadWith } from "./fake-comms.js";
 
+/** What the latest start asked of openclaw. A turn left over from an earlier start writes to its own (own-start.js). */
 export const asked = { ingress: [], route: [] };
-globalThis.askedOf555 = asked;
+globalThis.askedOf555 = () => ownRuntime().asked;
 export const monitor = stubSdk({
   "openclaw/plugin-sdk/channel-ingress-runtime": `
     export const createChannelIngressResolver = () => ({ message: async (m) => {
-      globalThis.askedOf555.ingress.push(m);
+      globalThis.askedOf555().ingress.push(m);
       return { ingress: { admission: "dispatch" }, commandAccess: { authorized: true } };
     } });
     export const defineStableChannelIngressIdentity = (x) => x;`,
@@ -81,29 +83,30 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
   }
   let current = { channels: { "todoist-comms": { ...SECTION, ...config } } };
   let broken = false;
+  let verbose = false; // each poll logs how many turns run (idle())
   const contexts = [];
   const logs = [];
-  asked.ingress.length = 0;
-  asked.route.length = 0;
-  runtimeStore.setCommsRuntime({
+  Object.assign(asked, { ingress: [], route: [] });
+  const runtime = {
+    asked: { ...asked },
     config: { current: () => { if (broken) throw new Error(typeof broken === "string" ? broken : "the config is being rewritten"); return current; } },
-    logging: { shouldLogVerbose: () => false },
+    logging: { shouldLogVerbose: () => verbose },
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
       inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { contexts.push(ctxPayload); await (dispatch ? dispatch(ctxPayload, delivery) : delivery.deliver({ text: "hello" })); } },
-      routing: { resolveAgentRoute: (r) => { asked.route.push(r); return { agentId: "main", sessionKey: `agent:main:todoist-comms:${r.peer.kind}:${r.peer.id}`, accountId: "default" }; } },
+      routing: { resolveAgentRoute: (r) => { runtime.asked.route.push(r); return { agentId: "main", sessionKey: `agent:main:todoist-comms:${r.peer.kind}:${r.peer.id}`, accountId: "default" }; } },
       session,
     },
-  });
+  };
   const cursors = createCursorStore(join(dir, "cursors.json"));
   await cursors.load();
   for (const [peer, i] of Object.entries(at)) await cursors.setCursor("threads", peer, i);
   const ended = new AbortController();
-  const { stop } = await monitor.monitorCommsProvider({
+  const { stop } = await startOwn(runtimeStore.setCommsRuntime, runtime, () => monitor.monitorCommsProvider({
     abortSignal: ended.signal, accountId: "default", config: current, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
     runtime: { log: (m) => logs.push(m), error: (m) => logs.push(m) }, fetchImpl: api.fetchImpl, now, env: { OPENCLAW_STATE_DIR: dir },
     ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(threadPhaseGraceMs ? { threadPhaseGraceMs } : {}), ...(loadSdk ? { loadSdk } : {}), ...(statusSink ? { statusSink } : {}),
-  });
+  }));
   t.after(() => {
     stop();
     ended.abort();
@@ -137,6 +140,16 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
       const lists = ["conversations/get_unread", "threads/get_unread"];
       const want = lists.map((path) => h.count(path) + n);
       await h.until(() => lists.every((path, i) => h.count(path) >= want[i]), `${n} cycles`);
+    },
+    /**
+     * Waits until no turn runs, by the consumer's own count. The queue says an item is settled before the consumer has let
+     * go of its turn, and a clock moved in between makes that turn look hung, which posts an alert (comms-plugin-683).
+     */
+    async idle() {
+      const from = logs.length;
+      verbose = true;
+      await h.until(() => logs.slice(from).some((l) => l.includes(", 0 turn(s) in flight")), "no turn in flight");
+      verbose = false;
     },
     /** Waits for `n` more DM polls, whatever the thread phase does. */
     async polls(n) {

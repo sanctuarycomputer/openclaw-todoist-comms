@@ -316,6 +316,7 @@ test("641 C1 a thread closed while the agent runs: one refused post, one run, th
   await h.until(() => ended(h), "the settle");
   assert.deepEqual(outcome(h), { state: "skipped", reason: "thread-closed", attempts: 1, posts: 1, runs: 1 });
   assert.ok(lines(h.api).includes("remove ⏳ comment cm0"), lines(h.api).join("\n"));
+  await h.idle();
   h.clock.t += 2 * 3600_000;
   await h.cycles(3);
   assert.deepEqual([h.contexts.length, h.api.commentAdds().length, h.api.posts().length], [1, 1, 0], "not run again, no apology, no alert");
