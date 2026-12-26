@@ -214,8 +214,13 @@ test("monitor: a reply that Comms doesn't take runs the turn again later", { ski
   assert.match(item.lastError, /reply delivery to Comms failed/);
 });
 
-test("monitor: a turn that gives only openclaw's placeholder posts nothing and runs again later", { skip }, async (t) => {
-  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 }, answer: (deliver) => deliver("⚠️ Agent couldn't generate a response. Please try again.") });
+for (const [version, text] of [
+  ["2026.10.35", "⚠️ Agent couldn't generate a response. Please try again."],
+  ["2026.10.35, after a tool", "⚠️ Agent couldn't generate a response. Note: some tool actions may have already been executed — please verify before retrying."],
+  ["2026.12.17", "No answer was returned. Ask again if you still need one."],
+  ["2026.12.17, after a tool", "No answer was returned. Ask again if you still need one. Note: some tool actions may have already been executed — please verify before retrying."],
+]) test(`monitor: a turn that gives only openclaw ${version}'s placeholder posts nothing and runs again later (693)`, { skip }, async (t) => {
+  const s = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1)]) }, at: { [PEER]: 0 }, answer: (deliver) => deliver(text) });
   await until("tried", () => s.state(`conv-msg:${idOf(101)}`)?.lastError);
   const item = s.state(`conv-msg:${idOf(101)}`);
   assert.deepEqual([item.state, item.nextAttemptAt > NOW, s.api.posts()], ["queued", true, []]);
