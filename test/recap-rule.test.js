@@ -135,11 +135,13 @@ test("683: a bare note posted before this rule is still posted, unless it is one
     "Digest posted to @.\nRun summary: No new Challenge proposals filed this run.", "Run complete.\n\nDigest posted to @.\nSummary: No new findings filed.",
     Array(12).fill("Digest posted to @.").join(" "), "Digest posted to @, so no further message is needed.", "No separate message needed. Digest posted to @.",
     "Digest shared in @.", "Digest shared to @.", "I won't post it again. Digest posted to @.", "Plus the summary. Digest posted to @.",
+    "Observe: Not done. Digest posted to @.", Array(5).fill("digest posted to @").join(", "),
   );
   for (const p of PEERS) for (const text of [`Closed thread ${p}`, `No thread ${p}`, `G3D: Closed thread ${p}`, `error:thread:${p}`, `thread ${p} (ERR: Failed)`]) {
     assert.equal(isCronMetaRecap(`Digest posted to ${text}.`), false, text);
   }
-  for (const text of ["Digest shared to Comms.", "I've delivered the digest to Comms.", "Digest posted in the correct destination.", "I've shared the digest in the correct destination."]) assert.equal(isCronMetaRecap(text), false, text);
+  for (const text of ["Digest shared to Comms.", "I've delivered the digest to Comms.", "Digest posted in the correct destination.", "I've shared the digest in the correct destination.",
+    "Digest sent to Comms conversation 7080480.", `Digest posted to Comms thread (${PEERS[0]}).`, "Sent — digest shared to Comms.", "Sent and shared to Comms.", "Posted\nDigest shared to Comms."]) assert.equal(isCronMetaRecap(text), false, text);
 });
 
 test("683: the five forms, each also beside another", () => {

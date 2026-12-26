@@ -108,13 +108,14 @@ function heldBefore(text) {
   return OPENED.test(first) || OVER_FIRST.test(sentence) || (sentence.length <= 200 && SAID_FIRST.test(sentence));
 }
 
+const NAMED_FAILED = new RegExp(`\\bobserve: (?=${FAILED.source})\\p{L}+ `, "giu");
 /** `text` with the five forms this rule adds written as the rule before it knew them. @param {string} text */
 const asBefore = (text) => text
-  .replace(/\s*\n\s*/g, " ") // a claim split over paragraphs
-  .replace(/\b(posted|sent)( [^.!;,]*?)? to ((?:todoist )?comms)\b/giu, "$1$2, delivered to $3") // only "Comms" named
+  .replace(/\s*\n\s*/g, " ") // a recap split over paragraphs
+  .replace(/\b(posted|sent)((?: (?!and |shared |delivered )[^\s.!;,—–-]+)*?) to ((?:todoist )?comms)\b(?! (?:conv|dm|thread))/giu, "$1$2, delivered to $3") // only "Comms" named
   .replace(/\bshared with\b/giu, "posted to")
   .replace(/\b(?:so )?(?:nothing (?:more|else) (?:was |is )?(?:sent|posted|needed)|there is nothing(?: more| else)? to do)\b[.!;,]?\s*/giu, "")
-  .replace(/\bobserve: \p{L}+ /giu, "observe "); // a job named after a failure
+  .replace(NAMED_FAILED, "observe "); // a job named after a failure
 
 /**
  * Whether a send only says that something was already delivered, and where. Any clause that says more makes it false, and
