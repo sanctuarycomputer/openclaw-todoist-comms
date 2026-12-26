@@ -305,6 +305,15 @@ test("683: only the forms are undone, where they stand; every other character co
   // A mark counts unless a blank and the first word come after it.
   for (const text of ["❌Digest sent to Comms.", "❌ ; Digest sent to Comms.", "✅Digest sent to Comms."]) assert.equal(isCronMetaRecap(text), false, text);
   held("❌ Digest shared with @.");
+  // The end after a sentence cut out at the start: held only when the old rule held what follows with that end and without it.
+  posted("✅ Nothing more is needed — Understood. Digest posted to @.", "✅ There is nothing to do, understood. Digest posted to @.");
+  held("Nothing more is needed — Understood. Digest posted to @.", "There is nothing to do, digest posted to @.", "✅ There is nothing to do, digest posted to @.");
+  // A mark inside a clause of a later paragraph; around one, or in a tally, it says nothing.
+  posted("Run complete.\n\nDigest posted to @.\n\nReport no✅w sent to @.", "Run complete.\n\nDigest posted to @.\n\nNot **sent** again.");
+  held("Run complete.\n\nDigest posted to @.\n\n**Understood.** ✅ Got it.");
+  posted("Digest shared with @.\n\n**Summary:** ✅ No new findings filed.\nNothing else was posted.");
+  // A blank at a paragraph's start is one more character that stays.
+  posted("Run complete.\n\n Understood. Digest posted to @.");
   // Two places in one clause.
   held("Digest shared with @ as required by the job's Deliver To field.");
 });

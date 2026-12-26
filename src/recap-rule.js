@@ -159,7 +159,8 @@ function read(paragraph, claimed) {
     const label = claimed ? TALLY_LABEL.exec(plain)?.[0] : undefined;
     if (label) {
       if (!plain.slice(label.length).replace(BY_GRADE, "").split(CLAUSE_END).every((part) => !part.trim() || TALLY.test(part.trim()))) return null;
-      clauses.push({ said: plain, was: plain });
+      const asIs = line.replace(/\s+/g, " ").trim();
+      clauses.push({ said: asIs, was: asIs });
       continue;
     }
     /** @type {string[]} */
@@ -214,8 +215,11 @@ function undone(paragraph, clauses) {
     while (clauses[i + 1]?.was === null) i++;
     const after = between[i + 1];
     if (first > 0) ways = ways.flatMap((way) => { const head = way.slice(0, way.length - between[first].length); return [way, head + after, `${head}. `]; });
-    // At the start only its own end goes; with another end behind that, it isn't plain what stays.
-    else if (i + 1 < clauses.length && after.trim().includes(" ")) return [];
+    // At the start its own end goes, and one that is no stop may stay too; with another end behind that, it isn't plain what stays.
+    else if (i + 1 < clauses.length) {
+      if (after.trim().includes(" ")) return [];
+      if (!/^\s*[.!]/.test(after)) ways.push(between[0] + after.trimStart());
+    }
   }
   return ways;
 }
@@ -247,7 +251,7 @@ export function isCronMetaRecap(text) {
   const own = paragraphs[at].replace(/\s+/g, " ");
   if (paragraphs.slice(0, at + 1).some(marked) || own.length > 400 || firstSentence(own).length > 200) return false;
   if (all.flatMap((one) => one.clauses).filter((one) => one.was === null).length > MAX_CUT) return false;
-  const ways = paragraphs.map((p, i) => undone(i > at ? p.replace(PASSED_OVER, "") : p, all[i].clauses));
+  const ways = paragraphs.map((p, i) => undone(p, all[i].clauses));
   // The first form: the claim's paragraph comes after others. It names a place and is a recap by itself, and they deny nothing.
   if (at > 0 && (!all[at].place || ways.slice(0, at).flat().some((way) => DENIED.test(way)))) return false;
   let joined = [""];
