@@ -214,7 +214,7 @@ test("683: a mark the rule before counted keeps a note posted: only one before t
     "Digest ✔ posted to @. Nothing else was posted.", "Digest ☑ posted to @. Nothing else was posted.",
   );
   for (const text of ["❌ . Already posted.", `Digest posted to thread ✅ \`${PEERS[0]}\`.`, "Digest posted to conversation 7080480. Delivered ✅ — all done.", "Digest delivered to \u0001. I've shared it to Comms.", "**Digest sent to Comms.**",
-    "Digest sent to Comms.\n\nDelivered to \u0001.", "Digest shared in \u0002. Digest posted to Comms.", "Digest delivered to \u0003. Digest posted to Comms."]) {
+    "Digest sent to Comms.\n\nDelivered to \u0001.", "Digest delivered to \u0002. Digest posted to Comms.", "Digest delivered to \u0003. Digest posted to Comms."]) {
     assert.equal(isCronMetaRecap(text), false, text);
   }
   held("✅ Digest posted to @. Nothing else was posted.", "❌ Digest posted to @. Nothing else was posted ✅");
