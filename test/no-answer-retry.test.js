@@ -16,8 +16,8 @@ const OPEN = { groupPolicy: "open", groups: { [CHANNEL_PEER]: {} } };
 const NOTHING = () => {};
 const row = (i, over = {}) => ({ id: idOf(100 + i), obj_index: i, creator: OWNER, creator_name: "User B", posted_ts: T0 / 1000 - 5, content: `text ${i}`, attachments: [], system_message: null, deleted: false, ...over });
 
-/** `noAnswer`: by message id, what happens while a turn that ends with the placeholder runs. Any other turn answers. */
-function openclaw(noAnswer) {
+/** `noAnswer`: by message id, what happens while a turn that ends with `text` runs. Any other turn answers. */
+function openclaw(noAnswer, text = PLACEHOLDER) {
   const ended = new Set();
   const turns = [];
   return {
@@ -28,15 +28,15 @@ function openclaw(noAnswer) {
       if (ended.has(id)) return;
       ended.add(id);
       await noAnswer[id]?.();
-      await delivery.deliver({ text: noAnswer[id] ? PLACEHOLDER : `answer to ${id}` });
+      await delivery.deliver({ text: noAnswer[id] ? text : `answer to ${id}` });
     },
   };
 }
 
 /** A DM or a thread with one message for the bot, and what a case does with either. */
 const PLACES = {
-  dm: (rows) => {
-    const conversations = { [DM.id]: dmWith(OWNER, rows ?? [row(0)]) };
+  dm: (rows, member = OWNER) => {
+    const conversations = { [DM.id]: dmWith(member, rows ?? [row(0)]) };
     return { id: idOf(100), item: `conv-msg:${idOf(100)}`, add: "conversation_messages/add", rows: conversations[DM.id].rows, options: { conversations }, next: (i) => row(i), nextItem: (i) => `conv-msg:${idOf(100 + i)}` };
   },
   thread: (rows) => {
@@ -119,13 +119,12 @@ for (const where of ["dm", "thread"]) {
 
   test(`694: a try in which the agent posted by a script is not asked again, and gets the check mark (${where})`, { skip }, async (t) => {
     const place = PLACES[where]();
-    const claw = openclaw({});
-    const quiet = openclaw({ [place.id]: byScript(place) });
-    const h = await run(t, place, quiet);
+    const claw = openclaw({ [place.id]: byScript(place) });
+    const h = await run(t, place, claw);
     await waits(h, place.item, 1);
     await due(h, place.item);
     await done(h, place.item);
-    assert.deepEqual([quiet.turns, claw.turns], [[place.id], []]);
+    assert.deepEqual(claw.turns, [place.id]);
     assert.deepEqual(answers(place), ["posted by a script"]);
     assert.deepEqual(h.api.reactions().slice(-2), [["remove", "⏳", place.id], ["add", "✅", place.id]]);
   });
@@ -145,6 +144,27 @@ for (const where of ["dm", "thread"]) {
     assert.deepEqual(answers(place), [`answer to ${next.id}`, `answer to ${place.id}-retry-1`]);
   });
 }
+
+test("694: openclaw 2026.12.17's no-answer text earns a new id too", { skip }, async (t) => {
+  const place = PLACES.dm();
+  const claw = openclaw({ [place.id]: NOTHING }, "No answer was returned. Ask again if you still need one.");
+  const h = await run(t, place, claw);
+  await waits(h, place.item, 1);
+  await due(h, place.item);
+  await done(h, place.item);
+  assert.deepEqual([claw.turns, answers(place)], [[place.id, `${place.id}-retry-1`], [`answer to ${place.id}-retry-1`]]);
+});
+
+test("694: the look works in the DM of a member allowFrom doesn't list, when anybody may DM the bot", { skip }, async (t) => {
+  const MEMBER = 1000099;
+  const place = PLACES.dm([row(0, { creator: MEMBER })], MEMBER);
+  const claw = openclaw({ [place.id]: byScript(place) });
+  const h = await run(t, place, claw, { config: { dmPolicy: "open", allowFrom: ["*"] } });
+  await waits(h, place.item, 1);
+  await due(h, place.item);
+  await done(h, place.item);
+  assert.deepEqual([claw.turns, answers(place)], [[place.id], ["posted by a script"]]);
+});
 
 test("694: an opening post is asked again under its item's id with the try's number", { skip }, async (t) => {
   const threads = { [THREAD]: fresh({ content: `${MENTION} look` }) };
