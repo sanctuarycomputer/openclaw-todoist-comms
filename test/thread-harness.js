@@ -83,13 +83,14 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
   }
   let current = { channels: { "todoist-comms": { ...SECTION, ...config } } };
   let broken = false;
+  let verbose = false; // each poll logs how many turns run (idle())
   const contexts = [];
   const logs = [];
   Object.assign(asked, { ingress: [], route: [] });
   const runtime = {
     asked: { ...asked },
     config: { current: () => { if (broken) throw new Error(typeof broken === "string" ? broken : "the config is being rewritten"); return current; } },
-    logging: { shouldLogVerbose: () => false },
+    logging: { shouldLogVerbose: () => verbose },
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
       inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { contexts.push(ctxPayload); await (dispatch ? dispatch(ctxPayload, delivery) : delivery.deliver({ text: "hello" })); } },
@@ -139,6 +140,16 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
       const lists = ["conversations/get_unread", "threads/get_unread"];
       const want = lists.map((path) => h.count(path) + n);
       await h.until(() => lists.every((path, i) => h.count(path) >= want[i]), `${n} cycles`);
+    },
+    /**
+     * Waits until no turn runs, by the consumer's own count. The queue says an item is settled before the consumer has let
+     * go of its turn, and a clock moved in between makes that turn look hung, which posts an alert (comms-plugin-683).
+     */
+    async idle() {
+      const from = logs.length;
+      verbose = true;
+      await h.until(() => logs.slice(from).some((l) => l.includes(", 0 turn(s) in flight")), "no turn in flight");
+      verbose = false;
     },
     /** Waits for `n` more DM polls, whatever the thread phase does. */
     async polls(n) {
