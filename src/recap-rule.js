@@ -89,9 +89,36 @@ const BY_GRADE = / ?\((?:\d⭐: \d+(?:, )?)+\)/gu;
 /** Where one clause ends: a mark or a dash, "and", or the colon after a place or at the end of the line. A "?" ends none. */
 const CLAUSE_END = new RegExp(`[.!;,]+(?=\\s|$)|\\s+[—–-]+\\s+|[—–]|\\s+and\\s+|(?<=${WHERE}):|:$`, "u");
 
+// The rule before this one read a text's first paragraph for these. It stays as a floor: a bare note it posted is still
+// posted, but for the five forms below. Holding more of what is posted needs the owner's word first.
+const OPENED = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:(?:Delivered|Run complete|Understood|Got it|Digest delivered|Report delivered|Summary delivered|Already (?:posted|delivered)|The (?:report|digest|summary|message)(?:'s| is| was| has been)? already)\b|[^\n—–-]{0,80}?\b(?:done|complete|completed|finished)\b\s*[—–:-]\s*(?:posted|delivered|already|report (?:already )?(?:posted|delivered)|summary (?:already )?(?:posted|delivered)))/iu;
+const NAMED_BEFORE = /\b(already (been )?(posted|delivered)|delivered to (the )?(correct|designated|deliver[- ]to)|posted to (the )?(correct|designated|deliver[- ]to)|Deliver[- ]To (target|thread|field|destination)|delivered — |delivered to (todoist )?comms\b|(?:conv(?:ersation)?|dm|thread)[:\s\x60"'*]{1,4}[0-9a-f]{32}\b|thread:? ?\d{6,})/i;
+const FAILED = /\b(?:fail\w*|error\w*|timed?[- ]?out|aborted|crashed|bounced|closed|refused|rejected|declined|denied|forbidden|blocked|unable|unsuccessful|undelivered|unsent|cannot)\b/i;
+const DENIED = /\b(?:no|not|never|nothing|nobody|none)\b|n['’]t\b/i;
+const NOT_TWICE = /\balready (?:been )?(?:delivered|posted|sent|shared)\b|(?:\b(?:not|never|nothing)|n['’]t)(?: \w+){0,2} (?:again|further)\b/i;
+const OVER_FIRST = /\b(?:done|complete|completed|finished|wrapped up)\b/i;
+const SAID_FIRST = /\b(?:delivered|posted|sent)\b|^(?:[^\p{L}\p{N}\s]+\s*)?(?:I(?:['’]ve| have)? )?shared (?:the|this|that|it|your|a|an|today['’]s)\b[^,;:]*\b(?:in|to|with|on) (?:the )?(?:todoist )?(?:comms )?(?:conv(?:ersation)?|dm|thread)\b/iu;
+
+/** Whether the rule before this one held `text`, for a text that the grammar above accepts. @param {string} text */
+function heldBefore(text) {
+  const first = text.split(/\n\s*\n/)[0].replace(/\s+/g, " ");
+  if (first.length > 400 || !NAMED_BEFORE.test(first) || FAILED.test(first)) return false;
+  if (DENIED.test(first) && !NOT_TWICE.test(first)) return false;
+  const sentence = first.split(/(?<=[.!])\s+/)[0];
+  return OPENED.test(first) || OVER_FIRST.test(sentence) || (sentence.length <= 200 && SAID_FIRST.test(sentence));
+}
+
+/** `text` with the five forms this rule adds written as the rule before it knew them. @param {string} text */
+const asBefore = (text) => text
+  .replace(/\s*\n\s*/g, " ") // a claim split over paragraphs
+  .replace(/\b(posted|sent)( [^.!;,]*?)? to ((?:todoist )?comms)\b/giu, "$1$2, delivered to $3") // only "Comms" named
+  .replace(/\bshared with\b/giu, "posted to")
+  .replace(/\b(?:so )?(?:nothing (?:more|else) (?:was |is )?(?:sent|posted|needed)|there is nothing(?: more| else)? to do)\b[.!;,]?\s*/giu, "")
+  .replace(/\bobserve: \p{L}+ /giu, "observe "); // a job named after a failure
+
 /**
  * Whether a send only says that something was already delivered, and where. Any clause that says more makes it false, and
- * the send is posted whole.
+ * the send is posted whole. So does a bare note the rule before this one posted, outside the five forms.
  * @param {unknown} text
  */
 export function isCronMetaRecap(text) {
@@ -110,5 +137,5 @@ export function isCronMetaRecap(text) {
       if (EVIDENCE.test(words)) claimed = true;
     }
   }
-  return claimed;
+  return claimed && (heldBefore(s) || heldBefore(asBefore(s)));
 }

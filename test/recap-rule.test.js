@@ -76,7 +76,7 @@ test("683: \"again\" excuses no denial; only a claim made beside it does (641 FB
     "Digest posted to @. No digest sent again.", "Digest posted to @. Nobody was told again.", "Digest posted to @. None was sent again.",
   );
   held("Digest posted to @, so not sent again.", "Digest posted to @. I haven't posted it again.", "Digest posted to @. Nothing further was sent.",
-    "Digest posted to @, so I won't post it again.", "Digest posted to @, so no further message is needed.");
+    "Digest posted to @, so I won't post it again.", "Digest already posted to @, so no further message is needed.");
 });
 
 test("683: a word that says something of the report or the job is news", () => {
@@ -119,13 +119,46 @@ test("683: \"already posted\" is a claim with no place named too, and news besid
 
 test("683: a text over 1500 characters is never a recap, and a long one is read quickly", () => {
   const claim = `Digest posted to thread ${PEERS[0]}.`;
-  const lines = (n) => Array.from({ length: n }, () => claim).join("\n");
-  const most = Math.floor(1501 / (claim.length + 1));
-  assert.equal(isCronMetaRecap(lines(most)), true);
-  assert.equal(isCronMetaRecap(lines(most + 1)), false);
+  const long = (n) => `${claim}\n\nSummary: 3 findings filed${" ".repeat(n - claim.length - 28)}.`;
+  assert.equal(long(1500).length, 1500);
+  assert.equal(isCronMetaRecap(long(1500)), true);
+  assert.equal(isCronMetaRecap(long(1501)), false);
   const started = performance.now();
   for (const part of ["Digest ", "A ", "✅ ", "- ", "the thread ", "Observe: ", "G3D: Hiring ", "a", "`\"'"]) {
     isCronMetaRecap(`${claim}\n${part.repeat(Math.floor(1400 / part.length))}`);
   }
   assert.ok(performance.now() - started < 1000, "nine texts built to make the patterns retry");
+});
+
+test("683: a bare note posted before this rule is still posted, unless it is one of the five forms it was made to hold", () => {
+  posted(
+    "Digest posted to @.\nRun summary: No new Challenge proposals filed this run.", "Run complete.\n\nDigest posted to @.\nSummary: No new findings filed.",
+    Array(12).fill("Digest posted to @.").join(" "), "Digest posted to @, so no further message is needed.", "No separate message needed. Digest posted to @.",
+    "Digest shared in @.", "Digest shared to @.", "I won't post it again. Digest posted to @.", "Plus the summary. Digest posted to @.",
+  );
+  for (const p of PEERS) for (const text of [`Closed thread ${p}`, `No thread ${p}`, `G3D: Closed thread ${p}`, `error:thread:${p}`, `thread ${p} (ERR: Failed)`]) {
+    assert.equal(isCronMetaRecap(`Digest posted to ${text}.`), false, text);
+  }
+  for (const text of ["Digest shared to Comms.", "I've delivered the digest to Comms.", "Digest posted in the correct destination.", "I've shared the digest in the correct destination."]) assert.equal(isCronMetaRecap(text), false, text);
+});
+
+test("683: the five forms, each also beside another", () => {
+  held(
+    "Understood.\n\nDigest posted to @.", "Q4 budget shared with @.", "Digest posted to @. Nothing more is needed.", "There is nothing to do. Digest posted to @.",
+    "Observe: Errors finished — report already delivered to @.", "Observe: Errors finished. Digest posted to @.",
+    "Run complete.\n\nQ4 budget shared with @. Nothing else was posted.",
+  );
+  for (const text of ["Digest posted to Comms.", "I've sent the digest to Comms.", "Run complete.\n\nDigest sent to Todoist Comms.", "Digest sent to Comms. There is nothing to do."]) assert.equal(isCronMetaRecap(text), true, text);
+});
+
+test("683: what the rule before this one let through, and only the grammar stops", () => {
+  // Each was held: an "already", a "not … again" or a "Delivered —" beside it excused it.
+  posted(
+    "Digest already posted to @. Not sent.", "Digest already posted to @. Not done.", "Digest already posted to @. Nothing was sent.", "Digest already posted to @. Nobody was told again.",
+    "The digest was not posted to @ and not sent again.", "I have not posted the digest to @ and I have not posted it again.",
+    "Warning: Digest posted to @.", "Digest posted to @. The job stalled.", "Result: Success\nDigest posted to @.",
+  );
+  for (const text of ["Delivered — all done.", "Delivered — already sent.", "Delivered — digest posted to the thread.", "Delivered — digest posted to thread 40312.", "Delivered — digest posted to thread:0123abcd.", "Digest posted to thread 7080480abc."]) {
+    assert.equal(isCronMetaRecap(text), false, text);
+  }
 });
