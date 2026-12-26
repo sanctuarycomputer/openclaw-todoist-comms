@@ -125,8 +125,13 @@ const asBefore = (words) => words
   .replace(/\bshared with\b/iu, "posted to")
   .replace(NAMED_FAILED, "observe ");
 
-/** Bold, or a tick between words: the rule before read them, the grammar doesn't, so no form is looked for beside them. */
-const MARKED = /\*\*|\S\s*[✅✔☑]\u{FE0F}?\s*[\p{L}\p{N}]/u;
+/**
+ * Whether a paragraph has no mark that the grammar passes over and the rule before read: bold, a tick, a cross. One mark before the
+ * first word and a tick at the end said nothing to that rule either. The characters the places are swapped for are marks too.
+ * @param {string} paragraph
+ */
+const unmarked = (paragraph) => !["**", "✅", "✔", "☑", "❌", PLACE, VAGUE, COMMS].some((mark) => paragraph.trim()
+  .replace(/^[❌✅✔☑]\u{FE0F}? (?=\p{L})/u, "").replace(/ ?[✅✔☑]\u{FE0F}?$/u, "").includes(mark));
 
 /**
  * Reads one paragraph by the grammar: null when a clause says more than a recap does. `was` is the paragraph as the rule before
@@ -177,10 +182,10 @@ function read(paragraph, claimed) {
 export function isCronMetaRecap(text) {
   const s = typeof text === "string" ? text.trim() : "";
   if (!s || s.length > MAX_CHARS) return false;
-  const paragraphs = s.replace(/^❌\s*/u, "").split(/\n\s*\n/);
+  const paragraphs = s.split(/\n\s*\n/);
   const all = [];
   for (const p of paragraphs) {
-    const one = read(p, all.at(-1)?.claimed ?? false);
+    const one = read(all.length ? p : p.replace(/^❌\s*/u, ""), all.at(-1)?.claimed ?? false);
     if (!one) return false;
     all.push(one);
   }
@@ -189,7 +194,7 @@ export function isCronMetaRecap(text) {
   if (heldBefore(s)) return true;
   // The lengths are read on the text as written: a form taken out makes no long one short.
   const own = paragraphs[at].replace(/\s+/g, " ").trim();
-  if (MARKED.test(own) || own.length > 400 || firstSentence(own).length > 200) return false;
+  if (!paragraphs.slice(0, at + 1).every(unmarked) || own.length > 400 || firstSentence(own).length > 200) return false;
   // The first form: the claim's paragraph comes after others. It names a place and is a recap by itself, and they deny nothing.
   if (at > 0 && (!all[at].place || all.slice(0, at).some((one) => DENIED.test(one.was)))) return false;
   return heldBefore(all[at].was) && heldBefore(all.map((one) => one.was).join(" "));

@@ -187,10 +187,11 @@ test("683: a later paragraph excuses nothing in the one before it (finals FA1, F
     "Digest posted to @.\nRun summary: No new Challenge proposals filed this run.\n\nAlready posted.", "Digest posted to @.\nRun summary: No new Challenge proposals filed this run.\n\nI won't post it again.",
     "Digest posted to @, so no further message is needed.\n\nAlready delivered.", "Digest posted to @, so no further message is needed.\n\nNot sent again.", "Digest shared in @\n\nRun complete",
     "No further message is needed.\n\nDigest already posted to @.", "Run complete.\n\nDigest shared in @.", "I won't post it again.\n\nDigest posted to @.",
-    "Not sent again.\n\nDigest posted to @.", "Plus the summary.\n\nDigest posted to @.", "Q4 budget shared with @.\n\nSummary: No new findings filed.",
+    "Not sent again.\n\nDigest posted to @.", "Plus the summary.\n\nDigest posted to @.", "Plus the summary. Nothing else was posted\n\nDigest posted to @.", "Q4 budget shared with @.\n\nSummary: No new findings filed.",
   );
   for (const text of ["Digest posted to the thread.\n\nAlready posted.", "Run complete.\n\nAlready posted."]) assert.equal(isCronMetaRecap(text), false, text);
-  held("Run complete.\n\nUnderstood.\n\nDigest posted to @.", "✅ Run complete.\n\nDigest posted to @ ✅\n\n**Result:** ✅ Success.", "**Run complete.**\n\nDigest posted to @.");
+  held("Run complete.\n\nUnderstood.\n\nDigest posted to @.", "✅ Run complete.\n\nDigest posted to @ ✅\n\n**Result:** ✅ Success.", "❌ Run complete.\n\n✅ Digest posted to @.");
+  posted("**Run complete.**\n\nDigest posted to @.", "❌ . Run complete.\n\nDigest posted to @.");
 });
 
 test("683: a long note posted for its length stays posted when a form is in it", () => {
@@ -205,4 +206,20 @@ test("683: a long note posted for its length stays posted when a form is in it",
 test("683: a word more in a claim's own slots is news (finals FA3)", () => {
   posted("Digest posted to @ as a draft.", "Digest posted to @ late.", "Digest posted to @ incomplete.", "Digest posted to @, plus two invoices are overdue.", "Digest already posted to @. No digest posted to @.");
   assert.equal(isCronMetaRecap("Digest delivered to the designated thread."), true);
+});
+
+test("683: a mark the rule before counted keeps a note posted: only one before the first word, or a tick at the end, says nothing", () => {
+  posted(
+    "❌ . Understood. Digest posted to @.", "✅ . Got it. Digest posted to @.", "❌ ✅ I've shared the digest in @.", "Digest ✅ posted to @. Nothing else was posted.", "Digest posted to @ ✅. Nothing else was posted.",
+  );
+  for (const text of ["❌ . Already posted.", `Digest posted to thread ✅ \`${PEERS[0]}\`.`, "Digest posted to conversation 7080480. Delivered ✅ — all done.", "Digest delivered to \u0001. I've shared it to Comms.", "**Digest sent to Comms.**"]) {
+    assert.equal(isCronMetaRecap(text), false, text);
+  }
+  held("✅ Digest posted to @. Nothing else was posted.", "❌ Digest posted to @. Nothing else was posted ✅");
+  for (const text of ["✅ Digest sent to Comms.", "Digest sent to Comms ✅"]) assert.equal(isCronMetaRecap(text), true, text);
+});
+
+test("683: each place goes back to its own clause", () => {
+  assert.equal(isCronMetaRecap("Digest delivered to conversation 7080480. Shared to Comms."), false);
+  assert.equal(isCronMetaRecap("I've shared the digest in the thread. Digest posted to Comms."), true);
 });
