@@ -96,14 +96,14 @@ test("683: after the claim, a line labelled as the run's tally is held only whil
   posted(
     "Digest posted to @.\n\nSummary: two projects need a decision by Friday.", "Digest posted to @.\n\nResult: 3 invoices failed.",
     "Digest posted to @.\n\nSummary: 3 findings filed, one is urgent.", "Digest posted to @.\n\nSummary: 3 lawsuits filed.", "Digest posted to @.\n\nSummary: 3 candidates failed.", "Digest posted to @.\n\nSummary: urgent findings filed.",
-    "Digest posted to @.\n\nSummary: no digest sent.", "Digest posted to @.\n\nResult: 403.", "Digest posted to @.\n\nResult: Failed.", "Digest posted to @.\n\nResult: Partial.", "Digest posted to @.\n\nResult success", "Digest posted to @. Summary: 3 findings filed.",
+    "Digest posted to @.\n\nSummary: no digest sent.", "Digest posted to @.\n\nResult: 403.", "Digest posted to @.\n\nResult: Failed.", "Digest posted to @.\n\nResult: Partial.", "Digest posted to @.\n\nResult success", "Digest posted to @.\n\nResult: Success (after 3 retries).", "Digest posted to @.\n\nSummary: graded 9 candidates (4⭐: 8, one failed).", "Digest posted to @. Summary: 3 findings filed.",
     "Digest posted to @.\n\nSummary: 3 findings filed.\n\nThe Stripe sync is down.", "Summary: 3 findings filed.\n\nDigest posted to @.",
     "Digest posted to @: 9 invoices posted individually.",
   );
 });
 
 test("683: with no place named there is no claim to hold, however much it sounds like a recap", () => {
-  for (const text of ["Run complete.", "Understood.", "Digest posted.", "The digest was sent.", "Digest posted to the thread.", "I've shared the digest in the thread.", "Digest posted to the owner's DM.", "Digest posted to everyone.", undefined, 7, " "]) {
+  for (const text of ["Run complete.", "Understood.", "Digest posted.", "The digest was sent.", "Digest posted to the thread.", "I've shared the digest in the thread.", "Digest posted to the owner's DM.", "Digest posted to everyone.", "Digest posted to thread 403.", "Digest posted to thread 40312.", undefined, 7, " "]) {
     assert.equal(isCronMetaRecap(text), false, String(text));
   }
 });

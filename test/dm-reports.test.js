@@ -322,3 +322,11 @@ test("683: a teammate allowFrom lists by id is still a teammate: the conversatio
   await s.reports.report({ kind: "stall", peer: PEER, other: STRANGER });
   assert.deepEqual(s.texts(), [THEIRS.stall]);
 });
+
+test("683: with no usable ops target no DM is taken for the reader's own, and the report still goes to the alert", async () => {
+  for (const defaultTo of [null, "", "nowhere", `thread:${PEER}`]) {
+    const s = await setup({ defaultTo });
+    await s.reports.report({ kind: "stall", peer: PEER, other: OWNER });
+    assert.deepEqual(s.texts(), [THEIRS.stall.replace("User C", "User B")], String(defaultTo));
+  }
+});
