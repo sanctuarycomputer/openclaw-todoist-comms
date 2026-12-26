@@ -391,3 +391,35 @@ test('677: open to anybody with "*" alone: the alert about a person Comms did no
   await soon(() => s.warnings().some((w) => w.includes("not the owner's DM: nothing was sent")), "the refusal");
   assert.deepEqual(s.api.posts(), []);
 });
+
+// ------------------------------------------------------------------- comms-plugin-683
+
+// openclaw calls sendText for a cron job's last message and for the agent's message tool alike, with nothing the plugin
+// can tell them apart by, so the recap rule holds for both.
+for (const [path, extra] of [["a cron delivery", {}], ["a message-tool send", { accountId: "default", threadId: null, replyToId: null }]]) {
+  test(`683: ${path} through sendText: news after "posted to" is posted whole, a bare recap is held`, { skip }, async (t) => {
+    const s = setup(t);
+    const was = { fetch: globalThis.fetch, dir: process.env.OPENCLAW_STATE_DIR };
+    globalThis.fetch = s.api.fetchImpl;
+    process.env.OPENCLAW_STATE_DIR = tempDir();
+    t.after(() => {
+      globalThis.fetch = was.fetch;
+      if (was.dir === undefined) delete process.env.OPENCLAW_STATE_DIR;
+      else process.env.OPENCLAW_STATE_DIR = was.dir;
+    });
+    const threads = { [idOf(1)]: threadWith({ comments: [comment(0)] }) };
+    Object.assign(s.api.threads, threads);
+    s.api.channels[channelOf(1)] = DEFAULTS;
+    const cfg = { channels: { "todoist-comms": { token: "fake", workspaceId: 1000002, botUserId: BOT, dmPolicy: "allowlist", allowFrom: [String(OWNER)], defaultTo: `conv:${PEER}`, ...OPEN } } };
+    const send = (to, text) => outbound.commsOutbound.attachedResults.sendText({ cfg, to, text, ...extra });
+    const bare = `Posted the digest to thread ${TPEER}.`;
+    const news = `Posted the weekly report to thread ${TPEER}. Two projects need a decision by Friday.\n\nThe first is the launch.`;
+    assert.equal((await send(`conv:${PEER}`, bare)).suppressed, true);
+    assert.deepEqual(await send(`thread:${TPEER}`, bare), { messageId: "cb0", suppressed: true });
+    assert.deepEqual([s.api.posts().length, s.api.count("comments/add")], [0, 0]);
+    await send(`conv:${PEER}`, news);
+    await send(`thread:${TPEER}`, news);
+    assert.deepEqual([s.api.posts().map((p) => p.content), s.api.commentAdds().map((c) => c.content)], [[news], [news]]);
+    assertNeverWide(s.api);
+  });
+}

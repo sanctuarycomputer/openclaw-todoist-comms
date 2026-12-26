@@ -7,15 +7,17 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCursorStore } from "../src/state.js";
+import { ownRuntime, startOwn } from "./own-start.js";
 import { session, stubSdk } from "./sdk-stubs.js";
 import { BOT, DM, OWNER, PEER, fakeComms, idOf, peerOf, threadWith } from "./fake-comms.js";
 
+/** What the latest start asked of openclaw. A turn left over from an earlier start writes to its own (own-start.js). */
 export const asked = { ingress: [], route: [] };
-globalThis.askedOf555 = asked;
+globalThis.askedOf555 = () => ownRuntime().asked;
 export const monitor = stubSdk({
   "openclaw/plugin-sdk/channel-ingress-runtime": `
     export const createChannelIngressResolver = () => ({ message: async (m) => {
-      globalThis.askedOf555.ingress.push(m);
+      globalThis.askedOf555().ingress.push(m);
       return { ingress: { admission: "dispatch" }, commandAccess: { authorized: true } };
     } });
     export const defineStableChannelIngressIdentity = (x) => x;`,
@@ -83,27 +85,27 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
   let broken = false;
   const contexts = [];
   const logs = [];
-  asked.ingress.length = 0;
-  asked.route.length = 0;
-  runtimeStore.setCommsRuntime({
+  Object.assign(asked, { ingress: [], route: [] });
+  const runtime = {
+    asked: { ...asked },
     config: { current: () => { if (broken) throw new Error(typeof broken === "string" ? broken : "the config is being rewritten"); return current; } },
     logging: { shouldLogVerbose: () => false },
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
       inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { contexts.push(ctxPayload); await (dispatch ? dispatch(ctxPayload, delivery) : delivery.deliver({ text: "hello" })); } },
-      routing: { resolveAgentRoute: (r) => { asked.route.push(r); return { agentId: "main", sessionKey: `agent:main:todoist-comms:${r.peer.kind}:${r.peer.id}`, accountId: "default" }; } },
+      routing: { resolveAgentRoute: (r) => { runtime.asked.route.push(r); return { agentId: "main", sessionKey: `agent:main:todoist-comms:${r.peer.kind}:${r.peer.id}`, accountId: "default" }; } },
       session,
     },
-  });
+  };
   const cursors = createCursorStore(join(dir, "cursors.json"));
   await cursors.load();
   for (const [peer, i] of Object.entries(at)) await cursors.setCursor("threads", peer, i);
   const ended = new AbortController();
-  const { stop } = await monitor.monitorCommsProvider({
+  const { stop } = await startOwn(runtimeStore.setCommsRuntime, runtime, () => monitor.monitorCommsProvider({
     abortSignal: ended.signal, accountId: "default", config: current, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
     runtime: { log: (m) => logs.push(m), error: (m) => logs.push(m) }, fetchImpl: api.fetchImpl, now, env: { OPENCLAW_STATE_DIR: dir },
     ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(threadPhaseGraceMs ? { threadPhaseGraceMs } : {}), ...(loadSdk ? { loadSdk } : {}), ...(statusSink ? { statusSink } : {}),
-  });
+  }));
   t.after(() => {
     stop();
     ended.abort();

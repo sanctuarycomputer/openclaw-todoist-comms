@@ -10,7 +10,8 @@ import { createOwnPosts } from "./own-posts.js";
 import { statePaths } from "./paths.js";
 import { assertOwnersDm, assertThreadOpen, assertThreadsOn, postToComms, postToThread } from "./post.js";
 import { findRecentSelfPost } from "./recap-receipt.js";
-import { isCronMetaRecap, resolveOutboundTarget } from "./routing.js";
+import { isCronMetaRecap } from "./recap-rule.js";
+import { resolveOutboundTarget } from "./routing.js";
 import { createTeller } from "./untold.js";
 
 /** The alerts already sent about whom Comms didn't notify (untold.js): the hold outlives one send (comms-plugin-641). */
@@ -21,7 +22,8 @@ const HELD = new Map();
  * turn's own reply doesn't (inbound.js posts it).
  *
  * A cron job's final message may only say its report was "already posted", minutes after the agent posted it with the
- * tool. That message is not sent. openclaw records the run as delivered only if it gets a message id, so it gets the id
+ * tool. That message is not sent, if it says nothing more (recap-rule.js); openclaw calls both paths alike, so the same
+ * holds for a tool send. openclaw records the run as delivered only if it gets a message id, so it gets the id
  * of the bot's own recent post there, the one the message is about; with no such post the claim is unproven, there is
  * no id, and the run stays "not-delivered".
  */

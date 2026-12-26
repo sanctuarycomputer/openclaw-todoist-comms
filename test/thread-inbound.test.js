@@ -574,3 +574,35 @@ test("WasMentioned asks the raw content, as the producer and the consumer do, ne
   assert.deepEqual(asked.ingress.map((m) => m.mentionFacts?.wasMentioned), [false, true], "start() clears the record");
   assert.match(of("cm0").BodyForAgent, /\[x\]\(comms-mention:\/\/1000001\)/, "the cleaned text the old rule read: markup with the bot's id");
 });
+
+test("683: a turn still running when its test stops is no part of the next start: not its contexts, not what it asked openclaw", { skip }, async (t) => {
+  // The late turn waits for the name of the thread's author, after its last read: from there on a stop cuts nothing off.
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let asks = 0;
+  let waiting = false;
+  const users = [{ id: OWNER, full_name: "User B", is_agent: false }, { id: BOT, full_name: "User A", is_agent: true }];
+  const late = await start(t, {
+    threads: { [THREAD]: fresh({ creator: 1000099, creator_name: null, comments: [] }) }, config: { groupPolicy: "open" }, at: { [TPEER]: -1 },
+    over: { "workspace_users/get": async () => {
+      if (++asks > 1) {
+        waiting = true;
+        await held;
+        // The turn asked the gate before it was held; a later one would ask here, as src/inbound.js does.
+        const { createChannelIngressResolver } = await import("openclaw/plugin-sdk/channel-ingress-runtime");
+        await createChannelIngressResolver().message({ late: true });
+      }
+      else late.clock.t += 11 * 60_000; // so the turn may ask again: a lookup is 10 minutes apart from the last
+      return users;
+    } },
+  });
+  await late.addComment(comment(0, { id: "late" }));
+  await late.until(() => waiting, "the turn's wait");
+  late.stop();
+  const next = await start(t, { threads: { [THREAD]: fresh({ creator: BOT, creator_name: "User A", comments: [comment(0)] }) }, config: { groupPolicy: "open" } });
+  release();
+  await late.until(() => late.contexts.length + next.contexts.filter((c) => c.MessageSid === "late").length === 1, "the late turn");
+  await next.until(() => next.threadItems()[0]?.state === "done", "the next start's answer");
+  assert.deepEqual([late, next].map((h) => h.contexts.map((c) => c.MessageSid)), [["late"], ["cm0"]]);
+  assert.deepEqual([asked.ingress.length, asked.route.length], [1, 1], "the next start's own turn alone");
+});

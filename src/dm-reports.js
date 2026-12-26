@@ -2,17 +2,23 @@
 // Each is logged every time. Only a DM with someone the bot answers is also reported, and only to the ops target: nobody
 // else's messages would be answered, nor a bot's. Built once per monitor, so its memory outlives the producer, which is made per poll.
 import { ALERT_HEADER, INCIDENT_REPEAT_MS } from "./consumer.js";
+import { resolveOutboundTarget } from "./routing.js";
 
 const RETRY_MS = 10 * 60_000; // after a post that failed
 
+// `own`: the DM is the one the alert is posted to, so its reader wrote the messages. Any other DM is somebody else's, and
+// only that person can send them again.
 const TEXTS = {
   "out-of-order": (name) =>
     `the bot can't read new Comms messages from ${name}, because Comms is sending them out of order. It keeps trying; if this is still happening in an hour, ask Claude to check the Comms plugin's log.`,
-  stall: (name) => `Comms says ${name} has newer messages but won't send them to the bot. It keeps trying; send your message again if it hasn't been answered.`,
-  gap: (name, n) =>
-    n === 1
-      ? `1 Comms message from the DM with ${name} is gone, so the bot can't answer it. Send it again if you still need a reply.`
-      : `${n} Comms messages from the DM with ${name} are gone, so the bot can't answer them. Send them again if you still need a reply.`,
+  stall: (name, own) =>
+    `Comms says ${name} has newer messages but won't send them to the bot. It keeps trying; ${own ? "send your message again" : "ask that person to send their message again"} if it hasn't been answered.`,
+  gap: (name, own, n) => {
+    const again = (it) => (own ? `Send ${it} again if you still need a reply.` : `Ask that person to send ${it} again if they still need a reply.`);
+    return n === 1
+      ? `1 Comms message from the DM with ${name} is gone, so the bot can't answer it. ${again("it")}`
+      : `${n} Comms messages from the DM with ${name} are gone, so the bot can't answer them. ${again("them")}`;
+  },
 };
 
 /**
@@ -20,14 +26,23 @@ const TEXTS = {
  * @param {ReturnType<typeof import("./ops-alert.js").createOpsAlert>} deps.alert
  * @param {{ has: (id: string) => boolean }} deps.owners who the bot answers (dms.js ownersOf)
  * @param {ReturnType<typeof import("./bot-senders.js").createBotSenders>} deps.botSenders names people, and says who is a bot
+ * @param {string} [deps.defaultTo] the ops target, where `alert` posts
  */
-export function createDmReports({ alert, owners, botSenders, log, now = Date.now }) {
+export function createDmReports({ alert, owners, botSenders, defaultTo, log, now = Date.now }) {
   const last = new Map(); // `<kind> <peer>` -> { at, waitMs }: no new report of it before then
   let unsent = []; // gaps whose post failed: { gap, at }
 
-  const post = async ({ kind, other, from, to }, options) => {
+  // With no usable target the alert fails by itself (ops-alert.js), and no DM is the reader's.
+  const opsPeer = () => {
+    try {
+      return resolveOutboundTarget(null, defaultTo).id;
+    } catch {
+      return null;
+    }
+  };
+  const post = async ({ kind, peer, other, from, to }, options) => {
     const name = (await botSenders.nameOf(other)) ?? "someone";
-    await alert(`${ALERT_HEADER}\nNeeds Hugh: ${TEXTS[kind](name, to - from + 1)}`, options);
+    await alert(`${ALERT_HEADER}\nNeeds Hugh: ${TEXTS[kind](name, peer === opsPeer(), to - from + 1)}`, options);
   };
   const postGap = (gap) => post(gap, { repeats: true, onResult: (result) => { if (result === "failed") unsent.push({ gap, at: now() }); } });
 
@@ -44,7 +59,7 @@ export function createDmReports({ alert, owners, botSenders, log, now = Date.now
       if (!owners.has(String(other))) return;
       await botSenders.prime([other]);
       if (botSenders.isBot(other)) return;
-      if (kind === "gap") return postGap({ kind, other, from, to });
+      if (kind === "gap") return postGap({ kind, peer, other, from, to });
 
       const key = `${kind} ${peer}`;
       const before = last.get(key);
@@ -52,7 +67,7 @@ export function createDmReports({ alert, owners, botSenders, log, now = Date.now
       if (age >= 0 && age < before.waitMs) return;
       const wait = (waitMs) => last.set(key, { at: now(), waitMs });
       wait(RETRY_MS); // also while this one is on its way
-      await post({ kind, other }, { onResult: (result) => wait(result === "failed" ? RETRY_MS : INCIDENT_REPEAT_MS) });
+      await post({ kind, peer, other }, { onResult: (result) => wait(result === "failed" ? RETRY_MS : INCIDENT_REPEAT_MS) });
     },
 
     /** Post again the gaps whose post failed 10 minutes ago or more. Nothing else would: the cursor is past them. */

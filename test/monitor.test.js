@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCursorStore } from "../src/state.js";
+import { startOwn } from "./own-start.js";
 import { routing, session, skip, stubSdk } from "./sdk-stubs.js";
 import { BOT, DM, OWNER, PEER, STRANGER, dmWith, fakeComms, idOf, peerOf } from "./fake-comms.js";
 
@@ -50,7 +51,7 @@ async function start(t, { conversations, config = {}, files = {}, at = {}, users
   const section = { token: "fake", workspaceId: 1000002, botUserId: String(BOT), dmPolicy: "allowlist", allowFrom: [String(OWNER)], defaultTo: `conv:${PEER}`, pollIntervalMs: 10, ...config };
   const cfg = { channels: { "todoist-comms": section } };
   const turns = [];
-  runtimeStore.setCommsRuntime({
+  const runtime = {
     config: { current: () => cfg },
     logging: { shouldLogVerbose: () => false },
     channel: {
@@ -59,7 +60,7 @@ async function start(t, { conversations, config = {}, files = {}, at = {}, users
       routing,
       session,
     },
-  });
+  };
   const cursors = createCursorStore(join(dir, "cursors.json"));
   await cursors.load();
   for (const [peer, i] of Object.entries(at)) await cursors.setCursor("conversations", peer, i);
@@ -67,11 +68,11 @@ async function start(t, { conversations, config = {}, files = {}, at = {}, users
   const ended = new AbortController();
   let stop;
   t.after(() => { ended.abort(); stop?.(); });
-  ({ stop } = await monitor.monitorCommsProvider({
+  ({ stop } = await startOwn(runtimeStore.setCommsRuntime, runtime, () => monitor.monitorCommsProvider({
     abortSignal: abortSignal ? AbortSignal.any([abortSignal, ended.signal]) : ended.signal, accountId: "default", config: cfg, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
     runtime: { log: (m) => logs.push(m), error: (m) => logs.push(m) },
     fetchImpl: api.fetchImpl, now: () => NOW, env: { OPENCLAW_STATE_DIR: dir },
-  }));
+  })));
   const json = (name) => JSON.parse(readFileSync(join(dir, name), "utf8"));
   return {
     dir, api, logs, turns, stop, cursors, json,
@@ -687,4 +688,39 @@ test("677: dmPolicy disabled: a listed person's turn that was answered before a 
 test("677: openclaw's gate is told that only a bare * is the wildcard, as the plugin reads it", { skip }, async () => {
   const { isWildcardEntry } = (await import("../src/inbound.js")).commsIngressIdentity;
   assert.deepEqual(["*", " * ", "todoist-comms:*", "**", "1000003", "", null, undefined].map((e) => isWildcardEntry(e)), [true, true, false, false, false, false, false, false]);
+});
+
+test("683: a turn still running when its test stops is no part of the next start's turns", { skip }, async (t) => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let waiting = false;
+  const conversation = dmWith(OWNER, [row(0), row(1)]);
+  const late = await start(t, {
+    conversations: { [DM.id]: conversation }, at: { [PEER]: 0 },
+    over: { "conversation_messages/get": async ({ query }) => {
+      if (query.order_by === "DESC") { waiting = true; await held; } // the turn's own read; a poll's is by index
+      return conversation.rows.filter((r) => query.order_by === "DESC" || r.obj_index >= Number(query.from_obj_index)).reverse();
+    } },
+  });
+  await until("the turn's read", () => waiting);
+  late.stop();
+  const next = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0), row(1), row(2)]) }, at: { [PEER]: 1 } });
+  release();
+  await until("both turns", () => late.turns.length + next.turns.length === 2);
+  assert.deepEqual([late, next].map((s) => s.turns.map((c) => c.MessageSid)), [[idOf(101)], [idOf(102)]]);
+});
+
+test("683: a gap in the ops target's own DM asks for the message again; one in a teammate's DM asks for that person to send it", { skip }, async (t) => {
+  const theirs = idOf(2);
+  const gap = (who) => [row(0, { creator: who }), row(2, { creator: who })];
+  const s = await start(t, {
+    config: { dmPolicy: "open", allowFrom: ["*", String(OWNER)], criticalTo: `conv:${peerOf(2)}` }, // a gap is no Critical
+    conversations: { [DM.id]: dmWith(OWNER, gap(OWNER)), [theirs]: dmWith(STRANGER, gap(STRANGER)) }, at: { [PEER]: 0, [peerOf(2)]: 0 },
+  });
+  const gaps = () => s.api.posts().filter((p) => p.content.includes("is gone"));
+  await until("both alerts", () => gaps().length === 2);
+  assert.deepEqual(gaps().map((p) => [p.conversation_id, p.content.split("the DM with ")[1]]).sort(), [
+    [DM.id, "User B is gone, so the bot can't answer it. Send it again if you still need a reply."],
+    [DM.id, "User C is gone, so the bot can't answer it. Ask that person to send it again if they still need a reply."],
+  ]);
 });

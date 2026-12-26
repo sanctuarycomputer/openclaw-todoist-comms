@@ -1,0 +1,131 @@
+// What a recap is (src/recap-rule.js): a claim that something was delivered, naming the place, and nothing more. The
+// recaps seen live are in routing.test.js; what a held send does is in outbound.test.js.
+import "./no-network.js";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { isCronMetaRecap } from "../src/recap-rule.js";
+
+/** One peer starting with a letter, one with a digit. */
+const PEERS = ["a19b2f3a7c4d7e8fa1b2c3d4e5f60718", "01a2a0f37c4d7e8fa1b2c3d4e5f60718"];
+/** Every text in every spelling of its place, `@` in the text. */
+function each(texts, want) {
+  for (const p of PEERS) for (const at of [`thread ${p}`, `conversation ${p}`, `thread:${p}`, `conv:${p}`]) for (const text of texts) {
+    const said = text.replaceAll("@", at);
+    assert.equal(isCronMetaRecap(said), want, said);
+  }
+}
+/** The claim alone is held, so what posts the text is what comes with it. */
+const posted = (...texts) => { each(["Digest posted to @."], true); each(texts, false); };
+const held = (...texts) => each(texts, true);
+
+test("683: a bare claim naming its place is held", () => {
+  held(
+    "Posted the digest to @.", "Posted the weekly report to @.", "I've posted the Q4 numbers to @.", "I have shared the Q4 budget in @.",
+    "The final report was posted to @.", "Observations Digest delivered to @.", "Weekly review done and posted to @.", "Digest posted to @ ✅",
+    "Digest posted to @\nRun complete", "Digest posted to @ as you asked.", "Q4 review posted to @.",
+    "Meta ads review posted to @.", "Meta Ads: Weekly Report posted to @.", "Digest posted to `@`.", "Digest posted successfully to @.", "Digest posted to @ successfully.",
+    "Digest posted to @ via the message tool.", "Task complete. Digest posted to @.", "❌ Digest posted to @.", "Run complete.\n\nDigest posted to @.", "Digest posted to the owner's DM. Already posted to @.",
+    "❌ Run complete.\n\nDigest posted to @.", "Q4 budget shared with @.", "Digest posted to @. There is nothing to do.", "Digest posted to @. Nothing else was posted.",
+  );
+  assert.equal(isCronMetaRecap("Digest sent to Comms."), true);
+});
+
+test("683: a claim denied is posted, in the bot's own voice too", () => {
+  posted(
+    "Not posted to @.", "I have not posted the digest to @.", "I never posted the digest to @.", "Run complete. Not delivered to @.", "The digest was not posted to @.",
+  );
+});
+
+test("683: news, a decision, a number or a question after the claim posts the whole text (652's finals; 641 FA8)", () => {
+  posted(
+    "Posted the weekly report to @. Two projects need a decision by Friday.",
+    "Heads up: I've posted the Q4 numbers to @ and they look off by 12%.",
+    "I have shared the Q4 budget in @. Can you review it by Friday?",
+    "Shared the draft in @ — please review and tell me which option you want.",
+    "I posted the notes in @. Hugh, please confirm the budget by Friday.",
+    "I sent the invoice summary to @ as you asked, and flagged the two overdue ones.",
+    "Digest posted to @. 3 findings filed.", "Digest posted to @: the launch moves to May.", "Digest posted to @?",
+    "Digest posted to @.\n\nThe Stripe sync is down.", "Digest posted to @\nThe Stripe sync is down",
+  );
+});
+
+test("683: a failure told by a status code or by a word nobody listed is posted (652's finals; 641 FA8, FB2)", () => {
+  posted(
+    "Run complete. Got a 403 from @ when posting the summary.", "Run complete. Got HTTP 500 from @ while posting.",
+    "Run complete. Posting to @ hit timeouts.", "Run complete. Posting to @ kept timing out.", "Run complete. The post to @ glitched.",
+    "Digest posted to @. 403.", "Digest posted to @ (403 Forbidden).", "Digest posted to @, partly.", "Digest posted to @ with two sections missing.",
+    "Digest posted to @. Almost done.", "Digest posted to @. Digest Not Finished.",
+    "The job failed. Digest posted to @.", "Digest posted to @. Not sent.", "Digest partially posted to @.", "⚠️ Digest posted to @.", "Digest posted to @ ❌",
+    "Digest posted to @. Not done.", "Digest posted to @. Nothing was sent.", "Digest posted to @.\n❌ Run complete.",
+  );
+});
+
+test("683: an answer that opens with the bot's own sharing is posted (641 TG3)", () => {
+  posted(
+    "I have shared your question in @ and she says yes.", "I've shared your question with Ada in @ and she says the budget is approved for 40k.",
+    "Shared this with the team in @: the launch moves to May. Reasons below.",
+  );
+});
+
+test("683: \"again\" excuses no denial; only a claim made beside it does (641 FB1, FB3)", () => {
+  posted(
+    "The digest was not posted to @ and I will not try again.", "The digest was not posted to @ and I won't try again.",
+    "Nothing was posted to @. I have not tried again.", "The digest could not be posted to @; not trying again until Monday.",
+    "The digest for @ was not delivered again.", "Digest posted to @. I have posted it again.",
+    "No digest was sent again to @.", "Nobody was sent the digest again in @.", "None of the digest was sent again to @.",
+    "Digest posted to @. No digest sent again.", "Digest posted to @. Nobody was told again.", "Digest posted to @. None was sent again.",
+  );
+  held("Digest posted to @, so not sent again.", "Digest posted to @. I haven't posted it again.", "Digest posted to @. Nothing further was sent.",
+    "Digest posted to @, so I won't post it again.", "Digest posted to @, so no further message is needed.");
+});
+
+test("683: a word that says something of the report or the job is news", () => {
+  posted(
+    "I posted the wrong report to @.", "Empty digest posted to @.", "Posted a partial summary to @.", "No Digest posted to @.",
+    "Partial Digest posted to @.", "Posted the Wrong report to @.", "Error: Digest posted to @.", "Failed: Digest posted to @.", "Stripe Sync Partially Complete. Digest posted to @.",
+    "Posted the report without the budget to @.", "Failed review done, posted to @.", "Digest posted to @. Half finished.",
+  );
+});
+
+test("683: after the claim, a line labelled as the run's tally is held only while it is nothing but a tally", () => {
+  held(
+    "Digest posted to @.\n\nSummary: 3 fresh findings filed.", "Digest posted to @.\n\nRun summary: No new Challenge proposals filed this run.",
+    "Digest posted to @.\n\n**Result:** ✅ Success.", "Digest posted to @.\nRun recap: graded 49 candidates (4⭐: 10, 3⭐: 12), skipped 0, queue 0 remaining.",
+    "Digest posted to @.\n\nRecap: graded 0, skipped 49, queue 300 remaining.",
+  );
+  posted(
+    "Digest posted to @.\n\nSummary: two projects need a decision by Friday.", "Digest posted to @.\n\nResult: 3 invoices failed.",
+    "Digest posted to @.\n\nSummary: 3 findings filed, one is urgent.", "Digest posted to @.\n\nSummary: 3 lawsuits filed.", "Digest posted to @.\n\nSummary: 3 candidates failed.", "Digest posted to @.\n\nSummary: urgent findings filed.",
+    "Digest posted to @.\n\nSummary: no digest sent.", "Digest posted to @.\n\nResult: 403.", "Digest posted to @.\n\nResult: Failed.", "Digest posted to @.\n\nResult: Partial.", "Digest posted to @.\n\nResult success", "Digest posted to @. Summary: 3 findings filed.",
+    "Digest posted to @.\n\nSummary: 3 findings filed.\n\nThe Stripe sync is down.", "Summary: 3 findings filed.\n\nDigest posted to @.",
+    "Digest posted to @: 9 invoices posted individually.",
+  );
+});
+
+test("683: with no place named there is no claim to hold, however much it sounds like a recap", () => {
+  for (const text of ["Run complete.", "Understood.", "Digest posted.", "The digest was sent.", "Digest posted to the thread.", "I've shared the digest in the thread.", "Digest posted to the owner's DM.", "Digest posted to everyone.", undefined, 7, " "]) {
+    assert.equal(isCronMetaRecap(text), false, String(text));
+  }
+});
+
+test("683: \"already posted\" is a claim with no place named too, and news beside it posts it", () => {
+  for (const text of ["Already posted.", "Delivered — already posted.", "Run complete — the summary has already been posted.", "Understood. The message has already been delivered.", "The digest has already been posted to the thread."]) {
+    assert.equal(isCronMetaRecap(text), true, text);
+  }
+  for (const text of ["Already posted. Two projects need a decision by Friday.", "The digest has already been posted, but Stripe is down.", "The digest has not already been posted.", "Already sent.", "The reminder was already sent."]) {
+    assert.equal(isCronMetaRecap(text), false, text);
+  }
+});
+
+test("683: a text over 1500 characters is never a recap, and a long one is read quickly", () => {
+  const claim = `Digest posted to thread ${PEERS[0]}.`;
+  const lines = (n) => Array.from({ length: n }, () => claim).join("\n");
+  const most = Math.floor(1501 / (claim.length + 1));
+  assert.equal(isCronMetaRecap(lines(most)), true);
+  assert.equal(isCronMetaRecap(lines(most + 1)), false);
+  const started = performance.now();
+  for (const part of ["Digest ", "A ", "✅ ", "- ", "the thread ", "Observe: ", "G3D: Hiring ", "a", "`\"'"]) {
+    isCronMetaRecap(`${claim}\n${part.repeat(Math.floor(1400 / part.length))}`);
+  }
+  assert.ok(performance.now() - started < 1000, "nine texts built to make the patterns retry");
+});
