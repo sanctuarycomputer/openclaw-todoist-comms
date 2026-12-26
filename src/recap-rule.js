@@ -3,7 +3,8 @@
 //
 // A recap is a claim that something was delivered, naming the place (or "already posted"), and nothing more. So the rule is a small grammar, and
 // every clause of the text must fit it. One that doesn't (news, a question, a failure, a wording not known here) and the
-// whole text is posted. Nothing here lists failures: to be posted, a text needs only one word that isn't a recap's own.
+// whole text is posted: it needs only one word that isn't a recap's own, so no list of failures has to be complete.
+// Under the grammar the rule before it stays as a floor (heldBefore), which can only post more.
 //
 // The rule reads the text alone. A cron delivery and the agent's message tool reach sendToComms alike, and it holds for both.
 
