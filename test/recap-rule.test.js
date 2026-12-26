@@ -235,3 +235,18 @@ test("683: a blank before an empty line counts toward the old limits, as it did"
     assert.equal(isCronMetaRecap(`${text} \n\n✅`), false, text);
   }
 });
+
+test("683: a letter that only the flag u reads as s or k is another letter, as it was (finals FA1, FB1)", () => {
+  posted("Digest po\u017fted to @.", "Report \u017fent to @.", "I've po\u017fted the digest to @.", "Digest posted to @. Nothing el\u017fe was posted.", "Digest posted to @. There i\u017f nothing to do.");
+  for (const text of ["Digest po\u017fted to Comms.", "Digest \u017fent to Comms.", "DIGEST PO\u017fTED TO THREAD 7080480."]) assert.equal(isCronMetaRecap(text), false, text);
+});
+
+test("683: a cross on a later paragraph, six digits, a semicolon and blanks around the note (finals FA3, FB3)", () => {
+  posted("Digest posted to @.\n\n❌ Run complete.");
+  held("Digest posted to @; run complete", " **Understood**. Digest posted to @.\n");
+  assert.equal(isCronMetaRecap("Digest delivered to thread 123456."), true);
+});
+
+test("683: forms one and four together are posted where only the claim's opening makes it a recap (finals FB2)", () => {
+  posted("There is nothing to do.\n\nI have shared the digest in @.", "There is nothing to do.\n\nGot it. Digest posted to @.");
+});

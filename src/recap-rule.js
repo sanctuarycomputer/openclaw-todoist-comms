@@ -102,7 +102,9 @@ const FAILED = /\b(?:fail\w*|error\w*|timed?[- ]?out|aborted|crashed|bounced|clo
 const DENIED = /\b(?:no|not|never|nothing|nobody|none)\b|n['’]t\b/i;
 const NOT_TWICE = /\balready (?:been )?(?:delivered|posted|sent|shared)\b|(?:\b(?:not|never|nothing)|n['’]t)(?: \w+){0,2} (?:again|further)\b/i;
 const OVER_FIRST = /\b(?:done|complete|completed|finished|wrapped up)\b/i;
-const SAID_FIRST = /\b(?:delivered|posted|sent)\b|^(?:[^\p{L}\p{N}\s]+\s*)?(?:I(?:['’]ve| have)? )?shared (?:the|this|that|it|your|a|an|today['’]s)\b[^,;:]*\b(?:in|to|with|on) (?:the )?(?:todoist )?(?:comms )?(?:conv(?:ersation)?|dm|thread)\b/iu;
+// Apart, for their flags differ: with u, i also reads a long s as an s.
+const SAID_FIRST = /\b(?:delivered|posted|sent)\b/i;
+const SHARED_FIRST = /^(?:[^\p{L}\p{N}\s]+\s*)?(?:I(?:['’]ve| have)? )?shared (?:the|this|that|it|your|a|an|today['’]s)\b[^,;:]*\b(?:in|to|with|on) (?:the )?(?:todoist )?(?:comms )?(?:conv(?:ersation)?|dm|thread)\b/iu;
 
 /** @param {string} text */
 const firstSentence = (text) => text.split(/(?<=[.!])\s+/)[0];
@@ -112,7 +114,7 @@ function heldBefore(text) {
   if (first.length > 400 || !NAMED_BEFORE.test(first) || FAILED.test(first)) return false;
   if (DENIED.test(first) && !NOT_TWICE.test(first)) return false;
   const sentence = firstSentence(first);
-  return OPENED.test(first) || OVER_FIRST.test(sentence) || (sentence.length <= 200 && SAID_FIRST.test(sentence));
+  return OPENED.test(first) || OVER_FIRST.test(sentence) || (sentence.length <= 200 && (SAID_FIRST.test(sentence) || SHARED_FIRST.test(sentence)));
 }
 
 /** The five forms this rule holds and the rule before it posted, each as that rule would have known it; the first is in isCronMetaRecap. */
@@ -194,6 +196,8 @@ export function isCronMetaRecap(text) {
   if (heldBefore(s)) return true;
   // A text with one of the characters that places are swapped for can't be put back as it was.
   if ([PLACE, VAGUE, COMMS].some((mark) => s.includes(mark))) return false;
+  // The long s and the Kelvin sign: the patterns of the forms read them as s and k, the rule before didn't.
+  if (/[\u017f\u212a]/.test(s)) return false;
   // The lengths are read on the text as written: a form taken out makes no long one short.
   const own = paragraphs[at].replace(/\s+/g, " ");
   if (!paragraphs.slice(0, at + 1).every(unmarked) || own.length > 400 || firstSentence(own).length > 200) return false;
