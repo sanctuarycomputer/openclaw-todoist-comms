@@ -211,8 +211,10 @@ test("683: a word more in a claim's own slots is news (finals FA3)", () => {
 test("683: a mark the rule before counted keeps a note posted: only one before the first word, or a tick at the end, says nothing", () => {
   posted(
     "❌ . Understood. Digest posted to @.", "✅ . Got it. Digest posted to @.", "❌ ✅ I've shared the digest in @.", "Digest ✅ posted to @. Nothing else was posted.", "Digest posted to @ ✅. Nothing else was posted.",
+    "Digest ✔ posted to @. Nothing else was posted.", "Digest ☑ posted to @. Nothing else was posted.",
   );
-  for (const text of ["❌ . Already posted.", `Digest posted to thread ✅ \`${PEERS[0]}\`.`, "Digest posted to conversation 7080480. Delivered ✅ — all done.", "Digest delivered to \u0001. I've shared it to Comms.", "**Digest sent to Comms.**"]) {
+  for (const text of ["❌ . Already posted.", `Digest posted to thread ✅ \`${PEERS[0]}\`.`, "Digest posted to conversation 7080480. Delivered ✅ — all done.", "Digest delivered to \u0001. I've shared it to Comms.", "**Digest sent to Comms.**",
+    "Digest sent to Comms.\n\nDelivered to \u0001.", "Digest shared in \u0002. Digest posted to Comms.", "Digest delivered to \u0003. Digest posted to Comms."]) {
     assert.equal(isCronMetaRecap(text), false, text);
   }
   held("✅ Digest posted to @. Nothing else was posted.", "❌ Digest posted to @. Nothing else was posted ✅");
@@ -222,4 +224,14 @@ test("683: a mark the rule before counted keeps a note posted: only one before t
 test("683: each place goes back to its own clause", () => {
   assert.equal(isCronMetaRecap("Digest delivered to conversation 7080480. Shared to Comms."), false);
   assert.equal(isCronMetaRecap("I've shared the digest in the thread. Digest posted to Comms."), true);
+});
+
+test("683: a blank before an empty line counts toward the old limits, as it did", () => {
+  const claim = `digest posted to thread ${PEERS[0]}`;
+  const paragraph = `❌ ${`q1 q1 q1 ${claim}. `.repeat(5)}q1 q1 ${claim}.`, sentence = `❌ ${`q1 q1 q1 ${claim}, `.repeat(2)}q1 q1 ${claim} ✅`;
+  assert.deepEqual([paragraph.length, sentence.length], [400, 200]);
+  for (const text of [paragraph, sentence]) {
+    assert.equal(isCronMetaRecap(`${text}\n\n✅`), true, text);
+    assert.equal(isCronMetaRecap(`${text} \n\n✅`), false, text);
+  }
 });
