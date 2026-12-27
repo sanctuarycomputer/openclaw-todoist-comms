@@ -160,7 +160,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   };
   /** Whom an apology in a thread may name: anybody, but under the email rule only somebody it lets in, as in a DM. */
   const answeredInThreads = {
-    prime: async (id, signal) => { if (threadDomainsOf(live.config) !== null) await botSenders.prime([id], signal, { people: true }); },
+    prime: async (id) => { if (threadDomainsOf(live.config) !== null) await botSenders.prime([id], undefined, { people: true }); },
     has: (id) => threadDomainsOf(live.config) === null || groupAdmits(live, id, botSenders.person) === true,
   };
   const { alert, critical, apology, reply, react, probe, threadAudience, threadReply, tellOwner } = createPosters({ client, dms, owners: postableTo(account.config), answered: answerableTo(account.config, botSenders), answeredInThreads, ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal, policy: livePolicy });

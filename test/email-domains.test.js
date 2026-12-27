@@ -200,8 +200,8 @@ test("731 start notes: the domains and where they hold, and entries that don't l
   assert.match(notes({ allowEmailDomains: [] })[0], /at no domain, since the list is empty/);
   assert.match(notes({ allowEmailDomains: ["@one.example", "*.two.example", "ok.example"] })[1], /let nobody in: "@one\.example", "\*\.two\.example" \(/);
   assert.match(notes({ allowEmailDomains: DOMAINS, allowFrom: ["*"] })[1], /lists nobody by id: the bot answers the DMs of people at those domains, but no alert/);
-  const slip = startNotes({ config: { dmPolicy: "open", allowFrom: ["5"], allowEmailDomains: ["somebody@one.example"] }, botUserId: BOT }).join("\n");
-  assert.ok(slip.includes("...@one.example") && !slip.includes("somebody"), "an address listed by mistake is not logged");
+  const slip = startNotes({ config: { dmPolicy: "open", allowFrom: ["5"], allowEmailDomains: ["jane@one.example", "jane\nroe@one.example"] }, botUserId: BOT }).join("\n");
+  assert.ok(slip.includes("...@one.example") && !/jane|roe/.test(slip), "an address listed by mistake is not logged");
 });
 
 // ------------------------------------------------------------------- the monitor: DMs
@@ -322,6 +322,12 @@ test("731 claim: a queued message of somebody who may no longer be answered is s
   await s.until(() => s.items()[0]?.state === "skipped", "skipped");
   assert.deepEqual([s.items()[0].reason, s.contexts, s.api.posts()], ["admission:not-in-allowFrom", [], []]);
   assert.ok(s.logs.some((l) => l.includes("admission:not-in-allowFrom (not in allowFrom, and their email is not on an allowed domain)")));
+});
+
+test("731 claim: with dmPolicy disabled a queued message is skipped, and the log says that is why", { skip }, async (t) => {
+  const s = await theirDm(t, user(STRANGER, "c@one.example"), { queue: inQueue(left()), over: notListed, config: { dmPolicy: "disabled" } });
+  await s.until(() => s.items()[0]?.state === "skipped", "skipped");
+  assert.ok(s.logs.some((l) => l.includes("admission:not-in-allowFrom (dmPolicy is disabled)")), s.logs.join("\n"));
 });
 
 test("731 claim: a queued message waits, and is not skipped, while Comms can't say who sent it", { skip }, async (t) => {
@@ -503,11 +509,37 @@ test("731 thread recovery: a mention given up after a crash gets its apology whe
   for (const [email, told, fail, config] of [
     ["c@one.example", 1, {}, {}], ["c@evil.example", 0, {}, {}], ["c@one.example", 0, { "workspace_users/get": true }, {}],
     ["c@evil.example", 1, { "workspace_users/get": true }, { allowEmailDomains: undefined, groupPolicy: "allowlist" }],
+    ["c@evil.example", 1, { "workspace_users/get": true }, { allowEmailDomainsDmOnly: true, groupPolicy: "allowlist" }],
   ]) {
     const queue = leftMention({ state: "processing", claimedAt: T0 - 30_000, attempts: 6, turnStart: { claimedAt: T0 - 30_000, objIndex: 0 } });
     const s = await mentions(t, [at(0, STRANGER)], { users: [user(STRANGER, email)], at: { [peerOf(1)]: 0 }, queue, fail, config });
     await s.until(() => s.deadLetters().length === 1, "the alert");
     assert.equal(s.api.commentAdds().length, told, `${email} ${JSON.stringify(fail)}`);
+    s.stop();
+  }
+});
+
+test("731 thread apology: a key set while the turn ran counts", { skip }, async (t) => {
+  const s = await mentions(t, [at(0, STRANGER)], {
+    users: [user(STRANGER, "c@evil.example")], at: { [peerOf(1)]: 0 }, queue: leftMention({ attempts: 5, nextAttemptAt: T0 + 1000 }), config: { allowEmailDomains: undefined },
+    dispatch: async () => {
+      s.setConfig(RULE);
+      await s.cycles(2); // the monitor reads the config again at each thread phase
+      throw new Error("the turn fails");
+    },
+  });
+  s.clock.t += 1000;
+  await s.until(() => s.deadLetters().length === 1, "the alert");
+  assert.deepEqual([s.contexts.length, s.api.commentAdds()], [1, []]);
+});
+
+test("731 thread apology: where no email rule holds in threads, Comms isn't asked who the author is", { skip }, async (t) => {
+  for (const config of [{ allowEmailDomains: undefined }, { allowEmailDomainsDmOnly: true }]) {
+    const queue = leftMention({ state: "processing", claimedAt: T0 - 30_000, attempts: 6, turnStart: { claimedAt: T0 - 30_000, objIndex: 0 } });
+    const nothingUnread = () => ({ data: [], version: 1 });
+    const s = await mentions(t, [at(0, STRANGER)], { users: [], at: { [peerOf(1)]: 0 }, queue, config: { ...config, groupPolicy: "allowlist" }, over: { "threads/get_unread": nothingUnread, "conversations/get_unread": nothingUnread } });
+    await s.until(() => s.deadLetters().length === 1, "the alert");
+    assert.deepEqual([s.api.commentAdds().length, s.count("workspace_users/get")], [1, 0]);
     s.stop();
   }
 });

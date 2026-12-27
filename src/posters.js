@@ -17,7 +17,7 @@ import { fromPeer } from "../comms-api/ids.js";
  * @param {Set<string>} deps.owners whose DM it may post an alert to (dms.js postableTo)
  * @param {{ has: (id: string) => boolean|undefined, prime?: (id: string|number, signal?: AbortSignal) => Promise<void> }} [deps.answered] whose own
  *   DM a turn's answer or apology may go to, and the probe read (dms.js answerableTo); `owners` without it
- * @param {{ has: (id: string|number) => boolean, prime: (id: string|number, signal?: AbortSignal) => Promise<void> }} [deps.answeredInThreads] whom
+ * @param {{ has: (id: string|number) => boolean, prime: (id: string|number) => Promise<void> }} [deps.answeredInThreads] whom
  *   an apology in a thread may name; anybody without it (comms-plugin-731)
  * @param {ReturnType<typeof import("./own-posts.js").createOwnPosts>} deps.ownPosts
  * @param {{criticalTo?: string}} deps.guards the account's loop guards
@@ -59,7 +59,7 @@ export function createPosters({ client, dms, owners, answered = owners, answered
    */
   const threadApology = async (item, text) => {
     assertThreadsOn(policy);
-    await answeredInThreads?.prime(item.senderId, stopped);
+    await answeredInThreads?.prime(item.senderId);
     if (answeredInThreads && !answeredInThreads.has(item.senderId)) throw new Error("todoist-comms: the author is not somebody the bot answers: nothing was sent");
     assertThreadOpen(await client.getThread(fromPeer(item.threadId)), item.threadId);
     const posted = await comment(item, text, { recipients: [item.senderId], groups: [] }, { reply: false });
