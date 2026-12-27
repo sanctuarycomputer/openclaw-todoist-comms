@@ -26,6 +26,7 @@ import { assertThreadOpen } from "./post.js";
 import { mergeDropped } from "./untold.js";
 import { readCommentsForward, readNewest } from "./pages.js";
 import { createBotSenders } from "./bot-senders.js";
+import { domainsOf, threadDomainsOf, whyNot } from "./access.js";
 import { createMuteList, muteFilePath } from "./mutes.js";
 import { createLoopBreaker } from "./loop-breaker.js";
 import { createConsumer, NoAnswerError, REPLAY_HORIZON_MS } from "./consumer.js";
@@ -141,9 +142,9 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   let live = account;
   // These outlive the producer, which is rebuilt per cycle: each holds what it has learned or said so far.
   const threadState = createThreadState();
-  const owners = ownersOf(account.config);
   const dms = createDms({ client, botUserId, workspaceId: account.workspaceId, log, now });
   const botSenders = createBotSenders({ client, log, now, env, allowBots: account.config.allowBots === true, botUserIds: account.config.botUserIds });
+  const owners = ownersOf(account.config, botSenders);
   // The shared mute list (Spend Guard + loop breaker). Re-read cheaply on change, so an
   // unmute in the file takes effect within seconds without a restart.
   const mutes = createMuteList({ path: muteFilePath(env), neverMute: guards.neverMute, log, now });
@@ -157,7 +158,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
       return "disabled";
     }
   };
-  const { alert, critical, apology, reply, react, probe, threadAudience, threadReply, tellOwner } = createPosters({ client, dms, owners: postableTo(account.config), answered: answerableTo(account.config), ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal, policy: livePolicy });
+  const { alert, critical, apology, reply, react, probe, threadAudience, threadReply, tellOwner } = createPosters({ client, dms, owners: postableTo(account.config), answered: answerableTo(account.config, botSenders), ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal, policy: livePolicy });
   const reports = createDmReports({ alert, owners, botSenders, defaultTo: account.defaultTo, log, now });
   // Monitor-lived: a restart resets the windows (at most one more window of turns); the
   // mutes it writes persist in the file.
@@ -227,18 +228,28 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // asked again before openclaw's. The consumer's skip branch logs every denial.
   const admission = async (item) => {
     const denied = (why, detail) => ({ admit: false, admission: why, commandAuthorized: false, detail });
+    // Nothing is decided about somebody Comms can't tell us of: the throw puts the item back for a later try.
+    const settled = (answer) => {
+      if (answer === undefined) throw new Error(`Comms has not said who user ${item.senderId} is, so their message waits`);
+      return answer;
+    };
     if (item.kind === "thread") {
       // The policy is asked again: the item may have waited while the config changed (C20).
       const policy = groupPolicyOf(live);
       if (policy !== "open" && policy !== "allowlist") return denied("thread-policy", `groupPolicy ${policy}`);
-      if (policy === "allowlist" && !groupAdmits(live, item.senderId)) return denied("not-in-groupAllowFrom");
-      return admissionVerdict({ message: toThreadMessage(item, null, []), account: live, cfg: core.config.current() ?? cfg });
+      const byEmail = threadDomainsOf(live.config) !== null;
+      if (byEmail) await botSenders.prime([item.senderId], abortSignal, { people: true });
+      const person = botSenders.person(item.senderId);
+      if (!settled(groupAdmits(live, item.senderId, botSenders.person))) return byEmail ? denied("not-allowed", whyNot(person)) : denied("not-in-groupAllowFrom");
+      return admissionVerdict({ message: toThreadMessage(item, null, []), account: live, cfg: core.config.current() ?? cfg, person });
     }
     const { dm, other, why, field } = await dms.check(fromPeer(item.conversationId), abortSignal);
     if (!dm) return denied("not-a-dm", `${field}: ${why}`); // the field, so the log says what changed; never the text
     if (item.senderId !== other) return denied("sender-not-in-dm");
-    if (!owners.has(String(item.senderId))) return denied("not-in-allowFrom");
-    return admissionVerdict({ message: toNormalizedMessage(item), account, cfg: core.config.current() ?? cfg });
+    await owners.prime?.(item.senderId, abortSignal);
+    const person = botSenders.person(item.senderId);
+    if (!settled(owners.has(String(item.senderId)))) return denied("not-in-allowFrom", domainsOf(account.config) === null ? undefined : whyNot(person));
+    return admissionVerdict({ message: toNormalizedMessage(item), account, cfg: core.config.current() ?? cfg, person });
   };
 
   /**
@@ -387,10 +398,11 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // `rules` is the section its thread rules read: a phase keeps the one it started with (startThreadPhase).
   const makeProducer = (signal, rules = live) =>
     createProducer({
-      client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal: signal, dms, admits: (senderId) => owners.has(String(senderId)), reports, fastAck, botSenders, mutes,
+      client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal: signal, dms, admits: (senderId) => owners.has(String(senderId)), byEmail: domainsOf(account.config) !== null, reports, fastAck, botSenders, mutes,
       threads: {
         policy: () => groupPolicyOf(rules),
-        admits: (senderId) => groupAdmits(rules, senderId),
+        admits: (senderId) => groupAdmits(rules, senderId, botSenders.person),
+        byEmail: threadDomainsOf(rules.config) !== null,
         mentionRequired: (channelPeer) => resolveRequireMention(rules, channelPeer),
         state: threadState,
       },

@@ -8,6 +8,7 @@
 import { toPeer } from "../comms-api/ids.js";
 import { newInboundItems, advanceCursor, isSelfAuthored, contentMentionsBot } from "./routing.js";
 import { named } from "./dms.js";
+import { whyNot } from "./access.js";
 import { PAGE_SIZE, readCommentsForward, readForward, readNewest } from "./pages.js";
 
 // Bound on how much history one poll walks per conversation. A truncated poll is not lossy: the cursor only advances
@@ -24,6 +25,9 @@ export const LIST_LOG_MS = 600_000;
 /** A listed thread that answers 404: at most one line per thread per this long. */
 export const GONE_LOG_MS = 3_600_000;
 
+/** A page with a message from somebody Comms hasn't said who they are: its cursor stays, and it is read again next poll. */
+class HeldError extends Error {}
+
 /** Made once by the monitor and handed to every cycle's producer: the round robin's place, rechecks, log limits. */
 export function createThreadState() {
   return { last: null, rechecks: new Map(), logged: new Map() };
@@ -35,7 +39,8 @@ const fileCount = (attachments) => (Array.isArray(attachments) ? attachments.fil
 /**
  * @param {object} deps
  * @param {ReturnType<typeof import("./dms.js").createDms>} deps.dms the DM gate: nothing else is read
- * @param {(senderId: number) => boolean} deps.admits whether the bot answers this person
+ * @param {(senderId: number) => boolean|undefined} deps.admits whether the bot answers this person; undefined while Comms hasn't said who they are
+ * @param {boolean} [deps.byEmail] `admits` goes by the email rule, so the senders are looked up for it (comms-plugin-731)
  * @param {ReturnType<typeof import("./dm-reports.js").createDmReports>} deps.reports pages that don't add up
  * @param {ReturnType<typeof import("./bot-senders.js").createBotSenders>} deps.botSenders
  * @param {ReturnType<typeof import("./mutes.js").createMuteList>} [deps.mutes] omitted = nothing is muted
@@ -43,22 +48,40 @@ const fileCount = (attachments) => (Array.isArray(attachments) ? attachments.fil
  *   Best-effort "we've seen you" side effect, fired once per newly-enqueued, non-backlog item right after its batch
  *   is durably persisted, so the ⏳ a person waits for doesn't depend on queue depth. The injected implementation
  *   decides which items get a reaction. Defaults to a no-op.
- * @param {{ policy: () => string, admits: (senderId: number) => boolean, mentionRequired: (channelPeer: string) => boolean,
+ * @param {{ policy: () => string, admits: (senderId: number) => boolean|undefined, byEmail?: boolean, mentionRequired: (channelPeer: string) => boolean,
  *   state: ReturnType<typeof createThreadState> }} [deps.threads] the thread rules, as the monitor reads them each cycle;
  *   omitted = pollThreads reads nothing (comms-plugin-555)
  */
-export function createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal, dms, admits, reports, botSenders, mutes, fastAck = async () => {}, threads = null }) {
+export function createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal, dms, admits, byEmail = false, reports, botSenders, mutes, fastAck = async () => {}, threads = null }) {
   const isBacklog = (firstSight, postedTs) => firstSight && !(typeof postedTs === "number" && postedTs >= freshSinceTs);
   /** A call cut off by this poll's own signal: the client rejects it with the signal's reason (comms-api/client.js). */
   const isCutOff = (err) => abortSignal?.aborted === true && err === abortSignal.reason;
+
+  /** Keeps an item out of the queue without passing it: `held` stops the cursor (enqueueAcked). */
+  function hold(item, held) {
+    botSenders.noteHeld(item);
+    held.push(item);
+    return false;
+  }
+
+  /** Those not let in, by why: under the email rule each person's own reason, else the one `why`. → [ids, why][] */
+  function refusals(ids, emailRule, why) {
+    if (!emailRule) return [[ids, why]];
+    const by = new Map();
+    for (const id of ids) {
+      const reason = whyNot(botSenders.person(id));
+      by.set(reason, [...(by.get(reason) ?? []), id]);
+    }
+    return [...by].map(([reason, whose]) => [whose, reason]);
+  }
 
   /**
    * Drop what is never answered. The cursor still moves over it (advanceCursor reads the raw page). `member` is the
    * DM's one other person: a row by anyone else is nobody's, even an id in allowFrom.
    */
-  async function answerable(items, member) {
+  async function answerable(items, member, held) {
     if (!items.length) return items;
-    await botSenders.prime(items.map((it) => it.senderId), abortSignal);
+    await botSenders.prime(items.map((it) => it.senderId), abortSignal, { people: byEmail });
     const notMember = [];
     const notAllowed = [];
     const kept = items.filter((it) => {
@@ -71,7 +94,8 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         notMember.push(it.senderId);
         return false;
       }
-      if (!admits(it.senderId)) {
+      const admitted = admits(it.senderId);
+      if (admitted === false) {
         notAllowed.push(it.senderId);
         return false;
       }
@@ -79,10 +103,11 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         mutes.noteDropped(it);
         return false;
       }
-      return true;
+      return admitted === true || hold(it, held);
     });
+    if (held.length) return kept; // the page is read again, and its drops are logged when it passes
     // One line per rule, so an id in allowFrom dropped by the member rule is never read as missing from allowFrom.
-    for (const [ids, why] of [[notMember, "not the DM's member"], [notAllowed, "not in allowFrom"]]) {
+    for (const [ids, why] of [[notMember, "not the DM's member"], ...refusals(notAllowed, byEmail, "not in allowFrom")]) {
       if (ids.length) log(`dropped ${ids.length} message(s) in ${items[0].peerId} from ${[...new Set(ids)].join(", ")}: ${why}`);
     }
     return kept;
@@ -98,8 +123,9 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
    * Acks are awaited in order: a burst of reaction calls is what a rate limiter punishes. Each one is contained, and
    * the loop checks the abort signal, because on shutdown the items are already durable.
    */
-  async function enqueueAcked(items, member, keep = (its) => answerable(its, member)) {
-    const fresh = (await keep(items)).filter((it) => !queue.has(it.id));
+  async function enqueueAcked(items, member, keep = (its, held) => answerable(its, member, held)) {
+    const held = [];
+    const fresh = (await keep(items, held)).filter((it) => !queue.has(it.id));
     await queue.enqueueAll(fresh, now());
     // Unconditionally, including when we added nothing. The caller advances the cursor right after this returns, and
     // when two sweeps overlap (a cycle past its deadline still winding down) "we added nothing" can mean "the other
@@ -117,6 +143,8 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         if (!isCutOff(err)) log(`fast-ack failed for ${item.id}: ${String(err)}`); // a cut-off is the poll's stop line's
       }
     }
+    // Only now: what the same page has from people Comms does know is not kept waiting.
+    if (held.length) throw new HeldError(`${held.length} message(s) wait until Comms says who sent them`);
   }
 
   async function sweepConversation(conversationId) {
@@ -236,6 +264,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         await sweepConversation(id);
       } catch (err) {
         if (isCutOff(err)) return rows.length - i;
+        if (err instanceof HeldError) continue; // said already (noteHeld)
         log(`conversation ${named(id)} was not swept: ${String(err)}`);
       }
     }
@@ -260,9 +289,9 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
    * sender the policy does not admit, a missing mention where the channel requires one, a muted thread. The cursor
    * moves over every drop (the caller advances over the raw page). The policy itself was asked before any read.
    */
-  async function answerableInThread(items, channelPeer) {
+  async function answerableInThread(items, channelPeer, held) {
     if (!items.length) return items;
-    await botSenders.prime(items.map((it) => it.senderId), abortSignal);
+    await botSenders.prime(items.map((it) => it.senderId), abortSignal, { people: threads.byEmail });
     const needsMention = threads.mentionRequired(channelPeer);
     const notAllowed = [];
     const unmentioned = [];
@@ -271,7 +300,8 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         botSenders.noteDropped(it); // its own line, limited per sender
         return false;
       }
-      if (!threads.admits(it.senderId)) {
+      const admitted = threads.admits(it.senderId);
+      if (admitted === false) {
         notAllowed.push(it.senderId);
         return false;
       }
@@ -283,10 +313,11 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         mutes.noteDropped(it); // its own line, limited per thread
         return false;
       }
-      return true;
+      return admitted === true || hold(it, held);
     });
+    if (held.length) return kept; // as in a DM
     // One line per rule per page, with a count and the sender ids, never the text (as the DM rules).
-    for (const [ids, why] of [[notAllowed, "not admitted by groupPolicy"], [unmentioned, "no @mention of the bot"]]) {
+    for (const [ids, why] of [...refusals(notAllowed, threads.byEmail, "not admitted by groupPolicy"), [unmentioned, "no @mention of the bot"]]) {
       if (ids.length) log(`dropped ${ids.length} comment(s) in ${items[0].peerId} from ${[...new Set(ids)].join(", ")}: ${why}`);
     }
     return kept;
@@ -343,7 +374,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: now(),
         ...audienceOf(raw),
       });
-      const keep = (its) => answerableInThread(its, channelPeer);
+      const keep = (its, held) => answerableInThread(its, channelPeer, held);
 
       if (firstSight) {
         // One batch: the opening post and the newest page of comments are queued together before the cursor moves.
@@ -473,6 +504,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
         await sweepThread(row);
       } catch (err) {
         if (isCutOff(err)) return take.length - i;
+        if (err instanceof HeldError) continue; // said already (noteHeld)
         if (err?.status === 404) {
           logLimited(`gone:${row?.thread_id}`, GONE_LOG_MS, `thread ${threadName(row?.thread_id)} is listed unread but answers 404 (deleted since): skipped`);
         } else {

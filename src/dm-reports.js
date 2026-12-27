@@ -56,7 +56,8 @@ export function createDmReports({ alert, owners, botSenders, defaultTo, log, now
      */
     async report({ kind, peer, other, from, to }) {
       log(`conv:${peer}: ${kind === "gap" ? `messages ${from} to ${to} are gone (gap)` : kind === "stall" ? "Comms has newer messages but sent none (stall)" : "a page came out of order"}`);
-      if (!owners.has(String(other))) return;
+      await owners.prime?.(other);
+      if (!owners.has(String(other))) return; // nor for somebody Comms can't tell us of
       await botSenders.prime([other]);
       if (botSenders.isBot(other)) return;
       if (kind === "gap") return postGap({ kind, peer, other, from, to });

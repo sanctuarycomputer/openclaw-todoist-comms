@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { createTopLevelChannelConfigAdapter } from "openclaw/plugin-sdk/channel-config-helpers";
 import { channelEnabled } from "./flag.js";
 import { resolveLoopGuardConfig } from "./loop-breaker.js";
-import { allowEntry } from "./dms.js";
+import { judge, threadDomainsOf } from "./access.js";
+import { allowEntry, threadListed } from "./dms.js";
 
 export const SECTION_KEY = "todoist-comms";
 export const DEFAULT_ACCOUNT_ID = "default";
@@ -76,6 +77,8 @@ export const commsConfigAdapter = createTopLevelChannelConfigAdapter({
     "pollIntervalMs",
     "allowFrom",
     "groupAllowFrom",
+    "allowEmailDomains",
+    "allowEmailDomainsDmOnly",
     "groups",
     "mentionPatterns",
     "dmPolicy",
@@ -111,9 +114,13 @@ export function groupPolicyOf(account) {
 /**
  * Whether a thread sender may start a turn: under "open" anyone (groupAllowFrom is never read), under "allowlist"
  * only an id in groupAllowFrom (read as the DM gate reads entries; absent or [] admits nobody), under "disabled" nobody.
+ * Where the email rule holds (`allowEmailDomains`, comms-plugin-731), under either of the first two: an id that allowFrom or
+ * groupAllowFrom lists, or an email on one of the domains, by what `person` knows; undefined while that is nothing yet.
  */
-export function groupAdmits(account, senderId) {
+export function groupAdmits(account, senderId, person) {
   const policy = groupPolicyOf(account);
+  const domains = threadDomainsOf(account?.config);
+  if (domains !== null) return policy !== "disabled" && judge(person?.(senderId), { listed: threadListed(account.config).has(String(senderId)), domains });
   if (policy === "open") return true;
   if (policy !== "allowlist") return false;
   const list = account.config.groupAllowFrom;

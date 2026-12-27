@@ -63,6 +63,12 @@ export function createPosters({ client, dms, owners, answered = owners, ownPosts
     return posted;
   };
 
+  /**
+   * Whose DM the probe reads: also somebody Comms can't tell us of right now (comms-plugin-731). It posts nothing, and an
+   * unread DM would count as unanswered, so a person who had their answer would get a second one.
+   */
+  const readable = { has: (id) => answered.has(id) !== false, prime: (id, signal) => answered.prime?.(id, signal) };
+
   return {
     alert,
     critical,
@@ -104,7 +110,7 @@ export function createPosters({ client, dms, owners, answered = owners, ownPosts
      * comments (comms-plugin-576), a DM's its newest messages. Before a message is asked again the consumer asks the same of
      * the last try, naming the indexes to look `after` and `upTo`, and the time to look `until`, in ms (comms-plugin-694).
      */
-    probe: async (item, { after, upTo, until } = {}) => replyLanded(item.kind === "thread" ? await readNewestComments(client, fromPeer(item.threadId)) : await recent(item.conversationId, undefined, answered), {
+    probe: async (item, { after, upTo, until } = {}) => replyLanded(item.kind === "thread" ? await readNewestComments(client, fromPeer(item.threadId)) : await recent(item.conversationId, undefined, readable), {
       claimedAt: item.claimedAt,
       // Only the index kept for this claim: one from an earlier attempt sits below that attempt's own posts.
       after: after ?? (item.turnStart && item.turnStart.claimedAt === item.claimedAt ? item.turnStart.objIndex : undefined),
