@@ -88,7 +88,7 @@ export async function admissionVerdict({ message, account, cfg }) {
 
 /**
  * @param {object} p
- * @param {object} p.message normalized: {messageId,kind,conversationId,threadId,groupId,peerKind,peerId,isGroup,senderId,senderName,text,attachmentCount,timestamp,directMention}
+ * @param {object} p.message normalized: {messageId,kind,conversationId,threadId,groupId,peerKind,peerId,isGroup,senderId,senderName,text,attachmentCount,timestamp,directMention}, and optional turnId: the id openclaw is given in place of messageId when the message is asked again
  * @param {object} p.account resolved Comms account
  * @param {object} p.cfg     live OpenCLAW config
  * @param {object} p.runtime logger-backed runtime
@@ -161,7 +161,7 @@ export async function handleCommsInbound({ message, account, cfg, runtime, reply
     Provider: CHANNEL_ID,
     Surface: CHANNEL_ID,
     WasMentioned: message.isGroup ? wasMentioned : undefined,
-    MessageSid: message.messageId,
+    MessageSid: message.turnId ?? message.messageId, // openclaw refuses an id whose turn it has ended
     Timestamp: message.timestamp,
     OriginatingChannel: CHANNEL_ID,
     OriginatingTo: message.peerId,

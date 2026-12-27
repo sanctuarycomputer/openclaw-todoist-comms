@@ -132,6 +132,7 @@ export function createQueueStore(filePath, { log } = {}) {
       return next;
     },
     itemsInState: (state) => (ensure(), Object.values(data.items).filter((i) => i.state === state)),
+    itemsOfPeer: (peerId) => (ensure(), Object.values(data.items).filter((i) => i.peerId === peerId)),
     nonTerminalCount: () => (ensure(), Object.values(data.items).filter((i) => !TERMINAL.has(i.state)).length),
     selectClaimable(now, busyPeerIds, slotsFree) {
       ensure();

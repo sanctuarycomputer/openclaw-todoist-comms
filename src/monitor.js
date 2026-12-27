@@ -28,7 +28,7 @@ import { readCommentsForward, readNewest } from "./pages.js";
 import { createBotSenders } from "./bot-senders.js";
 import { createMuteList, muteFilePath } from "./mutes.js";
 import { createLoopBreaker } from "./loop-breaker.js";
-import { createConsumer, REPLAY_HORIZON_MS } from "./consumer.js";
+import { createConsumer, NoAnswerError, REPLAY_HORIZON_MS } from "./consumer.js";
 import { CYCLE_DEADLINE_MS, composeCycleSignal } from "./cycle.js";
 import { getCommsRuntime } from "./runtime.js";
 
@@ -212,6 +212,9 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     transcript,
   });
 
+  /** The message under the id its try goes by: its own at first, a new one after each try with no answer (NoAnswerError). */
+  const askedAs = (message, retryNo) => (retryNo ? { ...message, turnId: `${message.messageId}-retry-${retryNo}` } : message);
+
   /** Whether a thread item needs the bot's mention: its channel's requireMention, read from the live config. */
   const threadNeedsMention = (item) => (item.kind === "thread" ? resolveRequireMention(live, item.channelId) : true);
 
@@ -246,7 +249,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
    * owner gets one alert for the turn, and the item is done as "not-told" (comms-plugin-641). A closed thread takes no
    * comment: it is set aside before the agent runs, or, closed while it ran, once the dispatch ends with nothing landed.
    */
-  async function runThreadTurn(item, { commandAuthorized }) {
+  async function runThreadTurn(item, { commandAuthorized, retry: retryNo = 0 }) {
     const audience = await threadAudience(item);
     if (audience.recipients.length === 0) {
       log(`thread turn for ${item.id} in ${item.peerId} has nobody to tell: not run`);
@@ -270,7 +273,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
       const poster = thread?.creator_name ?? (await botSenders.nameOf(thread?.creator)) ?? String(thread?.creator);
       transcript.unshift({ name: poster, content: thread?.content ?? "" });
     }
-    const message = toThreadMessage(item, thread, transcript);
+    const message = askedAs(toThreadMessage(item, thread, transcript), retryNo);
     log(`dispatching ${message.kind} ${message.peerId} from ${message.senderName}`);
     const deliveries = [];
     const drops = [];
@@ -296,17 +299,17 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
       onDelivery: (outcome) => deliveries.push(outcome),
     });
     const { retry } = turnDeliveryVerdict(deliveries);
-    if (retry === "incomplete-turn") throw new Error("incomplete-turn fallback suppressed — retrying");
+    if (retry === "incomplete-turn") throw new NoAnswerError("incomplete-turn fallback suppressed — retrying");
     if (retry === "delivery-failed" && final) throw final;
-    if (retry === "delivery-failed") throw new Error("reply delivery to Comms failed — retrying");
+    if (retry === "delivery-failed") throw new NoAnswerError("reply delivery to Comms failed — retrying");
     const dropped = mergeDropped(drops);
     if (!dropped) return;
     await tellOwner({ peer: item.threadId, title: thread?.title, dropped });
     return { reason: "not-told" };
   }
 
-  const runTurn = async (item, { commandAuthorized }) => {
-    if (item.kind === "thread") return runThreadTurn(item, { commandAuthorized });
+  const runTurn = async (item, { commandAuthorized, retry: retryNo = 0 }) => {
+    if (item.kind === "thread") return runThreadTurn(item, { commandAuthorized, retry: retryNo });
     const rows = await readNewest(client, fromPeer(item.conversationId), abortSignal);
     // The client sorts the page, so a disorder shows only as an index that repeats (555 FA4). The rows are kept.
     if (new Set(rows.map((r) => r.obj_index)).size < rows.length) {
@@ -316,7 +319,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     // reply from an earlier one by Comms's own order (posters.js probe). A failed write fails the turn before it runs.
     const objIndex = Math.max(item.objIndex, ...rows.map((r) => r.obj_index).filter(Number.isInteger));
     await queue.transition(item.id, { turnStart: { claimedAt: item.claimedAt, objIndex } }, now());
-    const message = toNormalizedMessage(item, transcriptBefore(item, rows));
+    const message = askedAs(toNormalizedMessage(item, transcriptBefore(item, rows)), retryNo);
     log(`dispatching ${message.kind} ${message.peerId} from ${message.senderName}`);
     // A turn whose ONLY output was openclaw's incomplete_turn placeholder produced no
     // answer. Delivery already dropped the placeholder (see handleCommsInbound), so the
@@ -337,8 +340,8 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
       onDelivery: (outcome) => deliveries.push(outcome),
     });
     const { retry } = turnDeliveryVerdict(deliveries);
-    if (retry === "incomplete-turn") throw new Error("incomplete-turn fallback suppressed — retrying");
-    if (retry === "delivery-failed") throw new Error("reply delivery to Comms failed — retrying");
+    if (retry === "incomplete-turn") throw new NoAnswerError("incomplete-turn fallback suppressed — retrying");
+    if (retry === "delivery-failed") throw new NoAnswerError("reply delivery to Comms failed — retrying");
   };
 
   // ---------------------------------------------------- injected producer effects

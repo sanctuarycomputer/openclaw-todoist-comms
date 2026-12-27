@@ -104,13 +104,13 @@ export function createOwnPosts({ path: anyPath, now, log }) {
  * returned, the same thing this check needs to find a reply at all. Without it, a post counts when Comms's time for it
  * is past the box's time of the claim: two clocks that must agree, and a Comms clock ahead takes the answer to the
  * message before for this one's. Comms times are whole seconds, so a post in the claim's own second may be the answer
- * to the message before, and is not counted.
+ * to the message before, and is not counted. One above the index `upTo`, or dated after `until`, in ms, is not one (comms-plugin-694).
  * A post in the list is not one, nor is an alert, known by its header even when its id couldn't be saved. When the list
  * couldn't be read nothing is: a possible second answer beats a lost one.
  */
-export function replyLanded(posts, { claimedAt, after, botUserId, ownPosts }) {
+export function replyLanded(posts, { claimedAt, after, upTo = Infinity, until = Infinity, botUserId, ownPosts }) {
   const since = (claimedAt ?? 0) / 1000;
-  const sinceTurn = Number.isInteger(after) ? (p) => Number.isInteger(p.obj_index) && p.obj_index > after : (p) => p.posted_ts > since;
+  const sinceTurn = Number.isInteger(after) ? (p) => Number.isInteger(p.obj_index) && p.obj_index > after && p.obj_index <= upTo : (p) => p.posted_ts > since;
   return ownPosts.readable && posts.some((p) =>
-    isSelfAuthored(p.creator, botUserId) && sinceTurn(p) && isMessage(p) && !ownPosts.has(p.id) && !String(p.content ?? "").startsWith(ALERT_HEADER));
+    isSelfAuthored(p.creator, botUserId) && sinceTurn(p) && !(p.posted_ts * 1000 > until) && isMessage(p) && !ownPosts.has(p.id) && !String(p.content ?? "").startsWith(ALERT_HEADER));
 }
