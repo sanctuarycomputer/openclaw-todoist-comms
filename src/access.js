@@ -30,12 +30,16 @@ export function judge(person, { listed, domains }) {
   return domains.includes(domainOf(person?.email));
 }
 
-/** Why judge said false, for the log. Never the address. */
-export function whyNot(person) {
+/** Why somebody is kept out, for the log. Never the address. `disabled`: the DMs are closed, so nobody was judged. */
+export function whyNot(person, { disabled = false } = {}) {
+  if (disabled) return "dmPolicy is disabled";
   if (person?.removed) return "their account is removed";
   if (domainOf(person?.email) === null) return "not in allowFrom, and Comms gives no email for them";
   return "not in allowFrom, and their email is not on an allowed domain";
 }
+
+/** An entry as the log may show it: an address put there by mistake loses its name. */
+export const shown = (domain) => domain.replace(/^.+@/, "...@");
 
 /** Entries that don't look like a domain, so a typo in the config is said at start instead of leaving people out silently. */
 export const oddDomains = (section) => (domainsOf(section) ?? []).filter((d) => !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d));

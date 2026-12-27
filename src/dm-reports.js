@@ -24,7 +24,7 @@ const TEXTS = {
 /**
  * @param {object} deps
  * @param {ReturnType<typeof import("./ops-alert.js").createOpsAlert>} deps.alert
- * @param {{ has: (id: string) => boolean }} deps.owners who the bot answers (dms.js ownersOf)
+ * @param {{ has: (id: string) => boolean|undefined, prime?: (id: string|number) => Promise<void> }} deps.owners who the bot answers (dms.js ownersOf)
  * @param {ReturnType<typeof import("./bot-senders.js").createBotSenders>} deps.botSenders names people, and says who is a bot
  * @param {string} [deps.defaultTo] the ops target, where `alert` posts
  */

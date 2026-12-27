@@ -60,7 +60,8 @@ export function createBotSenders({ client, log, now = Date.now, allowBots = fals
       writeBots(botIds, { env, nowMs: now() }); // a failed write leaves the watcher its last good copy
     } catch (err) {
       failed = true;
-      // Retried after MISS_REFRESH_MS (see prime): not every poll while the endpoint is down,
+      // Retried after MISS_REFRESH_MS (lookUp), or UNSETTLED_RETRY_MS while the email rule waits for somebody
+      // (lookUpPeople): not every poll while the endpoint is down,
       // and not 6h later either, so one aborted cycle can't hide every bot for hours.
       log(`bot-sender lookup failed (keeping ${botIds.size} known bot(s)): ${String(err)}`);
     }

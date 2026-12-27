@@ -52,7 +52,7 @@ const fileCount = (attachments) => (Array.isArray(attachments) ? attachments.fil
  *   state: ReturnType<typeof createThreadState> }} [deps.threads] the thread rules, as the monitor reads them each cycle;
  *   omitted = pollThreads reads nothing (comms-plugin-555)
  */
-export function createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal, dms, admits, byEmail = false, reports, botSenders, mutes, fastAck = async () => {}, threads = null }) {
+export function createProducer({ client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal, dms, admits, byEmail = false, dmsDisabled = false, reports, botSenders, mutes, fastAck = async () => {}, threads = null }) {
   const isBacklog = (firstSight, postedTs) => firstSight && !(typeof postedTs === "number" && postedTs >= freshSinceTs);
   /** A call cut off by this poll's own signal: the client rejects it with the signal's reason (comms-api/client.js). */
   const isCutOff = (err) => abortSignal?.aborted === true && err === abortSignal.reason;
@@ -65,11 +65,11 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
   }
 
   /** Those not let in, by why: under the email rule each person's own reason, else the one `why`. → [ids, why][] */
-  function refusals(ids, emailRule, why) {
+  function refusals(ids, emailRule, why, disabled = false) {
     if (!emailRule) return [[ids, why]];
     const by = new Map();
     for (const id of ids) {
-      const reason = whyNot(botSenders.person(id));
+      const reason = whyNot(botSenders.person(id), { disabled });
       by.set(reason, [...(by.get(reason) ?? []), id]);
     }
     return [...by].map(([reason, whose]) => [whose, reason]);
@@ -107,7 +107,7 @@ export function createProducer({ client, queue, cursors, botUserId, freshSinceTs
     });
     if (held.length) return kept; // the page is read again, and its drops are logged when it passes
     // One line per rule, so an id in allowFrom dropped by the member rule is never read as missing from allowFrom.
-    for (const [ids, why] of [[notMember, "not the DM's member"], ...refusals(notAllowed, byEmail, "not in allowFrom")]) {
+    for (const [ids, why] of [[notMember, "not the DM's member"], ...refusals(notAllowed, byEmail, "not in allowFrom", dmsDisabled)]) {
       if (ids.length) log(`dropped ${ids.length} message(s) in ${items[0].peerId} from ${[...new Set(ids)].join(", ")}: ${why}`);
     }
     return kept;

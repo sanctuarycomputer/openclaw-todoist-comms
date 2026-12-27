@@ -158,7 +158,12 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
       return "disabled";
     }
   };
-  const { alert, critical, apology, reply, react, probe, threadAudience, threadReply, tellOwner } = createPosters({ client, dms, owners: postableTo(account.config), answered: answerableTo(account.config, botSenders), ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal, policy: livePolicy });
+  /** Whom an apology in a thread may name: anybody, but under the email rule only somebody it lets in, as in a DM. */
+  const answeredInThreads = {
+    prime: async (id, signal) => { if (threadDomainsOf(live.config) !== null) await botSenders.prime([id], signal, { people: true }); },
+    has: (id) => threadDomainsOf(live.config) === null || groupAdmits(live, id, botSenders.person) === true,
+  };
+  const { alert, critical, apology, reply, react, probe, threadAudience, threadReply, tellOwner } = createPosters({ client, dms, owners: postableTo(account.config), answered: answerableTo(account.config, botSenders), answeredInThreads, ownPosts, guards, defaultTo: account.defaultTo, botUserId, log, now, signal: abortSignal, policy: livePolicy });
   const reports = createDmReports({ alert, owners, botSenders, defaultTo: account.defaultTo, log, now });
   // Monitor-lived: a restart resets the windows (at most one more window of turns); the
   // mutes it writes persist in the file.
@@ -248,7 +253,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     if (item.senderId !== other) return denied("sender-not-in-dm");
     await owners.prime?.(item.senderId, abortSignal);
     const person = botSenders.person(item.senderId);
-    if (!settled(owners.has(String(item.senderId)))) return denied("not-in-allowFrom", domainsOf(account.config) === null ? undefined : whyNot(person));
+    if (!settled(owners.has(String(item.senderId)))) return denied("not-in-allowFrom", domainsOf(account.config) === null ? undefined : whyNot(person, { disabled: account.config.dmPolicy === "disabled" }));
     return admissionVerdict({ message: toNormalizedMessage(item), account, cfg: core.config.current() ?? cfg, person });
   };
 
@@ -398,7 +403,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // `rules` is the section its thread rules read: a phase keeps the one it started with (startThreadPhase).
   const makeProducer = (signal, rules = live) =>
     createProducer({
-      client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal: signal, dms, admits: (senderId) => owners.has(String(senderId)), byEmail: domainsOf(account.config) !== null, reports, fastAck, botSenders, mutes,
+      client, queue, cursors, botUserId, freshSinceTs, now, log, abortSignal: signal, dms, admits: (senderId) => owners.has(String(senderId)), byEmail: domainsOf(account.config) !== null, dmsDisabled: account.config?.dmPolicy === "disabled", reports, fastAck, botSenders, mutes,
       threads: {
         policy: () => groupPolicyOf(rules),
         admits: (senderId) => groupAdmits(rules, senderId, botSenders.person),

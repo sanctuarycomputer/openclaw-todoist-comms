@@ -4,7 +4,7 @@
 import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { domainOf, judge } from "../src/access.js";
+import { domainOf, domainsOf, judge } from "../src/access.js";
 import { createBotSenders, MISS_REFRESH_MS, UNSETTLED_RETRY_MS, USERS_TTL_MS } from "../src/bot-senders.js";
 import { answerableTo, gateSection, startNotes } from "../src/dms.js";
 import { skip } from "./sdk-stubs.js";
@@ -50,6 +50,12 @@ test("731 rule: a letter that only folds to an ASCII one is not that one", () =>
 test("731 rule: nobody known: a listed id is let in, anybody else is undecided; Comms naming nobody by the id keeps them out", () => {
   assert.deepEqual([true, false].map((listed) => judge(undefined, { listed, domains: DOMAINS })), [true, undefined]);
   assert.deepEqual([true, false].map((listed) => judge(null, { listed, domains: DOMAINS })), [true, false]);
+});
+
+test("731 rule: an entry of white space alone is none, so an address that ends in @ matches nothing", () => {
+  const domains = domainsOf({ allowEmailDomains: ["  ", "one.example"] });
+  assert.deepEqual(domains, ["one.example"]);
+  assert.equal(judge({ email: "c@" }, { listed: false, domains }), false);
 });
 
 test("731 rule: a removed account is kept out, on an allowed domain or listed", () => {
@@ -124,6 +130,15 @@ test("731 lookup: once stale it is asked again; a failure then keeps who was kno
   assert.deepEqual([s.asked, s.bots.person(5)?.email], [3, "a@one.example"]);
 });
 
+test("731 lookup: somebody the next lookup no longer names is no longer known", async () => {
+  const s = people({ users: [ME, user(5, "a@one.example")] });
+  await s.ask(5);
+  s.users = [ME];
+  s.t += USERS_TTL_MS;
+  await s.ask(5);
+  assert.deepEqual([s.asked, s.bots.person(5)], [2, null]);
+});
+
 test("731 lookup: an answer that names nobody, with the key or without: a flagged bot stays one, and Comms is asked again in 10 minutes", async () => {
   const s = people({ users: [ME, user(8, "b@one.example", { is_agent: true })] });
   await s.bots.prime([8]);
@@ -185,6 +200,8 @@ test("731 start notes: the domains and where they hold, and entries that don't l
   assert.match(notes({ allowEmailDomains: [] })[0], /at no domain, since the list is empty/);
   assert.match(notes({ allowEmailDomains: ["@one.example", "*.two.example", "ok.example"] })[1], /let nobody in: "@one\.example", "\*\.two\.example" \(/);
   assert.match(notes({ allowEmailDomains: DOMAINS, allowFrom: ["*"] })[1], /lists nobody by id: the bot answers the DMs of people at those domains, but no alert/);
+  const slip = startNotes({ config: { dmPolicy: "open", allowFrom: ["5"], allowEmailDomains: ["somebody@one.example"] }, botUserId: BOT }).join("\n");
+  assert.ok(slip.includes("...@one.example") && !slip.includes("somebody"), "an address listed by mistake is not logged");
 });
 
 // ------------------------------------------------------------------- the monitor: DMs
@@ -247,6 +264,7 @@ test("731 DM: dmPolicy disabled answers nobody on an allowed domain either", { s
   await passedDm(s);
   await s.polls(2);
   silent(s);
+  assert.ok(s.logs.some((l) => l.endsWith(`from ${STRANGER}: dmPolicy is disabled`)), s.logs.join("\n"));
 });
 
 for (const dmPolicy of ["allowlist", "pairing", undefined]) {
@@ -326,10 +344,10 @@ test("731 claim: with nothing unread, the claim itself has Comms asked who sent 
   assert.deepEqual([s.items()[0].state, s.api.posts().length], ["done", 1]);
 });
 
-test("731 recovery: a message given up after a crash gets its apology when its sender is let in, and none when not", { skip }, async (t) => {
-  for (const [email, told] of [["c@one.example", 1], ["c@evil.example", 0]]) {
+test("731 recovery: a message given up after a crash gets its apology when its sender is let in, and none when not, or while Comms can't say", { skip }, async (t) => {
+  for (const [email, told, fail] of [["c@one.example", 1, {}], ["c@evil.example", 0, {}], ["c@one.example", 0, { "workspace_users/get": true }]]) {
     const item = left({ state: "processing", claimedAt: T0 - 30_000, attempts: 6, turnStart: { claimedAt: T0 - 30_000, objIndex: 0 } });
-    const s = await theirDm(t, user(STRANGER, email), { queue: inQueue(item), over: notListed, conversations: { [DM.id]: dmWith(OWNER, []), [idOf(1)]: dmWith(STRANGER, [row(0, STRANGER)]) } });
+    const s = await theirDm(t, user(STRANGER, email), { queue: inQueue(item), fail, over: notListed, conversations: { [DM.id]: dmWith(OWNER, []), [idOf(1)]: dmWith(STRANGER, [row(0, STRANGER)]) } });
     await s.until(() => s.deadLetters().length === 1, "the alert");
     assert.equal(s.api.posts().filter((p) => p.conversation_id === idOf(1)).length, told);
     s.stop();
@@ -346,9 +364,9 @@ for (const [what, fail] of [["", {}], [" while Comms can't say who they are", { 
   });
 }
 
-test("731 reports: the DM of somebody kept out that stalls is not reported; of somebody let in it is, to the ops target", { skip }, async (t) => {
-  for (const [email, reported] of [["c@evil.example", 0], ["c@one.example", 1]]) {
-    const s = await theirDm(t, user(STRANGER, email), { conversations: { [idOf(1)]: { ...dmWith(STRANGER, [row(0, STRANGER)]), page: () => [], last: 5 } } });
+test("731 reports: the DM of somebody kept out, or not known yet, that stalls is not reported; of somebody let in it is, to the ops target", { skip }, async (t) => {
+  for (const [email, reported, fail] of [["c@evil.example", 0, {}], ["c@one.example", 0, { "workspace_users/get": true }], ["c@one.example", 1, {}]]) {
+    const s = await theirDm(t, user(STRANGER, email), { fail, conversations: { [idOf(1)]: { ...dmWith(STRANGER, [row(0, STRANGER)]), page: () => [], last: 5 } } });
     await s.until(() => s.logs.some((l) => l.includes("(stall)")), "a stall");
     await s.polls(3);
     const alerts = s.api.posts().filter((p) => p.content.includes("has newer messages"));
@@ -428,11 +446,12 @@ test("731 thread: with allowEmailDomainsDmOnly a mention by anybody is answered,
 });
 
 test("731 thread: a failed lookup holds the mention and not a listed person's beside it; once it works the mention is answered, each once", { skip }, async (t) => {
-  const s = await mentions(t, [at(0, STRANGER), at(1, OWNER)], { users: [user(STRANGER, "c@one.example")], fail: { "workspace_users/get": true } });
+  const s = await mentions(t, [at(0, STRANGER), at(1, OWNER), at(2, OWNER, "no mention")], { users: [user(STRANGER, "c@one.example")], fail: { "workspace_users/get": true } });
   await doneThread(s);
   await s.cycles(3);
   assert.deepEqual(s.threadItems().map((i) => i.id), ["thread-comment:cm1"]);
   assert.equal(s.logs.filter((l) => l.includes(`held thread-comment:cm0 from ${STRANGER}`)).length, 1, s.logs.join("\n"));
+  assert.equal(s.logs.some((l) => l.includes("was not swept") || l.includes("no @mention")), false, "nothing else is said of the page while it is held");
   assert.equal(s.cursor(), undefined);
   s.api.fail = {};
   s.clock.t += UNSETTLED_RETRY_MS;
@@ -467,6 +486,40 @@ test("731 thread claim: a key set while the mention waited counts", { skip }, as
   s.clock.t += 1000;
   await s.until(() => s.threadItems()[0]?.state === "skipped", "skipped");
   assert.deepEqual([s.threadItems()[0].reason, s.contexts], ["admission:not-allowed", []]);
+});
+
+test("731 thread claim: a queued mention waits, and is not skipped, while Comms can't say who sent it", { skip }, async (t) => {
+  const s = await mentions(t, [at(0, STRANGER)], { users: [user(STRANGER, "c@one.example")], at: { [peerOf(1)]: 0 }, queue: leftMention(), fail: { "workspace_users/get": true } });
+  const item = () => s.threadItems()[0];
+  await s.until(() => item()?.attempts === 1 && item().state === "queued", "put back");
+  assert.deepEqual(s.contexts, []);
+  s.api.fail = {};
+  s.clock.t = item().nextAttemptAt + UNSETTLED_RETRY_MS;
+  await s.until(() => item().state === "done", "answered");
+  assert.equal(s.contexts.length, 1);
+});
+
+test("731 thread recovery: a mention given up after a crash gets its apology when its author is let in, and none when not, or while Comms can't say", { skip }, async (t) => {
+  for (const [email, told, fail, config] of [
+    ["c@one.example", 1, {}, {}], ["c@evil.example", 0, {}, {}], ["c@one.example", 0, { "workspace_users/get": true }, {}],
+    ["c@evil.example", 1, { "workspace_users/get": true }, { allowEmailDomains: undefined, groupPolicy: "allowlist" }],
+  ]) {
+    const queue = leftMention({ state: "processing", claimedAt: T0 - 30_000, attempts: 6, turnStart: { claimedAt: T0 - 30_000, objIndex: 0 } });
+    const s = await mentions(t, [at(0, STRANGER)], { users: [user(STRANGER, email)], at: { [peerOf(1)]: 0 }, queue, fail, config });
+    await s.until(() => s.deadLetters().length === 1, "the alert");
+    assert.equal(s.api.commentAdds().length, told, `${email} ${JSON.stringify(fail)}`);
+    s.stop();
+  }
+});
+
+test("731 thread: a key set after the start counts in the sweep: an outsider's mention is dropped, not held", { skip }, async (t) => {
+  const s = await mentions(t, [at(0, STRANGER)], { users: [user(STRANGER, "c@evil.example")], config: { allowEmailDomains: undefined }, fail: { "threads/get_unread": true } });
+  s.setConfig(RULE);
+  await s.cycles(2);
+  s.api.fail = {};
+  await passedThread(s, 0);
+  assert.deepEqual([s.contexts, s.threadItems()], [[], []]);
+  assert.ok(s.logs.some((l) => l.endsWith("their email is not on an allowed domain")), s.logs.join("\n"));
 });
 
 test("731: without the key nothing asks who a person is before a mention or a DM is answered", { skip }, async (t) => {

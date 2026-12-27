@@ -15,15 +15,17 @@ import { fromPeer } from "../comms-api/ids.js";
  * @param {object} deps
  * @param {ReturnType<typeof import("./dms.js").createDms>} deps.dms
  * @param {Set<string>} deps.owners whose DM it may post an alert to (dms.js postableTo)
- * @param {{ has: (id: string) => boolean }} [deps.answered] whose own DM a turn's answer or apology may go to, and the probe read
- *   (dms.js answerableTo); `owners` without it
+ * @param {{ has: (id: string) => boolean|undefined, prime?: (id: string|number, signal?: AbortSignal) => Promise<void> }} [deps.answered] whose own
+ *   DM a turn's answer or apology may go to, and the probe read (dms.js answerableTo); `owners` without it
+ * @param {{ has: (id: string|number) => boolean, prime: (id: string|number, signal?: AbortSignal) => Promise<void> }} [deps.answeredInThreads] whom
+ *   an apology in a thread may name; anybody without it (comms-plugin-731)
  * @param {ReturnType<typeof import("./own-posts.js").createOwnPosts>} deps.ownPosts
  * @param {{criticalTo?: string}} deps.guards the account's loop guards
  * @param {string} [deps.defaultTo] the ops target
  * @param {AbortSignal} [deps.signal] stops a reaction or an alert's read; a post and a probe are always finished
  * @param {() => string} [deps.policy] the thread policy, read at each thread post (comms-plugin-576); none is off
  */
-export function createPosters({ client, dms, owners, answered = owners, ownPosts, guards, defaultTo, botUserId, log, now, signal: stopped, policy = () => "disabled" }) {
+export function createPosters({ client, dms, owners, answered = owners, answeredInThreads = null, ownPosts, guards, defaultTo, botUserId, log, now, signal: stopped, policy = () => "disabled" }) {
   const send = (peer, text, { reply, to = owners }) => postToComms({ client, dms, owners: to, ownPosts, peer, text, reply });
   /** A comment on the item's thread, to `audience`: postToThread, the one thread post (comms-plugin-576). */
   const comment = (item, text, audience, { reply }) =>
@@ -57,6 +59,8 @@ export function createPosters({ client, dms, owners, answered = owners, ownPosts
    */
   const threadApology = async (item, text) => {
     assertThreadsOn(policy);
+    await answeredInThreads?.prime(item.senderId, stopped);
+    if (answeredInThreads && !answeredInThreads.has(item.senderId)) throw new Error("todoist-comms: the author is not somebody the bot answers: nothing was sent");
     assertThreadOpen(await client.getThread(fromPeer(item.threadId)), item.threadId);
     const posted = await comment(item, text, { recipients: [item.senderId], groups: [] }, { reply: false });
     if (posted.dropped) throw new Error("todoist-comms: Comms didn't notify the author");
