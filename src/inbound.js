@@ -11,7 +11,7 @@ import { getCommsRuntime } from "./runtime.js";
 import { groupPolicyOf, resolveRequireMention } from "./config.js";
 import { contentMentionsBot, cleanCommsMarkup, stripIncompleteTurnFallback } from "./routing.js";
 import { buildInboundBodies, fileOnlyBody } from "./agent-body.js";
-import { allowEntry } from "./dms.js";
+import { allowEntry, gateSection } from "./dms.js";
 
 const CHANNEL_ID = "todoist-comms";
 
@@ -39,9 +39,11 @@ export const commsIngressIdentity = defineStableChannelIngressIdentity({
  * @param {object} p.message normalized: {messageId,kind,conversationId,threadId,groupId,peerKind,peerId,isGroup,senderId,senderName,text,attachmentCount,timestamp,directMention}
  * @param {object} p.account resolved Comms account
  * @param {object} p.cfg     live OpenCLAW config
+ * @param {object|null} [p.person] who Comms says the sender is (bot-senders.js person), for the email rule; none lets nobody in by it
  * @returns {Promise<{admit: boolean, admission: string, commandAuthorized: boolean}>}
  */
-export async function admissionVerdict({ message, account, cfg }) {
+export async function admissionVerdict({ message, account: given, cfg, person }) {
+  const account = { ...given, config: gateSection(given.config, { isGroup: message.isGroup, senderId: message.senderId, person }) };
   const core = getCommsRuntime();
   const rawBody = cleanCommsMarkup((message.text ?? "").trim());
 

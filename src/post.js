@@ -7,6 +7,7 @@ import { isBareCronFailureAlert, stripMentionMarkup, stripPreHeaderNarration } f
 export async function assertOwnersDm({ dms, owners, peer, signal }) {
   const conversationId = fromPeer(peer);
   const { dm, other, why } = await dms.check(conversationId, signal);
+  if (dm) await owners.prime?.(other, signal); // the email rule asks who they are (comms-plugin-731)
   if (!dm || !owners.has(String(other))) {
     throw new Error(`todoist-comms: conv:${peer} is not the owner's DM: nothing was sent (${why ?? "the other person is not in allowFrom"})`);
   }

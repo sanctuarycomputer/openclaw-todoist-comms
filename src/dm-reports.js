@@ -24,7 +24,7 @@ const TEXTS = {
 /**
  * @param {object} deps
  * @param {ReturnType<typeof import("./ops-alert.js").createOpsAlert>} deps.alert
- * @param {{ has: (id: string) => boolean }} deps.owners who the bot answers (dms.js ownersOf)
+ * @param {{ has: (id: string) => boolean|undefined, prime?: (id: string|number) => Promise<void> }} deps.owners who the bot answers (dms.js ownersOf)
  * @param {ReturnType<typeof import("./bot-senders.js").createBotSenders>} deps.botSenders names people, and says who is a bot
  * @param {string} [deps.defaultTo] the ops target, where `alert` posts
  */
@@ -56,7 +56,8 @@ export function createDmReports({ alert, owners, botSenders, defaultTo, log, now
      */
     async report({ kind, peer, other, from, to }) {
       log(`conv:${peer}: ${kind === "gap" ? `messages ${from} to ${to} are gone (gap)` : kind === "stall" ? "Comms has newer messages but sent none (stall)" : "a page came out of order"}`);
-      if (!owners.has(String(other))) return;
+      await owners.prime?.(other);
+      if (!owners.has(String(other))) return; // nor for somebody Comms can't tell us of
       await botSenders.prime([other]);
       if (botSenders.isBot(other)) return;
       if (kind === "gap") return postGap({ kind, peer, other, from, to });

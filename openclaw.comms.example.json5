@@ -19,6 +19,7 @@
       dmPolicy: "allowlist",
       allowFrom: [100003],
       groupPolicy: "disabled",
+      // allowEmailDomains: ["example.com"],  // answer everybody with a workspace email there, in DMs and in threads that are on
 
       // Proactive posts and loop-breaker Criticals (unset criticalTo → defaultTo).
       defaultTo: "conv:0000000000007000a000000000000001",   // or COMMS_DEFAULT_TO

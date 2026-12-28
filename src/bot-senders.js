@@ -16,6 +16,7 @@ import { writeBots } from "./urgent-wakes.js";
 export const USERS_TTL_MS = 6 * 3600_000; // bot flags almost never change
 export const MISS_REFRESH_MS = 10 * 60_000; // an unknown sender may refresh early, this often at most
 export const DROP_LOG_MS = 60_000; // one drop line per sender per minute; the rest are counted
+export const UNSETTLED_RETRY_MS = 30_000; // after a failed lookup, while somebody waits to be known (comms-plugin-731)
 
 /**
  * @param {object} deps
@@ -27,6 +28,9 @@ export const DROP_LOG_MS = 60_000; // one drop line per sender per minute; the r
  * A failed lookup keeps the last good set and treats unknown senders as human: failing
  * closed would silence every person in the workspace whenever `workspace_users/get` blips;
  * the loop breaker stops a loop the lookup misses. A listed id is a bot either way.
+ *
+ * Who somebody is, for the email rule (access.js), fails the other way (comms-plugin-731): `person` says undefined until a
+ * lookup has settled it, and only a known person is let in.
  */
 export function createBotSenders({ client, log, now = Date.now, allowBots = false, env = process.env, botUserIds = [] }) {
   const listed = new Set((botUserIds ?? []).map(String));
@@ -35,19 +39,29 @@ export function createBotSenders({ client, log, now = Date.now, allowBots = fals
   let fetchedAt = -Infinity; // last SUCCESSFUL lookup
   let attemptedAt = -Infinity; // last lookup of any outcome
   let inFlight = null;
+  let lookups = 0; // successful ones
+  let failed = false; // the last one did
+  const absent = new Map(); // user id -> when a lookup last named nobody by it
   const drops = new Map(); // senderId -> {loggedAt, suppressed}
+  const holds = new Map(); // senderId -> when its hold was last logged
 
   async function refresh(signal) {
     attemptedAt = now();
     try {
       const res = await client.getWorkspaceUsers(signal);
       const rows = Array.isArray(res) ? res : res?.users ?? [];
+      // The bot itself is always there, so nobody at all is a broken answer: it would shut everybody out for hours.
+      if (!rows.length) throw new Error("the answer names nobody");
       botIds = new Set([...rows.filter((u) => u?.is_agent).map((u) => String(u.id)), ...listed]);
       users = new Map(rows.map((u) => [String(u?.id), u]));
       fetchedAt = now();
+      failed = false;
+      lookups++;
       writeBots(botIds, { env, nowMs: now() }); // a failed write leaves the watcher its last good copy
     } catch (err) {
-      // Retried after MISS_REFRESH_MS (see prime): not every poll while the endpoint is down,
+      failed = true;
+      // Retried after MISS_REFRESH_MS (lookUp), or UNSETTLED_RETRY_MS while the email rule waits for somebody
+      // (lookUpPeople): not every poll while the endpoint is down,
       // and not 6h later either, so one aborted cycle can't hide every bot for hours.
       log(`bot-sender lookup failed (keeping ${botIds.size} known bot(s)): ${String(err)}`);
     }
@@ -61,10 +75,46 @@ export function createBotSenders({ client, log, now = Date.now, allowBots = fals
     await inFlight;
   }
 
+  /** The person's row, null when Comms names nobody by this id, undefined while no lookup has settled it. */
+  function person(userId) {
+    const id = String(userId);
+    if (users.has(id)) return users.get(id);
+    return now() - (absent.get(id) ?? -Infinity) < MISS_REFRESH_MS ? null : undefined;
+  }
+
+  /**
+   * lookUp for the email rule: somebody nobody has asked about yet is asked about at once, so a person who has just joined
+   * isn't left out, and a failed lookup is tried again after UNSETTLED_RETRY_MS while anybody waits for it. Never throws.
+   */
+  async function lookUpPeople(userIds, signal) {
+    const ids = userIds.map(String).filter((id) => allowBots || !listed.has(id));
+    const unsettled = ids.some((id) => person(id) === undefined);
+    if (!unsettled && now() - fetchedAt < USERS_TTL_MS) return;
+    if (failed && now() - attemptedAt < (unsettled ? UNSETTLED_RETRY_MS : MISS_REFRESH_MS)) return;
+    const before = lookups;
+    inFlight ??= refresh(signal).finally(() => { inFlight = null; });
+    await inFlight;
+    if (lookups > before) for (const id of ids) if (!users.has(id)) absent.set(id, now());
+  }
+
   return {
-    /** Make sure the bot set is fresh enough to judge these senders. Never throws. */
-    async prime(senderIds = [], signal) {
-      if (!allowBots) await lookUp(senderIds, signal);
+    /**
+     * Make sure the bot set is fresh enough to judge these senders, and with `people` that `person` knows them if Comms
+     * can say. Never throws.
+     */
+    async prime(senderIds = [], signal, { people = false } = {}) {
+      if (people) await lookUpPeople(senderIds, signal);
+      else if (!allowBots) await lookUp(senderIds, signal);
+    },
+
+    person,
+
+    /** One log line per sender per DROP_LOG_MS: their message waits until Comms says who they are. */
+    noteHeld(item) {
+      const key = String(item.senderId);
+      if (now() - (holds.get(key) ?? -Infinity) < DROP_LOG_MS) return;
+      holds.set(key, now());
+      log(`held ${item.id} from ${key} in ${item.peerId}: Comms has not said who they are, so it is not answered; asked again next poll`);
     },
 
     isBot(senderId) {

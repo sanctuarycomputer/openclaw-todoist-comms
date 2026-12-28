@@ -73,11 +73,18 @@ test("C9 a groups entry holds requireMention only: enabled, systemPrompt and an 
 
 test("483 S2: the schema's keys are exactly contract §3's", () => {
   assert.deepEqual(Object.keys(schema.properties).sort(), [
-    "allowBots", "allowFrom", "botUserId", "botUserIds", "criticalTo", "defaultTo", "dmPolicy", "enabled", "groupAllowFrom",
+    "allowBots", "allowEmailDomains", "allowEmailDomainsDmOnly", "allowFrom", "botUserId", "botUserIds", "criticalTo", "defaultTo", "dmPolicy", "enabled", "groupAllowFrom",
     "groupPolicy", "groups", "loopBreaker", "mentionPatterns", "neverMute", "pollIntervalMs", "token", "tokenFile", "workspaceId",
   ]);
   assert.deepEqual(Object.keys(schema.properties.loopBreaker.properties).sort(), ["enabled", "maxTurns", "muteHours", "windowMinutes"]);
   assert.equal(schema.additionalProperties, false);
+});
+
+test("731: allowEmailDomains takes a list of strings, allowEmailDomainsDmOnly a boolean, and nothing else", () => {
+  assert.deepEqual(only({ allowEmailDomains: ["one.example"], allowEmailDomainsDmOnly: true }), []);
+  assert.deepEqual(only({ allowEmailDomains: [] }), []);
+  for (const bad of ["one.example", [1], null, { "one.example": true }]) assert.equal(only({ allowEmailDomains: bad }).length, 1, JSON.stringify(bad));
+  for (const bad of ["true", 1, null]) assert.equal(only({ allowEmailDomainsDmOnly: bad }).length, 1, JSON.stringify(bad));
 });
 
 test("483 S3: neverMute takes conv: plus 32 lowercase hex characters", () => {
