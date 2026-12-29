@@ -6,8 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { BOT, DM, OWNER, dmWith, idOf } from "./fake-comms.js";
 import { skip } from "./sdk-stubs.js";
-import { T0, start } from "./thread-harness.js";
-import { BACKOFF_MS } from "../src/consumer.js";
+import { CHANNEL_PEER, T0, THREAD, comment, fresh, start } from "./thread-harness.js";
 
 const ID = idOf(100);
 const ITEM = `conv-msg:${ID}`;
@@ -67,13 +66,16 @@ for (const [how, sameProcess] of [["a restart in the same process", true], ["a d
       const h = await start(t, { conversations, dispatch: claw.dispatch });
       await h.until(() => (holdAt === "before the claim" ? claw.memory : claw.claimed).has(ID), "openclaw has the DM");
       claw.stop();
-      // openclaw cuts its turns off 0.2 to 0.4 s before it stops the channel: time for the plugin to save the row.
-      await h.until(() => h.items().find((i) => i.id === ITEM).state !== "processing", "the cut-off turn is saved");
+      // openclaw cuts its turns off about 0.2 s before it stops the channel: time for the plugin to save the row.
+      if (holdAt === "after the claim") await h.until(() => h.items().find((i) => i.id === ITEM).state === "done", "the claimed turn is saved");
+      else await h.cycles(3);
+      const saved = () => Object.fromEntries(h.items().map((i) => [i.id, i]));
+      const killed = saved(); // a deploy can end the process before the channel is told to stop
       h.stop();
-      const queue = Object.fromEntries(h.items().map((i) => [i.id, i]));
+      if (sameProcess && holdAt === "before the claim") await h.until(() => saved()[ITEM].state !== "processing", "the row is let go");
+      const queue = sameProcess ? saved() : killed;
       claw.next(sameProcess);
       const after = await start(t, { conversations, dispatch: claw.dispatch, queue });
-      after.clock.t += BACKOFF_MS[0] + 1; // past the wait for the next try
       for (const id of claw.owed) rows.push(row(1, { id: "recovered", creator: BOT, creator_name: "User A", content: `answer to ${id}` }));
       await after.cycles(3);
       await after.until(() => after.items().find((i) => i.id === ITEM)?.state === "done", "the DM done");
@@ -81,3 +83,83 @@ for (const [how, sameProcess] of [["a restart in the same process", true], ["a d
     });
   }
 }
+
+/** Moves the clock past the wait for the next try, once the consumer has let go of the last one. */
+async function due(h, id) {
+  await h.until(() => h.items().find((i) => i.id === id)?.nextAttemptAt > h.clock.t, `${id} waits for its next try`);
+  await h.cycles(1);
+  h.clock.t = h.items().find((i) => i.id === id).nextAttemptAt + 1;
+}
+const doneOnce = async (h, id) => {
+  await h.until(() => h.items().find((i) => i.id === id)?.state === "done", `${id} done`);
+  await h.cycles(2);
+};
+const botPosts = (rows) => rows.filter((r) => r.creator === BOT).map((r) => r.content);
+
+test("710: a thread mention cut off before the claim is asked again under its own id and answered once", { skip }, async (t) => {
+  const threads = { [THREAD]: fresh({ comments: [comment(0)] }) };
+  const config = { groupPolicy: "open", groups: { [CHANNEL_PEER]: {} } };
+  const claw = openclaw({ holdAt: "before the claim" });
+  const h = await start(t, { threads, config, dispatch: claw.dispatch });
+  await h.until(() => claw.memory.has("cm0"), "openclaw has the mention");
+  claw.stop();
+  await h.cycles(3);
+  h.stop();
+  await h.until(() => h.items()[0].state === "queued", "the row is queued again: recovery runs once per process");
+  const queue = Object.fromEntries(h.items().map((i) => [i.id, i]));
+  claw.next(true);
+  const after = await start(t, { threads, config, dispatch: claw.dispatch, queue });
+  await doneOnce(after, "thread-comment:cm0");
+  assert.deepEqual(claw.turns, ["cm0", "cm0"]);
+  assert.deepEqual(botPosts(threads[THREAD].comments), ["answer to cm0"]);
+});
+
+// openclaw ends some turns with nothing and no claim on purpose: a command from a person who may not give it, a message
+// that answers a question it had asked, one it had already taken.
+test("710: a turn that ended with nothing, unclaimed, is done once no stop has followed, and is not asked again", { skip }, async (t) => {
+  const turns = [];
+  const h = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0)]) }, unclaimedHoldMs: 300, dispatch: async (ctx, _delivery, _lifecycle) => { turns.push(ctx.MessageSid); } });
+  await h.until(() => turns.length === 1, "the turn");
+  await h.cycles(3);
+  assert.equal(h.items()[0].state, "processing", "held while a stop may follow");
+  await doneOnce(h, ITEM);
+  assert.deepEqual(turns, [ID]);
+  assert.equal(h.items()[0].attempts, 1);
+});
+
+// openclaw calls onDeferred before it puts a message for a busy conversation in its own queue. Unless that throws, it
+// ends the plugin's turn with nothing and answers later, or not at all if it is stopped first. When it returns false,
+// openclaw posts a failure text.
+test("710: a DM for a busy conversation is not left in openclaw's queue: the plugin asks again, and it is answered once", { skip }, async (t) => {
+  const conversations = { [DM.id]: dmWith(OWNER, [row(0)]) };
+  let busy = true;
+  let queued = 0;
+  const dispatch = async (ctx, delivery, lifecycle) => {
+    if (busy) {
+      if (!lifecycle) throw new Error("the session changed while starting work");
+      if (lifecycle.onDeferred?.() === false) await delivery.deliver({ text: "⚠️ OpenClaw couldn't produce or deliver a reply. Please try again. If this keeps happening, ask the operator to check the gateway logs." });
+      else queued++;
+      return;
+    }
+    await lifecycle.onAdopted();
+    await delivery.deliver({ text: `answer to ${ctx.MessageSid}` });
+  };
+  const h = await start(t, { conversations, dispatch });
+  await h.until(() => h.items().find((i) => i.id === ITEM)?.attempts === 1 && h.items()[0].state !== "processing", "the first try has ended");
+  assert.equal(queued, 0);
+  busy = false;
+  await due(h, ITEM);
+  await doneOnce(h, ITEM);
+  assert.deepEqual(botPosts(conversations[DM.id].rows), [`answer to ${ID}`]);
+});
+
+// With a lifecycle, openclaw 2026.10.35 answers a turn that failed after the claim with this text, where it threw before.
+test("710: openclaw's general failure text is not posted: the DM is asked again under a new id and answered once", { skip }, async (t) => {
+  const conversations = { [DM.id]: dmWith(OWNER, [row(0)]) };
+  const FAILED = "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.";
+  const dispatch = (ctx, delivery) => delivery.deliver({ text: ctx.MessageSid === ID ? FAILED : `answer to ${ctx.MessageSid}` });
+  const h = await start(t, { conversations, dispatch });
+  await due(h, ITEM);
+  await doneOnce(h, ITEM);
+  assert.deepEqual(botPosts(conversations[DM.id].rows), [`answer to ${ID}-retry-1`]);
+});
