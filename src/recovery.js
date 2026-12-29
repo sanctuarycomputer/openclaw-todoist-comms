@@ -67,7 +67,7 @@ export function watchRecovery(api, { queuePath = () => statePaths().queue, lookU
     const entry = await api.runtime.agent.session.getSessionEntryAsync({ sessionKey, ...(agentId ? { agentId } : {}) });
     const earlier = [...new Set((entry?.restartRecoveryRuns ?? []).map((run) => named(run.runId)?.id).filter(Boolean))];
     if (earlier.length === 1) return earlier[0];
-    if (earlier.length > 1 || !entry || entry.restartRecoverySourceIngress === "channel") throw new Error("openclaw's session doesn't say which message it is");
+    if (earlier.length > 1 || !entry || entry.restartRecoverySourceIngress === "channel") throw new Error("the session's entry doesn't say which message it is");
     return null;
   }
 
