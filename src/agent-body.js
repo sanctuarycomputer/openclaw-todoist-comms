@@ -56,16 +56,17 @@ export function fileOnlyBody(count) {
  *   Body          — the channel envelope (what gets stored / shown as the message)
  *   BodyForAgent  — the composed text the MODEL reads (context + new message)
  *   RawBody       — the bare trigger text
- *   CommandBody   — the bare trigger text (slash-commands parse from here, never from context)
+ *   CommandBody   — the bare trigger text, or `command`, the text command after the bot's mention
+ *                   (slash-commands parse from here, never from context)
  * `buildEnvelope` is the runtime's envelope builder for this route; it receives the
  * composed text so the stored envelope and the prompt agree.
  */
-export function buildInboundBodies({ message, rawBody, fromLabel, timestamp, buildEnvelope }) {
+export function buildInboundBodies({ message, rawBody, command, fromLabel, timestamp, buildEnvelope }) {
   const contextBlock = buildContextBlock(message);
   const agentBody = buildAgentBody({ contextBlock, fromLabel, rawBody });
   const { storePath, body } = buildEnvelope({ channel: "Todoist Comms", from: fromLabel, timestamp, body: agentBody });
   return {
     storePath,
-    bodies: { Body: body, BodyForAgent: agentBody, RawBody: rawBody, CommandBody: rawBody },
+    bodies: { Body: body, BodyForAgent: agentBody, RawBody: rawBody, CommandBody: command ?? rawBody },
   };
 }
