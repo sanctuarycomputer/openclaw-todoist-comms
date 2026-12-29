@@ -74,6 +74,8 @@ A `cursors.json` or `queue.json` that is there but can't be read (its permission
 
 After an unclean stop OpenCLAW checks the agent's database while the channel is already polling. A message kept in the queue then waits inside its first turn until the agent is up, for about 6 minutes at most, and spends no retry.
 
+A message OpenCLAW had taken but not claimed when it stops is asked again after the stop. To tell, the plugin holds a turn that ended with no reply and no claim for up to a minute, so its ✅ comes that much later.
+
 The contract fixtures this plugin is tested against are vendored under `test/fixtures/contract/`.
 
 ## Requirements and install

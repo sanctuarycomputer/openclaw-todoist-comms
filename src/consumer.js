@@ -5,6 +5,11 @@ import { createRateLimiter, emitFailure, failureCause, stdoutSink } from "./fail
 
 export const BACKOFF_MS = [30_000, 120_000, 600_000, 3_600_000, 3_600_000];
 export const MAX_ATTEMPTS = 6;
+/**
+ * How long a turn that ended with nothing, and that openclaw never claimed, waits for a stop before it is done. openclaw's
+ * stop ends the running turns, with nothing, before it stops the channel; its limits on the steps between come to 12 s.
+ */
+export const UNCLAIMED_HOLD_MS = 60_000;
 export const MAX_GLOBAL_TURNS = 3;
 export const HIGH_WATER = 50;
 export const HUNG_TURN_ALERT_MS = 30 * 60_000;
@@ -143,7 +148,7 @@ export function syncSkipReason(item, nowMs, botUserId, isBotSender = () => false
  *   (contract failure-line §5; comms-channel 1.1 §11).
  * @param {ReturnType<typeof createRateLimiter>} [deps.failureLimiter] rate-limits the retry lines; a fresh one by default.
  */
-export function createConsumer({ queue, botUserId, now, log, classifyPeer, admission, runTurn, probe, react, alert, replyInPlace, inFlight = new Map(), isBotSender = () => false, isMuted = () => false, threadNeedsMention = () => true, loopBreaker, failureSink = stdoutSink, failureLimiter = createRateLimiter() }) {
+export function createConsumer({ queue, botUserId, now, log, classifyPeer, admission, runTurn, probe, react, alert, replyInPlace, inFlight = new Map(), stopSignal, unclaimedHoldMs = UNCLAIMED_HOLD_MS, isBotSender = () => false, isMuted = () => false, threadNeedsMention = () => true, loopBreaker, failureSink = stdoutSink, failureLimiter = createRateLimiter() }) {
   const settlePromises = new Set(); // test-only visibility into in-flight settle() work; see idle()
   let highWaterAlerted = false;
   let storageAlerted = false; // one storage alert per process; monitor's alert() dedupes across restarts
@@ -161,6 +166,35 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
 
   /** Queued items someone is actually waiting on: not backlog, stale, unmentioned or empty (those are only set aside). */
   const waitingItems = () => queue.itemsInState("queued").filter((i) => !syncSkipReason(i, now(), botUserId, isBotSender, isMuted, threadNeedsMention));
+
+  /**
+   * A turn that ended with nothing and no claim: a stop's cut-off, or silent on purpose (a command openclaw refuses). Only
+   * the stop that follows tells them apart. It runs outside the turn's slot, so nobody waits for it. Cut off, the message
+   * goes back in the queue under its own id, due at once: boot recovery alone would not do, as it runs once per process
+   * and a channel can restart in one. If the process dies first the row is still "processing", for boot recovery.
+   */
+  async function finishUnclaimed(item) {
+    if (stopSignal && !stopSignal.aborted) {
+      await new Promise((resolve) => {
+        const stop = () => { clearTimeout(timer); resolve(); };
+        const timer = setTimeout(() => { stopSignal.removeEventListener("abort", stop); resolve(); }, unclaimedHoldMs);
+        timer.unref?.();
+        stopSignal.addEventListener("abort", stop, { once: true });
+      });
+    }
+    try {
+      if (stopSignal?.aborted) {
+        await queue.transition(item.id, { state: "queued", nextAttemptAt: 0 }, now());
+        log(`turn for ${item.id} (${item.peerId}) was cut off by a stop before openclaw had claimed it -> requeued`);
+        return;
+      }
+      await safeReact(item, "remove", "⏳");
+      await safeReact(item, "add", "✅");
+      await queue.transition(item.id, { state: "done" }, now());
+    } catch (err) {
+      log(`recording ${item.id} (${item.peerId}) failed, leaving in "processing" for boot recovery: ${String(err)}`);
+    }
+  }
 
   async function storageFailed(err, item) {
     log(`queue persist failed${item ? ` for ${item.id}` : ""}: ${String(err)}`);
@@ -347,6 +381,11 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
         } catch (bookkeepingErr) {
           log(`settle bookkeeping failed for ${item.id} (${item.peerId}), leaving in "processing" for boot recovery: ${String(bookkeepingErr)}`);
         }
+        return;
+      }
+      if (answered?.unclaimed) {
+        const held = finishUnclaimed(item).finally(() => settlePromises.delete(held));
+        settlePromises.add(held);
         return;
       }
       // THE TURN SUCCEEDED — the reply is already in Comms. Everything from here is

@@ -61,12 +61,13 @@ export const SECTION = { token: "fake", workspaceId: 1000002, botUserId: String(
 
 /**
  * The real monitor over the fake. `config` is the section's thread keys; `h.setConfig` replaces the whole config with
- * a new object, as openclaw does. `dispatch(ctx, delivery)` is the agent's turn (default: it answers "hello"). `queue`, items
+ * a new object, as openclaw does. `dispatch(ctx, delivery)` is the agent's turn, which openclaw has claimed; one that takes
+ * `lifecycle` too claims it itself (default: it claims, and answers "hello"). `queue`, items
  * by id, is the queue file as the monitor finds it at boot. `sweepFirst` holds every DM poll after the first, and so every
  * tick, until the first thread sweep has sent its mark: for a case about the sweep's own order (comms-plugin-626).
  * `users` replaces the fake's workspace users.
  */
-export async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, threadPhaseGraceMs, loadSdk, at = {}, statusSink, queue, sweepFirst = false, users } = {}) {
+export async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, threadPhaseGraceMs, unclaimedHoldMs, loadSdk, at = {}, statusSink, queue, sweepFirst = false, users } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "commsti-"));
   // `queue`: items by id, on disk before the monitor starts, as a process that died left them (src/queue.js's shape).
   if (queue) writeFileSync(join(dir, "queue.json"), JSON.stringify({ items: queue, tombstones: [] }));
@@ -93,7 +94,7 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
     logging: { shouldLogVerbose: () => verbose },
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
-      inbound: { dispatchReply: async ({ ctxPayload, delivery }) => { contexts.push(ctxPayload); await (dispatch ? dispatch(ctxPayload, delivery) : delivery.deliver({ text: "hello" })); } },
+      inbound: { dispatchReply: async ({ ctxPayload, delivery, turnAdoptionLifecycle }) => { contexts.push(ctxPayload); if (!(dispatch?.length > 2)) await turnAdoptionLifecycle?.onAdopted(); await (dispatch ? dispatch(ctxPayload, delivery, turnAdoptionLifecycle) : delivery.deliver({ text: "hello" })); } },
       routing: { resolveAgentRoute: (r) => { runtime.asked.route.push(r); return { agentId: "main", sessionKey: `agent:main:todoist-comms:${r.peer.kind}:${r.peer.id}`, accountId: "default" }; } },
       session,
     },
@@ -105,7 +106,7 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
   const { stop } = await startOwn(runtimeStore.setCommsRuntime, runtime, () => monitor.monitorCommsProvider({
     abortSignal: ended.signal, accountId: "default", config: current, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
     runtime: { log: (m) => logs.push(m), error: (m) => logs.push(m) }, fetchImpl: api.fetchImpl, now, env: { OPENCLAW_STATE_DIR: dir },
-    ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(threadPhaseGraceMs ? { threadPhaseGraceMs } : {}), ...(loadSdk ? { loadSdk } : {}), ...(statusSink ? { statusSink } : {}),
+    ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(threadPhaseGraceMs ? { threadPhaseGraceMs } : {}), ...(unclaimedHoldMs ? { unclaimedHoldMs } : {}), ...(loadSdk ? { loadSdk } : {}), ...(statusSink ? { statusSink } : {}),
   }));
   t.after(() => {
     stop();

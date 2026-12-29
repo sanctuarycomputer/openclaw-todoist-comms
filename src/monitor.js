@@ -105,7 +105,7 @@ function acquireQueueStore(queuePath, log, now) {
  * @param {object} [p.env]  names the folder of the files shared with Stacksbot ($OPENCLAW_STATE_DIR)
  * @returns {Promise<{stop: () => void}>}
  */
-export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, ownPostsPath, fetchImpl = fetch, now = Date.now, threadPhaseMs = THREAD_PHASE_MS, threadPhaseGraceMs = THREAD_PHASE_GRACE_MS, loadSdk, env = process.env }) {
+export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, ownPostsPath, fetchImpl = fetch, now = Date.now, threadPhaseMs = THREAD_PHASE_MS, threadPhaseGraceMs = THREAD_PHASE_GRACE_MS, unclaimedHoldMs, loadSdk, env = process.env }) {
   const core = getCommsRuntime();
   const cfg = config ?? core.config.current();
   const account = resolveCommsAccount(cfg);
@@ -294,7 +294,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     const deliveries = [];
     const drops = [];
     let final; // the refusal no other block or try can change; the dispatcher swallows what `reply` throws
-    await handleCommsInbound({
+    const ended = await handleCommsInbound({
       message,
       account: live,
       cfg: core.config.current() ?? cfg,
@@ -314,6 +314,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
       verdict: { admit: true, admission: "dispatch", commandAuthorized },
       onDelivery: (outcome) => deliveries.push(outcome),
     });
+    if (ended?.unclaimed) return { unclaimed: true };
     const { retry } = turnDeliveryVerdict(deliveries);
     if (retry === "incomplete-turn") throw new NoAnswerError("incomplete-turn fallback suppressed — retrying");
     if (retry === "delivery-failed" && final) throw final;
@@ -345,7 +346,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     // the in-place apology and the ops alert. Observed live: a transient flake consumed a
     // user's mention, with the placeholder posted as if it were the reply.
     const deliveries = [];
-    await handleCommsInbound({
+    const ended = await handleCommsInbound({
       message,
       account,
       cfg: core.config.current() ?? cfg,
@@ -355,6 +356,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
       verdict: { admit: true, admission: "dispatch", commandAuthorized },
       onDelivery: (outcome) => deliveries.push(outcome),
     });
+    if (ended?.unclaimed) return { unclaimed: true };
     const { retry } = turnDeliveryVerdict(deliveries);
     if (retry === "incomplete-turn") throw new NoAnswerError("incomplete-turn fallback suppressed — retrying");
     if (retry === "delivery-failed") throw new NoAnswerError("reply delivery to Comms failed — retrying");
@@ -421,6 +423,8 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     isMuted: (item) => mutes.isMuted(item.peerId),
     threadNeedsMention,
     loopBreaker,
+    stopSignal: lifecycle.signal,
+    ...(unclaimedHoldMs ? { unclaimedHoldMs } : {}),
   });
 
   // ------------------------------------------------------------------ poll loop
