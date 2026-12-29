@@ -12,6 +12,7 @@ import { BOT, DM, OWNER, STRANGER, dmWith, idOf, peerOf } from "./fake-comms.js"
 import { MENTION, T0, THREAD, comment, fresh, start } from "./thread-harness.js";
 
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const user = (id, email) => ({ id, full_name: `User ${id}`, email, is_agent: false, removed: false });
 const ME = user(BOT, "bot@one.example");
 const row = (obj_index, creator) => ({ id: idOf(100 + obj_index), obj_index, creator, creator_name: `User ${creator}`, posted_ts: T0 / 1000 - 5, content: `text ${obj_index}`, system_message: null, deleted: false });
@@ -39,14 +40,13 @@ const settled = () => new Promise((resolve) => setImmediate(resolve));
 test("757 line: a message held for an hour writes one failure line, not before the hour, and none after it in the same outage", async () => {
   const s = lookup();
   s.down = true;
-  for (; s.t < T0 + HELD_ALERT_MS; s.t += MINUTE) await s.poll("m1", "m2");
-  assert.equal(HELD_ALERT_MS, 60 * MINUTE);
+  for (; s.t < T0 + HOUR; s.t += MINUTE) await s.poll("m1", "m2");
   assert.deepEqual(s.lines, [], "not before the hour");
-  for (; s.t < T0 + 5 * HELD_ALERT_MS; s.t += MINUTE) await s.poll("m1", "m2");
+  for (; s.t < T0 + 5 * HOUR; s.t += MINUTE) await s.poll("m1", "m2");
   const lines = parsed(s.lines);
   assert.equal(lines.length, 1, "one per outage");
   const { fid: _fid, ...line } = lines[0];
-  assert.deepEqual(line, { v: 1, at: new Date(T0 + HELD_ALERT_MS).toISOString(), kind: "inbox", source: "comms-inbox-backlog", what: "backlog", class: "backlog", cause: "http-5xx", alerted: false });
+  assert.deepEqual(line, { v: 1, at: new Date(T0 + HOUR).toISOString(), kind: "inbox", source: "comms-inbox-backlog", what: "backlog", class: "backlog", cause: "http-5xx", alerted: false });
 });
 
 test("757 line: a lookup that recovers writes nothing more, and the next outage counts its own hour", async () => {
