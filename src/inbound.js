@@ -104,6 +104,8 @@ export async function admissionVerdict({ message, account: given, cfg, person })
  *   stripIncompleteTurnFallback), `{failed:true}` when the post threw. The caller owns what
  *   that means for the turn: the queue consumer fails-and-retries a turn that delivered
  *   nothing, instead of recording the item answered. See turnDeliveryVerdict.
+ * @returns {Promise<{unclaimed: boolean} | undefined>} `unclaimed`: openclaw ended the turn with nothing and never claimed
+ *   the message, so if its stop did that, nobody but the plugin has the message (consumer.js)
  */
 export async function handleCommsInbound({ message, account, cfg, runtime, reply, statusSink, verdict, onDelivery }) {
   const core = getCommsRuntime();
@@ -174,6 +176,9 @@ export async function handleCommsInbound({ message, account, cfg, runtime, reply
     CommandAuthorized: commandAuthorized,
   });
 
+  let claimed = false;
+  let said = false;
+  const delivered = (outcome) => { said = true; onDelivery?.(outcome); };
   await core.channel.inbound.dispatchReply({
     cfg,
     channel: CHANNEL_ID,
@@ -183,6 +188,13 @@ export async function handleCommsInbound({ message, account, cfg, runtime, reply
     storePath,
     ctxPayload,
     recordInboundSession: core.channel.session.recordInboundSession,
+    // With this, openclaw says when it has claimed the message, and forgets the id of one it had not when its stop cut
+    // the turn off. It would also put a message for a busy conversation in its own queue, in memory only, and end the
+    // turn with nothing: the throw comes before anything is queued, and the plugin's own ladder asks again.
+    turnAdoptionLifecycle: {
+      onAdopted: () => { claimed = true; },
+      onDeferred: () => { throw new Error("the conversation is busy"); },
+    },
     dispatchReplyWithBufferedBlockDispatcher: core.channel.reply.dispatchReplyWithBufferedBlockDispatcher,
     delivery: {
       deliver: async (payload) => {
@@ -195,7 +207,7 @@ export async function handleCommsInbound({ message, account, cfg, runtime, reply
           // Placeholder-only: nothing to say. Tell the caller, which fails the turn so the
           // consumer's retry ladder takes over instead of recording it answered.
           runtime.log?.(`todoist-comms: suppressed incomplete_turn fallback for ${message.peerId} (not delivered): ${text.slice(0, 120)}`);
-          onDelivery?.({ suppressed: "incomplete-turn" });
+          delivered({ suppressed: "incomplete-turn" });
           return;
         }
         if (hadFallback) {
@@ -207,14 +219,14 @@ export async function handleCommsInbound({ message, account, cfg, runtime, reply
         try {
           const res = await reply(message.conversationId, body);
           if (!res?.suppressed) statusSink?.({ lastOutboundAt: Date.now() });
-          onDelivery?.(res?.suppressed ? { suppressed: "cron-alert" } : { delivered: true });
+          delivered(res?.suppressed ? { suppressed: "cron-alert" } : { delivered: true });
         } catch (err) {
           // The dispatcher swallows a rejecting deliver (it routes to onError and resolves),
           // so an unrecorded failure here means the turn returns clean, the item records
           // `done`, and the reply is simply GONE. Record it: the caller retries the turn when
           // nothing else in it landed.
           runtime.error?.(`todoist-comms reply delivery to ${message.peerId} failed: ${String(err)}`);
-          onDelivery?.({ failed: true });
+          delivered({ failed: true });
         }
       },
       observeMessageSent: true,
@@ -228,4 +240,5 @@ export async function handleCommsInbound({ message, account, cfg, runtime, reply
       onRecordError: (err) => runtime.error?.(`todoist-comms: session meta update failed: ${String(err)}`),
     },
   });
+  return { unclaimed: !claimed && !said };
 }
