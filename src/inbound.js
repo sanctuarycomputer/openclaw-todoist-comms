@@ -9,7 +9,7 @@ import {
 import { createChannelInboundEnvelopeBuilderAsync } from "openclaw/plugin-sdk/channel-inbound";
 import { getCommsRuntime } from "./runtime.js";
 import { groupPolicyOf, resolveRequireMention } from "./config.js";
-import { contentMentionsBot, cleanCommsMarkup, stripIncompleteTurnFallback } from "./routing.js";
+import { contentMentionsBot, cleanCommsMarkup, commandAfterMention, stripIncompleteTurnFallback } from "./routing.js";
 import { buildInboundBodies, fileOnlyBody } from "./agent-body.js";
 import { allowEntry, gateSection } from "./dms.js";
 
@@ -141,9 +141,13 @@ export async function handleCommsInbound({ message, account, cfg, runtime, reply
   // RawBody/CommandBody stay bare. openclaw's finalizer falls back to CommandBody for the
   // prompt when BodyForAgent is unset — which is how the transcript silently never reached
   // the model before 0.5.10. See agent-body.js.
+  // `@Bot /status` in a thread is that command, for a sender openclaw's gate allows commands from. Anybody else's stays
+  // the text it was: openclaw drops a command it refuses without a word, and the model answers a text.
+  const command = message.isGroup && commandAuthorized ? commandAfterMention(message.text, account.botUserId) : null;
   const { storePath, bodies } = buildInboundBodies({
     message,
     rawBody,
+    command,
     fromLabel,
     timestamp: message.timestamp,
     buildEnvelope,
