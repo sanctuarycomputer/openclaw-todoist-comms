@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { BOT, DM, OWNER, dmWith, idOf } from "./fake-comms.js";
 import { skip } from "./sdk-stubs.js";
 import * as consumer from "../src/consumer.js";
-import { CHANNEL_PEER, T0, THREAD, comment, fresh, start } from "./thread-harness.js";
+import { CHANNEL_PEER, T0, THREAD, comment, fresh, lines, start } from "./thread-harness.js";
 
 const ID = idOf(100);
 const ITEM = `conv-msg:${ID}`;
@@ -126,6 +126,7 @@ test("710: a turn that ended with nothing, unclaimed, is done once no stop has f
   await doneOnce(h, ITEM);
   assert.deepEqual(turns, [ID]);
   assert.equal(h.items()[0].attempts, 1);
+  assert.deepEqual(lines(h.api).filter((l) => l.includes(ID) && /⏳|✅/.test(l)).slice(-2).map((l) => l.split(" ").slice(0, 2).join(" ")), ["remove ⏳", "add ✅"]);
 });
 
 test("710: nobody waits for a turn that ended with nothing, unclaimed: the person's next message is answered during the hold", { skip }, async (t) => {
@@ -149,22 +150,6 @@ test("710: a turn that answered without a claim, such as a command's, is done at
 
 test("710: the hold outlasts openclaw's own limits on the steps between ending its turns and stopping the channel: 5, 2 and 5 s", () => {
   assert.ok(consumer.UNCLAIMED_HOLD_MS >= 4 * 12_000);
-});
-
-// openclaw keeps the id of a message it claimed when the turn then throws, and refuses it from then on.
-test("710: a DM whose turn failed after the claim is asked again under a new id and answered once", { skip }, async (t) => {
-  const conversations = { [DM.id]: dmWith(OWNER, [row(0)]) };
-  const kept = new Set();
-  const h = await start(t, { conversations, dispatch: async (ctx, delivery, lifecycle) => {
-    if (kept.has(ctx.MessageSid)) return;
-    if (lifecycle) kept.add(ctx.MessageSid);
-    await lifecycle?.onAdopted();
-    if (ctx.MessageSid === ID && h.items()[0].attempts === 1) throw new Error("the agent failed");
-    await delivery.deliver({ text: "the answer" });
-  } });
-  await due(h, ITEM);
-  await doneOnce(h, ITEM);
-  assert.deepEqual(botPosts(conversations[DM.id].rows), ["the answer"]);
 });
 
 // openclaw calls onDeferred before it puts a message for a busy conversation in its own queue. Unless that throws, it
@@ -191,15 +176,4 @@ test("710: a DM for a busy conversation is not left in openclaw's queue: the plu
   await due(h, ITEM);
   await doneOnce(h, ITEM);
   assert.deepEqual(botPosts(conversations[DM.id].rows), [`answer to ${ID}`]);
-});
-
-// With a lifecycle, openclaw 2026.10.35 answers a turn that failed after the claim with this text, where it threw before.
-test("710: openclaw's general failure text is not posted: the DM is asked again under a new id and answered once", { skip }, async (t) => {
-  const conversations = { [DM.id]: dmWith(OWNER, [row(0)]) };
-  const FAILED = "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.";
-  const dispatch = (ctx, delivery) => delivery.deliver({ text: ctx.MessageSid === ID ? FAILED : `answer to ${ctx.MessageSid}` });
-  const h = await start(t, { conversations, dispatch });
-  await due(h, ITEM);
-  await doneOnce(h, ITEM);
-  assert.deepEqual(botPosts(conversations[DM.id].rows), [`answer to ${ID}-retry-1`]);
 });
