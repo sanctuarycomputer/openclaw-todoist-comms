@@ -9,8 +9,6 @@ import { statePaths } from "./paths.js";
 const PREFIX = "recovered:";
 /** openclaw's name for its restart recovery, in the provenance of the input it runs. */
 const SOURCE_TOOL = "main_session_restart_recovery";
-/** Runs remembered at most: a run's entry has no end of its own, since its answer can be several payloads. */
-const RUNS_KEPT = 100;
 
 /** The thread items of the queue file, as last saved. Throws when the file is there and can't be read. */
 function threadItems(queuePath, peer) {
@@ -39,7 +37,9 @@ export function recoveredItem(replyToId, peer, queuePath) {
 
 /** Registers the two hooks. */
 export function watchRecovery(api, { queuePath = () => statePaths().queue, log = (m) => console.warn(`[todoist-comms] ${m}`) } = {}) {
-  const runs = new Map(); // recovery run id -> { to, replyToId }
+  // Recovery run id -> { to, replyToId }. Kept while the process runs: an answer can be several payloads, and openclaw only
+  // starts such runs for the turns a restart cut off.
+  const runs = new Map();
 
   // The message a recovery run answers is the thread's last one whose turn had begun when the run starts: a thread has one
   // turn at a time, and a later message's turn may begin before the answer goes out.
@@ -57,7 +57,6 @@ export function watchRecovery(api, { queuePath = () => statePaths().queue, log =
       log(`the queue can't be read, so the recovered answer to thread:${peer} won't be sent: ${String(err)}`);
     }
     runs.set(run, { to: `thread:${peer}`, replyToId: `${PREFIX}${id}` });
-    if (runs.size > RUNS_KEPT) runs.delete(runs.keys().next().value);
   });
 
   api.on("reply_payload_sending", ({ payload, channel, runId }, ctx) => {
