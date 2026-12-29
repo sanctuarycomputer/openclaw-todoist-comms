@@ -144,6 +144,22 @@ test("757 wait: the next hanging lookup is waited for again, briefly", async (t)
   await two;
 });
 
+test("757 wait: a lookup that answers in time leaves no timer behind to cut the next one's wait short", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const s = lookup({ waitMs: 1_000 });
+  await s.ask(5);
+  t.mock.timers.tick(999);
+  s.hang();
+  s.ask(6);
+  t.mock.timers.tick(1); // 1 s since the first lookup began, 1 ms since this one did
+  let done = false;
+  const next = s.ask(7).then(() => { done = true; });
+  await settled();
+  assert.deepEqual([s.asked, done], [2, false], "the new lookup is still waited for");
+  t.mock.timers.tick(1_000);
+  await next;
+});
+
 test("757 wait: a lookup slower than the wait still settles everybody who asked, somebody Comms doesn't name too", async () => {
   const s = lookup({ waitMs: 1 });
   const slow = s.hang();
@@ -295,6 +311,7 @@ test("757 alert: the owner's alert about a message given up says who isn't known
     id: `conv-msg:${idOf(100)}`, kind: "conv", peerId: `conv:${peerOf(1)}`, conversationId: peerOf(1), messageId: idOf(100), objIndex: 0, senderId: STRANGER, senderName: "User C",
     content: "text 0", attachmentCount: 0, postedTs: T0 / 1000 - 5, firstSightBacklog: false, state: "queued", attempts: 5, nextAttemptAt: 0, enqueuedAt: T0 - 1000,
   };
+  stdoutLines(t); // the dead letter's own line
   const s = await start(t, { conversations: { [idOf(1)]: dmWith(STRANGER, [row(0, STRANGER)]) }, users: [ME], config: RULE, queue: { [item.id]: item }, fail: { [LOOKUP]: true } });
   await s.until(() => s.deadLetters().length === 1, "the alert");
   assert.match(s.deadLetters()[0].content, new RegExp(`Comms has not said who user ${STRANGER} is$`));
