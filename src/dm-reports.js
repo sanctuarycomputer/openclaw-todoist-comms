@@ -31,6 +31,7 @@ const TEXTS = {
 export function createDmReports({ alert, owners, botSenders, defaultTo, log, now = Date.now }) {
   const last = new Map(); // `<kind> <peer>` -> { at, waitMs }: no new report of it before then
   let unsent = []; // gaps whose post failed: { gap, at }
+  let undecided = []; // gaps in the DM of somebody Comms hasn't told us of yet (the email rule, comms-plugin-757)
 
   // With no usable target the alert fails by itself (ops-alert.js), and no DM is the reader's.
   const opsPeer = () => {
@@ -46,21 +47,35 @@ export function createDmReports({ alert, owners, botSenders, defaultTo, log, now
   };
   const postGap = (gap) => post(gap, { repeats: true, onResult: (result) => { if (result === "failed") unsent.push({ gap, at: now() }); } });
 
+  /**
+   * Whether the bot answers them, asking Comms if need be; undefined while Comms can't say who they are. A bot is settled
+   * either way: one in `botUserIds` is never looked up, so nothing would ever say more of it.
+   */
+  async function answers(other) {
+    await owners.prime?.(other);
+    const admitted = owners.has(String(other));
+    if (admitted) await botSenders.prime([other]);
+    return botSenders.isBot(other) ? false : admitted;
+  }
+  const reportGap = async (gap) => {
+    const answered = await answers(gap.other);
+    if (answered === undefined) undecided.push(gap);
+    else if (answered) await postGap(gap);
+  };
+
   return {
     /**
      * @param {{kind: "out-of-order"|"stall"|"gap", peer: string, other: number, from?: number, to?: number}} r
      *   `other` is the DM's other person; `from` and `to` are a gap's first and last missing index.
      *
      * Out of order and a stall last, so each is posted at most once per 6 hours per DM: from memory here, and across a
-     * restart by the ops alert's own repeat rule. A gap is passed once, so every gap is posted, and kept until it is.
+     * restart by the ops alert's own repeat rule. A gap is passed once, so every gap is posted, and kept until it is, or
+     * until Comms has said that its person is nobody the bot answers.
      */
     async report({ kind, peer, other, from, to }) {
       log(`conv:${peer}: ${kind === "gap" ? `messages ${from} to ${to} are gone (gap)` : kind === "stall" ? "Comms has newer messages but sent none (stall)" : "a page came out of order"}`);
-      await owners.prime?.(other);
-      if (!owners.has(String(other))) return; // nor for somebody Comms can't tell us of
-      await botSenders.prime([other]);
-      if (botSenders.isBot(other)) return;
-      if (kind === "gap") return postGap({ kind, peer, other, from, to });
+      if (kind === "gap") return reportGap({ kind, peer, other, from, to });
+      if (!(await answers(other))) return; // nor for somebody Comms can't tell us of: a stall is met again
 
       const key = `${kind} ${peer}`;
       const before = last.get(key);
@@ -71,8 +86,14 @@ export function createDmReports({ alert, owners, botSenders, defaultTo, log, now
       await post({ kind, peer, other }, { onResult: (result) => wait(result === "failed" ? RETRY_MS : INCIDENT_REPEAT_MS) });
     },
 
-    /** Post again the gaps whose post failed 10 minutes ago or more. Nothing else would: the cursor is past them. */
+    /**
+     * Post again the gaps whose post failed 10 minutes ago or more, and ask again about those whose person wasn't known.
+     * Nothing else would: the cursor is past them.
+     */
     async retryGaps() {
+      const again = undecided;
+      undecided = [];
+      for (const gap of again) await reportGap(gap);
       const due = unsent.filter(({ at }) => now() - at >= RETRY_MS);
       unsent = unsent.filter((u) => !due.includes(u));
       for (const { gap } of due) await postGap(gap);
