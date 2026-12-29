@@ -1,5 +1,5 @@
-// comms-plugin-755: in a channel thread, the bot's mention and then a text command is that command. openclaw reads commands
-// from CommandBody alone, and takes a text for one only when it starts with "/". The openclaw modules are stubs
+// comms-plugin-755: in a channel thread, the bot's mention and then a text command is that command. openclaw answers
+// commands from CommandBody, and takes a text for one only when it starts with "/". The openclaw modules are stubs
 // (sdk-stubs.js); that a real gateway then answers the command is shown in stacksbot, by the ticket's tools/gateway.sh.
 import "./no-network.js";
 import test from "node:test";
@@ -88,6 +88,8 @@ test("755: commandAfterMention takes nothing else for a command", () => {
     ["somebody else's command, which names the bot", `${ALICE} /btw ask ${ME}`],
     ["the same id with more digits, in a message that names the bot too", `[Stacksbot](comms-mention://${BOT}1) /btw ask ${ME}`],
     ["a group's mention", `[Team](comms-group-mention://${BOT}) /status`],
+    ["a group's mention, in a message that names the bot too", `[Team](comms-group-mention://${BOT}) /btw ask ${ME}`],
+    ["markup Comms doesn't write, in a message that names the bot too", `[Stacksbot](COMMS-MENTION://${BOT}) /btw ask ${ME}`],
     ["the bot's name with no markup", "@Stacksbot /status"],
     ["words between", `${ME} please run /status`],
     ["words before", `hi ${ME} /status`],
