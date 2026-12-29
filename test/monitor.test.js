@@ -671,15 +671,34 @@ test("677: open to anybody: a member's turn cut off by a crash before its answer
   assert.deepEqual(s.api.posts().map((p) => [p.conversation_id, p.content]), [[idOf(1), "hello"]]);
 });
 
-test("677: a closed policy: a turn of somebody no longer listed, given up after a crash, gets no apology", { skip }, async (t) => {
+/** A start that finds a turn of somebody allowFrom does not list cut off by a crash at its last try, and gives it up. */
+async function givenUpOrphan(t, config) {
   const item = queued({ peerId: `conv:${peerOf(1)}`, conversationId: peerOf(1), senderId: STRANGER, state: "processing", claimedAt: NOW - 30_000, attempts: 6, turnStart: { claimedAt: NOW - 30_000, objIndex: 0 } });
   const s = await start(t, {
     conversations: { [DM.id]: dmWith(OWNER, [row(0)]), [idOf(1)]: dmWith(STRANGER, [row(0, { creator: STRANGER })]) }, at: { [PEER]: 0, [peerOf(1)]: 0 },
-    files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } }, config: { dmPolicy: "allowlist", allowFrom: [String(OWNER)] },
+    files: { "queue.json": { items: { [item.id]: item }, tombstones: [] } }, config,
   });
   await until("failed", () => s.state(item.id)?.state === "failed");
   await s.polls(2);
-  assert.deepEqual(s.api.posts().filter((p) => p.conversation_id === idOf(1)), []);
+  return s.api.posts().filter((p) => p.conversation_id === idOf(1)).map((p) => p.content);
+}
+
+for (const [what, config] of [
+  ["allowlist", { dmPolicy: "allowlist", allowFrom: [String(OWNER)] }],
+  ["pairing", { dmPolicy: "pairing", allowFrom: [String(OWNER)] }],
+  ['pairing with a "*"', { dmPolicy: "pairing", allowFrom: ["*", String(OWNER)] }],
+  ['open without a "*"', { dmPolicy: "open", allowFrom: [String(OWNER)] }],
+  ["no dmPolicy", { dmPolicy: undefined, allowFrom: [String(OWNER)] }],
+])
+  test(`677: a closed policy, ${what}: a turn of somebody not listed, given up after a crash, gets no apology`, { skip }, async (t) => {
+    assert.deepEqual(await givenUpOrphan(t, config), []);
+  });
+
+// The other side of the cases above: the same turn, with DMs open to anybody, does get it.
+test("700: open to anybody: a turn of somebody not listed, given up after a crash, gets its apology", { skip }, async (t) => {
+  const said = await givenUpOrphan(t, { dmPolicy: "open", allowFrom: ["*", String(OWNER)] });
+  assert.equal(said.length, 1);
+  assert.match(said[0], /I hit an error answering this/);
 });
 
 test("677: dmPolicy disabled: a listed person's turn that was answered before a crash is found answered", { skip }, async (t) => {

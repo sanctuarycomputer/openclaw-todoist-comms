@@ -69,14 +69,47 @@ test("652: package.json asks for the oldest OpenClaw checked here, in all three 
   assert.deepEqual([openclaw.install.minHostVersion, openclaw.compat.pluginApi, peerDependencies.openclaw], [oldest, oldest, oldest]);
 });
 
-test("652: the plugin names neither deprecated call, nor the subpath they come from", () => {
-  // The root and every folder but these, so a new one is read too.
-  const folders = readdirSync(ROOT, { withFileTypes: true }).filter((d) => d.isDirectory() && !/^(?:\..*|node_modules|test|docs)$/.test(d.name));
-  const files = [...readdirSync(ROOT), ...folders.flatMap((d) => readdirSync(join(ROOT, d.name), { recursive: true }).map((f) => `${d.name}/${f}`))].filter((f) => /\.[cm]?js$/.test(f));
+/** The code files of a plugin at `root`: its root and every folder but these, so a new one is read too. */
+function codeFiles(root) {
+  const folders = readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && !/^(?:\..*|node_modules|test|docs)$/.test(d.name));
+  return [...readdirSync(root), ...folders.flatMap((d) => readdirSync(join(root, d.name), { recursive: true }).map((f) => `${d.name}/${f}`))].filter((f) => /\.[cm]?js$/.test(f));
+}
+
+// openclaw's old inbound-envelope calls, which it removes after 2026-12-31, and the subpath the oldest come from. A \b
+// leaves the awaited replacement allowed: readSessionUpdatedAtAsync and createChannelInboundEnvelopeBuilderAsync.
+const DEPRECATED = /resolveInboundRouteEnvelopeBuilder|readSessionUpdatedAt\b|plugin-sdk\/inbound-envelope|createChannelInboundEnvelopeBuilder\b|resolveChannelInboundRouteEnvelope/;
+
+/** The files of the plugin at `root` that name a deprecated call or subpath. */
+const namingDeprecated = (root) => codeFiles(root).filter((f) => DEPRECATED.test(readFileSync(join(root, f), "utf8")));
+
+test("652: the plugin names no deprecated inbound-envelope call, nor the subpath the oldest come from", () => {
+  const files = codeFiles(ROOT);
   for (const f of ["index.js", "setup-entry.js", "src/inbound.js", "comms-api/client.js"]) assert.ok(files.includes(f), f);
-  // readSessionUpdatedAt\b: its awaited replacement, readSessionUpdatedAtAsync, is allowed.
-  const old = /resolveInboundRouteEnvelopeBuilder|readSessionUpdatedAt\b|plugin-sdk\/inbound-envelope/;
-  assert.deepEqual(files.filter((f) => old.test(readFileSync(join(ROOT, f), "utf8"))), []);
+  assert.deepEqual(namingDeprecated(ROOT), []);
+});
+
+test("700: the scan refuses a plugin that uses any deprecated inbound-envelope call, and allows the awaited ones", () => {
+  const dir = mkdtempSync(join(tmpdir(), "comms-700-scan-"));
+  try {
+    mkdirSync(join(dir, "src"));
+    const scanned = (source) => (writeFileSync(join(dir, "src/a.js"), source), namingDeprecated(dir));
+    const imported = (name) => `import { ${name} } from "openclaw/plugin-sdk/channel-inbound";\n`;
+    for (const name of ["createChannelInboundEnvelopeBuilder", "resolveChannelInboundRouteEnvelope", "resolveInboundRouteEnvelopeBuilder", "resolveInboundRouteEnvelopeBuilderWithRuntime", "readSessionUpdatedAt"]) {
+      assert.deepEqual(scanned(imported(name)), ["src/a.js"], `${name}, imported`);
+      assert.deepEqual(scanned(`export const f = (sdk, p) => sdk.${name}(p);\n`), ["src/a.js"], `${name}, called on an object`);
+    }
+    assert.deepEqual(scanned('import * as sdk from "openclaw/plugin-sdk/inbound-envelope";\n'), ["src/a.js"], "the old subpath");
+    for (const name of ["createChannelInboundEnvelopeBuilderAsync", "readSessionUpdatedAtAsync"]) assert.deepEqual(scanned(imported(name)), [], name);
+    // Wherever the plugin's code is, in each extension; its tests and docs may name them.
+    const places = ["b.cjs", "index.js", "lib/deep/c.mjs", "test/d.js", "docs/e.js"];
+    for (const f of places) {
+      mkdirSync(join(dir, f, ".."), { recursive: true });
+      writeFileSync(join(dir, f), imported("resolveChannelInboundRouteEnvelope"));
+    }
+    assert.deepEqual(namingDeprecated(dir).sort(), places.slice(0, 3), "in every place");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 for (const version of VERSIONS)
