@@ -165,6 +165,20 @@ test("741 R6 a session that isn't read in time refuses the answer before opencla
   assert.equal((await preparing).replyToId, "recovered:");
 });
 
+test("741 R7 the thread's opening post asked: its people are told, by the first recovery and by a later one", { skip }, async (t) => {
+  const asking = fresh({ content: `${MENTION} hello`, over: { recipients: [ASKED], groups: ["g1"] } });
+  const h = await start(t, { threads: { [THREAD]: asking }, config: OPEN, dispatch: () => new Promise(() => {}) });
+  await h.until(() => h.contexts.length === 1, "the turn");
+  const left = readFileSync(join(h.dir, "queue.json"), "utf8");
+  h.stop();
+  const runId = h.contexts[0].MessageSid;
+  const first = boot(t, left);
+  await first.recover(runId);
+  const later = boot(t, left, runsOf([runId, "new-id"]));
+  await later.recover("new-id");
+  assert.deepEqual([...told(first.api), ...told(later.api)], [narrow, narrow]);
+});
+
 test("741 S1 every other send to the thread tells whom it did: a tool's, another run's, a recovery's own tool send", { skip }, async (t) => {
   const g = boot(t, queueOf(begun("cm1", T0)));
   g.input("cm1");

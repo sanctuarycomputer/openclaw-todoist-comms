@@ -61,7 +61,8 @@ export function watchRecovery(api, { queuePath = () => statePaths().queue, lookU
    */
   async function answered(runId, { peer, sessionKey, agentId }) {
     const items = threadItems(queuePath(), peer);
-    const named = (id) => items.find((i) => i.messageId === String(id).replace(/-retry-\d+$/, ""));
+    // The opening post has no message id: its turn goes by the item's (monitor.js).
+    const named = (id) => items.find((i) => (i.messageId ?? i.id) === String(id).replace(/-retry-\d+$/, ""));
     const own = named(runId);
     if (own) return own.id;
     const entry = await api.runtime.agent.session.getSessionEntryAsync({ sessionKey, ...(agentId ? { agentId } : {}) });
