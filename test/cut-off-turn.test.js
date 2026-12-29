@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { BOT, DM, OWNER, dmWith, idOf } from "./fake-comms.js";
 import { skip } from "./sdk-stubs.js";
+import * as consumer from "../src/consumer.js";
 import { CHANNEL_PEER, T0, THREAD, comment, fresh, start } from "./thread-harness.js";
 
 const ID = idOf(100);
@@ -57,7 +58,7 @@ function openclaw({ holdAt }) {
   };
 }
 
-for (const [how, sameProcess] of [["a restart in the same process", true], ["a deploy: a new process", false]]) {
+for (const [how, sameProcess, killed] of [["a restart in the same process", true], ["a deploy: a new process", false], ["a deploy whose process died first", false, true]]) {
   for (const holdAt of ["before the claim", "after the claim"]) {
     test(`710: a DM cut off ${holdAt} is answered once, over ${how}`, { skip }, async (t) => {
       const conversations = { [DM.id]: dmWith(OWNER, [row(0)]) };
@@ -66,14 +67,14 @@ for (const [how, sameProcess] of [["a restart in the same process", true], ["a d
       const h = await start(t, { conversations, dispatch: claw.dispatch });
       await h.until(() => (holdAt === "before the claim" ? claw.memory : claw.claimed).has(ID), "openclaw has the DM");
       claw.stop();
-      // openclaw cuts its turns off about 0.2 s before it stops the channel: time for the plugin to save the row.
+      // openclaw cuts its turns off before it stops the channel: time for the plugin to save the row.
       if (holdAt === "after the claim") await h.until(() => h.items().find((i) => i.id === ITEM).state === "done", "the claimed turn is saved");
       else await h.cycles(3);
       const saved = () => Object.fromEntries(h.items().map((i) => [i.id, i]));
-      const killed = saved(); // a deploy can end the process before the channel is told to stop
+      const atDeath = saved(); // the process can end before the channel is told to stop
       h.stop();
-      if (sameProcess && holdAt === "before the claim") await h.until(() => saved()[ITEM].state !== "processing", "the row is let go");
-      const queue = sameProcess ? saved() : killed;
+      if (holdAt === "before the claim") await h.until(() => saved()[ITEM].state !== "processing", "the row is let go");
+      const queue = killed ? atDeath : saved();
       claw.next(sameProcess);
       const after = await start(t, { conversations, dispatch: claw.dispatch, queue });
       for (const id of claw.owed) rows.push(row(1, { id: "recovered", creator: BOT, creator_name: "User A", content: `answer to ${id}` }));
@@ -127,6 +128,45 @@ test("710: a turn that ended with nothing, unclaimed, is done once no stop has f
   assert.equal(h.items()[0].attempts, 1);
 });
 
+test("710: nobody waits for a turn that ended with nothing, unclaimed: the person's next message is answered during the hold", { skip }, async (t) => {
+  const conversations = { [DM.id]: dmWith(OWNER, [row(0), row(1)]) };
+  const h = await start(t, { conversations, dispatch: async (ctx, delivery, lifecycle) => {
+    if (ctx.MessageSid === ID) return;
+    await lifecycle?.onAdopted();
+    await delivery.deliver({ text: `answer to ${ctx.MessageSid}` });
+  } });
+  await doneOnce(h, `conv-msg:${idOf(101)}`);
+  assert.deepEqual(botPosts(conversations[DM.id].rows), [`answer to ${idOf(101)}`]);
+  assert.equal(h.items().find((i) => i.id === ITEM).state, "processing", "still held");
+});
+
+test("710: a turn that answered without a claim, such as a command's, is done at once", { skip }, async (t) => {
+  const conversations = { [DM.id]: dmWith(OWNER, [row(0)]) };
+  const h = await start(t, { conversations, dispatch: async (_ctx, delivery, _lifecycle) => delivery.deliver({ text: "the status" }) });
+  await doneOnce(h, ITEM);
+  assert.deepEqual(botPosts(conversations[DM.id].rows), ["the status"]);
+});
+
+test("710: the hold outlasts openclaw's own limits on the steps between ending its turns and stopping the channel: 5, 2 and 5 s", () => {
+  assert.ok(consumer.UNCLAIMED_HOLD_MS >= 4 * 12_000);
+});
+
+// openclaw keeps the id of a message it claimed when the turn then throws, and refuses it from then on.
+test("710: a DM whose turn failed after the claim is asked again under a new id and answered once", { skip }, async (t) => {
+  const conversations = { [DM.id]: dmWith(OWNER, [row(0)]) };
+  const kept = new Set();
+  const h = await start(t, { conversations, dispatch: async (ctx, delivery, lifecycle) => {
+    if (kept.has(ctx.MessageSid)) return;
+    if (lifecycle) kept.add(ctx.MessageSid);
+    await lifecycle?.onAdopted();
+    if (ctx.MessageSid === ID && h.items()[0].attempts === 1) throw new Error("the agent failed");
+    await delivery.deliver({ text: "the answer" });
+  } });
+  await due(h, ITEM);
+  await doneOnce(h, ITEM);
+  assert.deepEqual(botPosts(conversations[DM.id].rows), ["the answer"]);
+});
+
 // openclaw calls onDeferred before it puts a message for a busy conversation in its own queue. Unless that throws, it
 // ends the plugin's turn with nothing and answers later, or not at all if it is stopped first. When it returns false,
 // openclaw posts a failure text.
@@ -141,7 +181,7 @@ test("710: a DM for a busy conversation is not left in openclaw's queue: the plu
       else queued++;
       return;
     }
-    await lifecycle.onAdopted();
+    await lifecycle?.onAdopted();
     await delivery.deliver({ text: `answer to ${ctx.MessageSid}` });
   };
   const h = await start(t, { conversations, dispatch });
