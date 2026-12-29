@@ -7,7 +7,7 @@ export const BACKOFF_MS = [30_000, 120_000, 600_000, 3_600_000, 3_600_000];
 export const MAX_ATTEMPTS = 6;
 /**
  * How long a turn that ended with nothing, and that openclaw never claimed, waits for a stop before it is done. openclaw's
- * stop ends its turns before it stops the channel, and ends them so; its own limits on the steps between come to 12 s.
+ * stop ends the running turns, with nothing, before it stops the channel; its limits on the steps between come to 12 s.
  */
 export const UNCLAIMED_HOLD_MS = 60_000;
 export const MAX_GLOBAL_TURNS = 3;

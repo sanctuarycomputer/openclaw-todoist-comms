@@ -4,6 +4,10 @@
 import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createQueueStore } from "../src/queue.js";
 import { BOT, DM, OWNER, dmWith, idOf } from "./fake-comms.js";
 import { skip } from "./sdk-stubs.js";
 import * as consumer from "../src/consumer.js";
@@ -137,7 +141,7 @@ test("710: a thread mention cut off before the claim is asked again under its ow
 // that answers a question it had asked, one it had already taken.
 test("710: a turn that ended with nothing, unclaimed, is done once no stop has followed, and is not asked again", { skip }, async (t) => {
   const turns = [];
-  const h = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0)]) }, unclaimedHoldMs: 300, dispatch: async (ctx, _delivery, _lifecycle) => { turns.push(ctx.MessageSid); } });
+  const h = await start(t, { conversations: { [DM.id]: dmWith(OWNER, [row(0)]) }, unclaimedHoldMs: 2000, dispatch: async (ctx, _delivery, _lifecycle) => { turns.push(ctx.MessageSid); } });
   await h.until(() => turns.length === 1, "the turn");
   await h.cycles(3);
   assert.equal(h.items()[0].state, "processing", "held while a stop may follow");
@@ -146,6 +150,30 @@ test("710: a turn that ended with nothing, unclaimed, is done once no stop has f
   assert.equal(h.items()[0].attempts, 1);
   assert.deepEqual(lines(h.api).filter((l) => l.includes(ID) && /⏳|✅/.test(l)).slice(-2).map((l) => l.split(" ").slice(0, 2).join(" ")), ["remove ⏳", "add ✅"]);
 });
+
+for (const [write, stopSignal] of [["done", undefined], ["queued", AbortSignal.abort()]]) {
+  test(`710: a disk that can't save "${write}" after the hold leaves the row for boot recovery, and nothing is thrown at the gateway`, { skip }, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "cut-off-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const queue = createQueueStore(join(dir, "queue.json"));
+    await queue.load();
+    const now = Date.now();
+    await queue.enqueueAll([{ id: ITEM, kind: "conv", peerId: "conv:1", conversationId: 1, messageId: ID, objIndex: 0, senderId: 1, senderName: "A", content: "hello", postedTs: Math.floor(now / 1000), firstSightBacklog: false, state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: now }], now);
+    const save = queue.transition;
+    queue.transition = async (id, patch, at) => { if (patch.state === write) throw new Error("ENOSPC"); return save(id, patch, at); };
+    const log = [];
+    const c = consumer.createConsumer({
+      queue, stopSignal, botUserId: 2, now: () => now, log: (l) => log.push(l), classifyPeer: async () => "dm",
+      admission: async () => ({ admit: true, admission: "dispatch", commandAuthorized: false }),
+      runTurn: async () => ({ unclaimed: true }), probe: async () => false, react: async () => {}, alert: async () => {}, replyInPlace: async () => {}, failureSink: () => {},
+    });
+    await c.tick();
+    await c.idle();
+    await c.idle();
+    assert.deepEqual(queue.itemsInState("processing").map((i) => i.id), [ITEM]);
+    assert.equal(log.filter((l) => l.includes("ENOSPC") && l.includes("boot recovery")).length, 1);
+  });
+}
 
 test("710: nobody waits for a turn that ended with nothing, unclaimed: the person's next message is answered during the hold", { skip }, async (t) => {
   const conversations = { [DM.id]: dmWith(OWNER, [row(0), row(1)]) };
