@@ -66,17 +66,20 @@ for (const [how, sameProcess, killed] of [["a restart in the same process", true
       const claw = openclaw({ holdAt });
       const h = await start(t, { conversations, dispatch: claw.dispatch });
       await h.until(() => (holdAt === "before the claim" ? claw.memory : claw.claimed).has(ID), "openclaw has the DM");
+      const saved = () => Object.fromEntries(h.items().map((i) => [i.id, i]));
+      const claimedAtDeath = saved();
       claw.stop();
       // openclaw cuts its turns off before it stops the channel: time for the plugin to save the row.
       if (holdAt === "after the claim") await h.until(() => h.items().find((i) => i.id === ITEM).state === "done", "the claimed turn is saved");
       else await h.cycles(3);
-      const saved = () => Object.fromEntries(h.items().map((i) => [i.id, i]));
-      const atDeath = saved(); // the process can end before the channel is told to stop
+      const atDeath = holdAt === "after the claim" ? claimedAtDeath : saved(); // the process can end before the channel is told to stop
       h.stop();
       if (holdAt === "before the claim") await h.until(() => saved()[ITEM].state !== "processing", "the row is let go");
       const queue = killed ? atDeath : saved();
+      if (killed) assert.equal(queue[ITEM].state, "processing");
+      if (holdAt === "before the claim") assert.ok(!lines(h.api).some((l) => l.includes(ID) && l.startsWith("add ✅")), "no check mark on a message nobody has answered");
       claw.next(sameProcess);
-      const after = await start(t, { conversations, dispatch: claw.dispatch, queue });
+      const after = await start(t, { conversations, dispatch: claw.dispatch, queue, unclaimedHoldMs: 100 });
       for (const id of claw.owed) rows.push(row(1, { id: "recovered", creator: BOT, creator_name: "User A", content: `answer to ${id}` }));
       await after.cycles(3);
       await after.until(() => after.items().find((i) => i.id === ITEM)?.state === "done", "the DM done");
@@ -96,6 +99,21 @@ const doneOnce = async (h, id) => {
   await h.cycles(2);
 };
 const botPosts = (rows) => rows.filter((r) => r.creator === BOT).map((r) => r.content);
+
+test("710: a DM whose turn ends, unclaimed, only after the channel was told to stop is asked again and answered once", { skip }, async (t) => {
+  const conversations = { [DM.id]: dmWith(OWNER, [row(0)]) };
+  const claw = openclaw({ holdAt: "before the claim" });
+  const h = await start(t, { conversations, dispatch: claw.dispatch });
+  await h.until(() => claw.memory.has(ID), "openclaw has the DM");
+  h.stop();
+  claw.stop();
+  await h.until(() => h.items()[0].state !== "processing", "the row is let go");
+  assert.equal(h.items()[0].state, "queued");
+  claw.next(true);
+  const after = await start(t, { conversations, dispatch: claw.dispatch, queue: Object.fromEntries(h.items().map((i) => [i.id, i])) });
+  await doneOnce(after, ITEM);
+  assert.deepEqual(botPosts(conversations[DM.id].rows), [`answer to ${ID}`]);
+});
 
 test("710: a thread mention cut off before the claim is asked again under its own id and answered once", { skip }, async (t) => {
   const threads = { [THREAD]: fresh({ comments: [comment(0)] }) };
@@ -169,7 +187,7 @@ test("710: a DM for a busy conversation is not left in openclaw's queue: the plu
     await lifecycle?.onAdopted();
     await delivery.deliver({ text: `answer to ${ctx.MessageSid}` });
   };
-  const h = await start(t, { conversations, dispatch });
+  const h = await start(t, { conversations, dispatch, unclaimedHoldMs: 100 });
   await h.until(() => h.items().find((i) => i.id === ITEM)?.attempts === 1 && h.items()[0].state !== "processing", "the first try has ended");
   assert.equal(queued, 0);
   busy = false;
