@@ -4,8 +4,9 @@
 import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createBotSenders, HELD_ALERT_MS, LOOKUP_WAIT_MS, MISS_REFRESH_MS, UNSETTLED_RETRY_MS } from "../src/bot-senders.js";
+import { createBotSenders, HELD_ALERT_MS, LOOKUP_WAIT_MS, MISS_REFRESH_MS, UNSETTLED_RETRY_MS, USERS_TTL_MS } from "../src/bot-senders.js";
 import { createDmReports } from "../src/dm-reports.js";
+import { answerableTo } from "../src/dms.js";
 import { PREFIX } from "../src/failure-line.js";
 import { skip } from "./sdk-stubs.js";
 import { BOT, DM, OWNER, STRANGER, dmWith, idOf, peerOf } from "./fake-comms.js";
@@ -102,8 +103,10 @@ test("757 wait: a hanging lookup is waited for once, and briefly; whoever asks n
   assert.equal(done, false, "a lookup that takes a moment is waited for");
   t.mock.timers.tick(1);
   await first;
-  await s.ask(5);
-  await s.ask(6);
+  let next = 0;
+  for (const id of [5, 6]) s.ask(id).then(() => { next++; });
+  await settled();
+  assert.equal(next, 2, "whoever asks next doesn't wait");
   assert.deepEqual([s.asked, s.bots.person(5)], [1, undefined]);
   assert.ok(LOOKUP_WAIT_MS <= 5_000);
 });
@@ -255,6 +258,25 @@ test("757 monitor: a gap kept for somebody who turns out to be let in by nothing
   await s.until(() => s.count(LOOKUP) > asked, "asked again");
   await s.polls(3);
   assert.deepEqual([s.gaps(), s.count(LOOKUP)], [[], asked + 1], "and Comms isn't asked about them again");
+});
+
+test("757 reports: a report about somebody known starts no lookup of its own while the last one hung, so the poll goes on", async () => {
+  const s = lookup({ waitMs: 1 });
+  await s.ask(5);
+  s.t += USERS_TTL_MS; // the list is old, and asking again hangs
+  const tried = s.t;
+  const slow = s.hang();
+  await s.ask(5);
+  s.t += 87_000;
+  slow.reject(new Error("down"));
+  await settled();
+  s.t = tried + MISS_REFRESH_MS; // 10 minutes from its start, not yet from its end
+  const texts = [];
+  const reports = createDmReports({ alert: async (text) => { texts.push(text); }, owners: answerableTo({ allowEmailDomains: ["one.example"] }, s.bots), botSenders: s.bots, defaultTo: null, log: () => {}, now: () => s.t });
+  reports.report({ kind: "stall", peer: "p", other: 5 });
+  await settled();
+  assert.equal(s.asked, 2, "no lookup started by the report");
+  assert.match(texts[0] ?? "", /Comms says User 5 has newer messages/);
 });
 
 test("757 reports: a gap in the DM of a bot the config lists is not kept: nobody ever looks that bot up", async () => {

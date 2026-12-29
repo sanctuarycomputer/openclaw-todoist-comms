@@ -42,7 +42,8 @@ export function createDmReports({ alert, owners, botSenders, defaultTo, log, now
     }
   };
   const post = async ({ kind, peer, other, from, to }, options) => {
-    const name = (await botSenders.nameOf(other)) ?? "someone";
+    // Under the email rule (`owners.prime`) Comms has been asked already, and a hanging lookup must not hold up the poll here.
+    const name = (owners.prime ? botSenders.person(other)?.full_name : await botSenders.nameOf(other)) || "someone";
     await alert(`${ALERT_HEADER}\nNeeds Hugh: ${TEXTS[kind](name, peer === opsPeer(), to - from + 1)}`, options);
   };
   const postGap = (gap) => post(gap, { repeats: true, onResult: (result) => { if (result === "failed") unsent.push({ gap, at: now() }); } });
@@ -54,7 +55,7 @@ export function createDmReports({ alert, owners, botSenders, defaultTo, log, now
   async function answers(other) {
     await owners.prime?.(other);
     const admitted = owners.has(String(other));
-    if (admitted) await botSenders.prime([other]);
+    if (admitted && !owners.prime) await botSenders.prime([other]); // the email rule's own lookup says who is a bot too
     return botSenders.isBot(other) ? false : admitted;
   }
   const reportGap = async (gap) => {
