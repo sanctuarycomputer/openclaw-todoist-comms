@@ -95,18 +95,21 @@ export function contentMentionsBot(content, botUserId) {
   return false;
 }
 
-/** The bot's mention at the very start, then a `/` and a letter; the id is group 1, the command group 2. */
-const MENTION_THEN_COMMAND = /^\s*\[(?:[^[\]\\\n]|\\.)+\]\(comms-mention:\/\/(\d+)\)\s*(\/[a-z][\s\S]*)$/i;
+/** A mention at the very start, then on the same line a `/` and a letter; the id is group 1, the command group 2. */
+const MENTION_THEN_COMMAND = /^\s*\[(?:[^[\]\\\n]|\\.)+\]\(comms-mention:\/\/(\d+)\)[^\S\r\n]*(\/[a-zA-Z][\s\S]*)$/;
 
 /**
  * The text command in `[Bot](comms-mention://<bot>) /status`, cleaned as the message's text is, or null (comms-plugin-755).
  * openclaw takes a text for a command only when it starts with `/`, and in a thread the bot is mentioned first. Only the
- * bot's own mention, first and directly before the command: somebody else's, a group's, or words between them give null.
+ * bot's own mention, first and directly before the command: somebody else's, a group's, or words between them give null,
+ * and so does what contentMentionsBot takes for no mention. A line break between them gives null too: openclaw's session
+ * reset, which reads RawBody, doesn't look past one, so `/new` would be answered as done and not be.
  * Whether the command exists is openclaw's to say, as for one that stands alone.
  */
 export function commandAfterMention(text, botUserId) {
-  const m = typeof text === "string" ? MENTION_THEN_COMMAND.exec(text) : null;
-  return m && m[1] === String(botUserId ?? "") ? cleanCommsMarkup(m[2].trim()) : null;
+  if (!contentMentionsBot(text, botUserId)) return null;
+  const m = MENTION_THEN_COMMAND.exec(text);
+  return m && m[1] === String(botUserId) ? cleanCommsMarkup(m[2].trim()) : null;
 }
 
 /**

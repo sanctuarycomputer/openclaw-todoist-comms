@@ -70,7 +70,7 @@ test("755: a DM's command body is its text, a mention in it included", { skip },
 test("755: commandAfterMention finds the command, with its arguments", () => {
   for (const [text, command] of [
     [`${ME} /status`, "/status"],
-    [`  ${ME}\u00a0\n/status \n`, "/status"],
+    [`  ${ME}\u00a0  /status \n`, "/status"],
     [`${ME}/status`, "/status"],
     [`${ME} /Think high`, "/Think high"],
     [`[Stacks \\[bot\\]](comms-mention://${BOT}) /new`, "/new"],
@@ -85,12 +85,17 @@ test("755: commandAfterMention takes nothing else for a command", () => {
     ["an id that only starts as the bot's", `[Stacksbot](comms-mention://${BOT}1) /status`],
     ["somebody else's mention between", `${ME} ${ALICE} /status`],
     ["somebody else's mention first", `${ALICE} ${ME} /status`],
+    ["somebody else's command, which names the bot", `${ALICE} /btw ask ${ME}`],
     ["a group's mention", `[Team](comms-group-mention://${BOT}) /status`],
     ["the bot's name with no markup", "@Stacksbot /status"],
     ["words between", `${ME} please run /status`],
     ["words before", `hi ${ME} /status`],
     ["a quote", `> ${ME} /status`],
     ["an escaped mention", `\\${ME} /status`],
+    ["a line break between, which openclaw's session reset doesn't read past", `${ME}\n/new`],
+    ["a line break between, as Windows writes it", `${ME}\r\n/new`],
+    ["code that starts in the mention", `[Stacks\`bot](comms-mention://${BOT}) /status\``],
+    ["markup Comms doesn't write", `[Stacksbot](COMMS-MENTION://${BOT}) /status`],
     ["a mention in code", `\`${ME}\` /status`],
     ["a command in code", `${ME} \`/status\``],
     ["a slash and no name", `${ME} / status`],
@@ -100,5 +105,5 @@ test("755: commandAfterMention takes nothing else for a command", () => {
     ["no text", ""],
     ["not text", undefined],
   ]) assert.equal(commandAfterMention(text, BOT), null, what);
-  assert.equal(commandAfterMention("[x](comms-mention://) /status", undefined), null, "no bot id");
+  assert.equal(commandAfterMention(`${ME} /status`, undefined), null, "no bot id");
 });
