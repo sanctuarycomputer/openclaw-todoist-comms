@@ -61,7 +61,8 @@ export const SECTION = { token: "fake", workspaceId: 1000002, botUserId: String(
 
 /**
  * The real monitor over the fake. `config` is the section's thread keys; `h.setConfig` replaces the whole config with
- * a new object, as openclaw does. `dispatch(ctx, delivery, lifecycle)` is the agent's turn (default: it answers "hello"). `queue`, items
+ * a new object, as openclaw does. `dispatch(ctx, delivery)` is the agent's turn, which openclaw has claimed; one that takes
+ * `lifecycle` too claims it itself (default: it claims, and answers "hello"). `queue`, items
  * by id, is the queue file as the monitor finds it at boot. `sweepFirst` holds every DM poll after the first, and so every
  * tick, until the first thread sweep has sent its mark: for a case about the sweep's own order (comms-plugin-626).
  * `users` replaces the fake's workspace users.
@@ -93,7 +94,7 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
     logging: { shouldLogVerbose: () => verbose },
     channel: {
       reply: { finalizeInboundContext: (c) => c, dispatchReplyWithBufferedBlockDispatcher() {} },
-      inbound: { dispatchReply: async ({ ctxPayload, delivery, turnAdoptionLifecycle }) => { contexts.push(ctxPayload); await (dispatch ? dispatch(ctxPayload, delivery, turnAdoptionLifecycle) : delivery.deliver({ text: "hello" })); } },
+      inbound: { dispatchReply: async ({ ctxPayload, delivery, turnAdoptionLifecycle }) => { contexts.push(ctxPayload); if (!(dispatch?.length > 2)) await turnAdoptionLifecycle?.onAdopted(); await (dispatch ? dispatch(ctxPayload, delivery, turnAdoptionLifecycle) : delivery.deliver({ text: "hello" })); } },
       routing: { resolveAgentRoute: (r) => { runtime.asked.route.push(r); return { agentId: "main", sessionKey: `agent:main:todoist-comms:${r.peer.kind}:${r.peer.id}`, accountId: "default" }; } },
       session,
     },

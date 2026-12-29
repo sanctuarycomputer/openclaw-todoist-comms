@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { BOT, DM, OWNER, dmWith, idOf } from "./fake-comms.js";
 import { skip } from "./sdk-stubs.js";
 import { T0, start } from "./thread-harness.js";
+import { BACKOFF_MS } from "../src/consumer.js";
 
 const ID = idOf(100);
 const ITEM = `conv-msg:${ID}`;
@@ -66,11 +67,13 @@ for (const [how, sameProcess] of [["a restart in the same process", true], ["a d
       const h = await start(t, { conversations, dispatch: claw.dispatch });
       await h.until(() => (holdAt === "before the claim" ? claw.memory : claw.claimed).has(ID), "openclaw has the DM");
       claw.stop();
-      await h.cycles(2); // openclaw cuts its turns off 0.2 to 0.4 s before it stops the channel
+      // openclaw cuts its turns off 0.2 to 0.4 s before it stops the channel: time for the plugin to save the row.
+      await h.until(() => h.items().find((i) => i.id === ITEM).state !== "processing", "the cut-off turn is saved");
       h.stop();
       const queue = Object.fromEntries(h.items().map((i) => [i.id, i]));
       claw.next(sameProcess);
       const after = await start(t, { conversations, dispatch: claw.dispatch, queue });
+      after.clock.t += BACKOFF_MS[0] + 1; // past the wait for the next try
       for (const id of claw.owed) rows.push(row(1, { id: "recovered", creator: BOT, creator_name: "User A", content: `answer to ${id}` }));
       await after.cycles(3);
       await after.until(() => after.items().find((i) => i.id === ITEM)?.state === "done", "the DM done");
