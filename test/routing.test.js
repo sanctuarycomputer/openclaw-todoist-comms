@@ -349,18 +349,30 @@ test("765: cleanCommsMarkup takes a name from its first [ to its first ], and le
     ["[Al](comms-mention://5", "[Al](comms-mention://5"],
     ["[doc](https://example.com)", "[doc](https://example.com)"],
     ["[Al](comms-mention://x)", "[Al](comms-mention://x)"],
+    ["[Al](comms-mention://)", "[Al](comms-mention://)"],
+    ["[Al](COMMS-MENTION://5)", "[Al](COMMS-MENTION://5)"],
+    ["[Al]( comms-mention://5)", "[Al]( comms-mention://5)"],
+    ["[Al](comms-mention://5 )", "[Al](comms-mention://5 )"],
+    ["[Al\\]ice](comms-mention://5)", "[Al\\]ice](comms-mention://5)"],
     ["[](comms-mention://5)", "[](comms-mention://5)"],
     ["[[[", "[[["],
-  ]) assert.equal(cleanCommsMarkup(text), cleaned, text);
+    [undefined, ""],
+    [null, ""],
+  ]) assert.equal(cleanCommsMarkup(text), cleaned, String(text));
 });
 
 test("765: cleanCommsMarkup is quick on a long run of [", () => {
-  const run = "[".repeat(60_000); // about 5 s or more when each [ is tried on its own, about 1 ms when read once
-  for (const [what, text] of [["never closed", run], ["closed, with no mention", `${run}]`]]) {
+  const run = "[".repeat(80_000); // many seconds when each [ is tried on its own, about 1 ms when read once
+  for (const [what, text, cleaned] of [
+    ["never closed", run, run],
+    ["closed, with no mention", `${run}]`, `${run}]`],
+    ["a mention's name", `[${run}](comms-mention://5)`, `@${run}`],
+  ]) {
     const start = performance.now();
-    assert.equal(cleanCommsMarkup(text), text, what);
+    const got = cleanCommsMarkup(text);
     const ms = performance.now() - start;
-    assert.ok(ms < 1000, `${what}: took ${Math.round(ms)} ms, over the 1000 ms bound`);
+    assert.ok(got === cleaned, `${what}: the text came out wrong`); // not equal(), which would print all of it
+    assert.ok(ms < 400, `${what}: took ${Math.round(ms)} ms, over the 400 ms bound`);
   }
 });
 
