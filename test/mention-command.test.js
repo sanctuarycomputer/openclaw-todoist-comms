@@ -98,6 +98,7 @@ test("755: commandAfterMention takes nothing else for a command", () => {
     ["a line break between, which openclaw's session reset doesn't read past", `${ME}\n/new`],
     ["a line break between, as Windows writes it", `${ME}\r\n/new`],
     ["a lone carriage return between", `${ME}\r/new`],
+    ["a line break in the mention's name, in a message that names the bot again", `[Stacks\nbot](comms-mention://${BOT}) /btw ask ${ME}`],
     ["code that starts in the mention", `[Stacks\`bot](comms-mention://${BOT}) /status\``],
     ["markup Comms doesn't write", `[Stacksbot](COMMS-MENTION://${BOT}) /status`],
     ["a mention in code", `\`${ME}\` /status`],

@@ -340,6 +340,30 @@ test("cleanCommsMarkup rewrites mention markup to @Name", () => {
   assert.equal(cleanCommsMarkup(""), "");
 });
 
+test("765: cleanCommsMarkup takes a name from its first [ to its first ], and leaves all else as written", () => {
+  for (const [text, cleaned] of [
+    ["see [1] and [Al](comms-mention://5)", "see [1] and @Al"],
+    ["[draft [Al](comms-mention://5)", "@draft [Al"],
+    ["[Al\nice](comms-mention://5)", "@Al\nice"],
+    ["[$1 $&](comms-mention://5)", "@$1 $&"],
+    ["[Al](comms-mention://5", "[Al](comms-mention://5"],
+    ["[doc](https://example.com)", "[doc](https://example.com)"],
+    ["[Al](comms-mention://x)", "[Al](comms-mention://x)"],
+    ["[](comms-mention://5)", "[](comms-mention://5)"],
+    ["[[[", "[[["],
+  ]) assert.equal(cleanCommsMarkup(text), cleaned, text);
+});
+
+test("765: cleanCommsMarkup is quick on a long run of [", () => {
+  const run = "[".repeat(60_000); // about 5 s or more when each [ is tried on its own, about 1 ms when read once
+  for (const [what, text] of [["never closed", run], ["closed, with no mention", `${run}]`]]) {
+    const start = performance.now();
+    assert.equal(cleanCommsMarkup(text), text, what);
+    const ms = performance.now() - start;
+    assert.ok(ms < 1000, `${what}: took ${Math.round(ms)} ms, over the 1000 ms bound`);
+  }
+});
+
 test("content mention backstop matches comms-mention markup", () => {
   assert.equal(contentMentionsBot("hey [Stacksbot](comms-mention://634870) help", BOT), true);
   assert.equal(contentMentionsBot("hey [Hugh](comms-mention://427360)", BOT), false);

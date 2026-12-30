@@ -36,10 +36,14 @@ export function convOnly(target, name, raw) {
   return target;
 }
 
-/** Rewrite Comms mention markup `[Name](comms-mention://id)` to readable `@Name`. */
+/**
+ * Rewrite Comms mention markup `[Name](comms-mention://id)` to readable `@Name`. A `[` with no mention link at its
+ * `]` is matched too, up to that `]`, and put back as it was: the text in between is read once, never tried again
+ * from each `[` in it, so a long run of `[` stays quick (comms-plugin-765).
+ */
 export function cleanCommsMarkup(text) {
   if (!text) return "";
-  return text.replace(/\[([^\]]+)\]\(comms-(?:group-)?mention:\/\/\d+\)/g, "@$1");
+  return text.replace(/\[([^\]]+)(\]\(comms-(?:group-)?mention:\/\/\d+\))?/g, (whole, name, link) => (link ? `@${name}` : whole));
 }
 
 /**
