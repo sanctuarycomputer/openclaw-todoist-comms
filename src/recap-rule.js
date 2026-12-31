@@ -123,7 +123,7 @@ function heldBefore(text) {
 }
 
 /** The five forms this rule holds and the rule before it posted, each as that rule would have known it; the first is in isCronMetaRecap. */
-const NOTHING_ELSE = clause("(?:so )?nothing (?:more|else) (?:was |is )?(?:sent|posted|needed)", "(?:so )?there is nothing(?: more| else)? to do");
+const NOTHING_ELSE = clause("nothing (?:more|else) (?:was |is )?(?:sent|posted|needed)", "(?:so )?there is nothing(?: more| else)? to do");
 const ONLY_COMMS = new RegExp(`\\b(posted|sent)\\b(.*) to ${COMMS}`, "iu");
 const NAMED_FAILED = new RegExp(`^(observe: )((?=${FAILED.source})\\p{L}+) `, "iu");
 /** One clause of the grammar, its places still marks; never shorter than it was, for the old lengths. @param {string} words */

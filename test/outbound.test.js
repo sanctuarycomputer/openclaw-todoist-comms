@@ -119,6 +119,15 @@ test("send: a cron recap sends nothing and gives the id of the post it recaps", 
   assert.ok(s.warnings().some((w) => w.includes("suppressed cron meta-recap") && w.includes(idOf(1))));
 });
 
+test("728 send: a bare recap with no target of its own is held, its receipt read in defaultTo's DM", { skip }, async (t) => {
+  for (const to of [undefined, null, ""]) {
+    const s = setup(t);
+    s.api.conversations[DM.id].rows.push(botPost(idOf(1)));
+    assert.deepEqual(await s.send(to, RECAP), { messageId: idOf(1), suppressed: true }, String(to));
+    assert.deepEqual(s.api.posts(), []);
+  }
+});
+
 test("send: a cron recap of nothing the bot posted has no id, so the run stays not delivered", { skip }, async (t) => {
   const s = setup(t);
   assert.deepEqual(await s.send(`conv:${PEER}`, RECAP), { messageId: undefined, suppressed: true });
