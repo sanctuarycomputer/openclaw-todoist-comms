@@ -39,9 +39,9 @@ test("758 lookup: a failed one is tried again 30 seconds later, and not a millis
 });
 
 test("758 rule: an entry with a * matches nobody", () => {
-  for (const entry of ["*", "*.one.example", "*one.example", "one.*"]) {
+  for (const entry of ["*", "*.one.example", "*one.example", "one.*", "o*e.example", "one.*.example"]) {
     const domains = domainsOf({ allowEmailDomains: [entry] });
-    for (const email of ["a@one.example", "a@mail.one.example", "a@elsewhere.example"]) {
+    for (const email of ["a@one.example", "a@mail.one.example", "a@one.mail.example", "a@elsewhere.example"]) {
       assert.equal(judge({ email }, { listed: false, domains }), false, `${email} by ${entry}`);
     }
   }
@@ -110,20 +110,21 @@ for (const [what, before, once] of [
   ["whose person wasn't known", (g) => { g.known = undefined; }, (g) => { g.known = true; }],
   ["whose post failed", (g) => { g.result = "failed"; }, (g) => { g.result = "sent"; g.t += 10 * 60_000; }],
 ]) {
-  test(`758 reports: two retryGaps at once post a gap ${what} once`, async () => {
-    const g = { known: true, result: "sent", t: T0, posts: 0 };
+  test(`758 reports: two retryGaps at once post each gap ${what} once`, async () => {
+    const g = { known: true, result: "sent", t: T0, posts: [] };
     const turn = () => new Promise((resolve) => setImmediate(resolve)); // so that both are under way before either is done
     const reports = createDmReports({
-      alert: async (_text, { onResult }) => { await turn(); g.posts++; onResult(g.result); },
+      alert: async (text, { onResult }) => { await turn(); g.posts.push(/\d+(?= Comms message)/.exec(text)[0]); onResult(g.result); },
       owners: { has: () => g.known, prime: turn }, botSenders: { isBot: () => false, person: () => undefined }, defaultTo: null, log: () => {}, now: () => g.t,
     });
     before(g);
-    await reports.report({ kind: "gap", peer: "p", other: 5, from: 1, to: 1 });
-    g.posts = 0;
+    // Two, since the second is still waiting while the first is posted.
+    for (const to of [1, 2]) await reports.report({ kind: "gap", peer: "p", other: 5, from: 1, to });
+    g.posts = [];
     once(g);
     await Promise.all([reports.retryGaps(), reports.retryGaps()]);
-    assert.equal(g.posts, 1, "posted by both");
+    assert.deepEqual(g.posts.sort(), ["1", "2"], "posted by both"); // how many messages each gap has
     await reports.retryGaps();
-    assert.equal(g.posts, 1, "nor again later");
+    assert.equal(g.posts.length, 2, "nor again later");
   });
 }
