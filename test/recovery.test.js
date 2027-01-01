@@ -68,8 +68,8 @@ function boot(t, queue, session = async () => assert.fail("the session was read"
   const input = (runId, { provenance = RECOVERY, sessionKey = SESSION } = {}) =>
     assert.equal(hooks.before_message_write?.({ message: { role: "user", content: "go on", idempotencyKey: `${runId}:user`, provenance } }, { agentId: "main", sessionKey }), undefined, "the saved input stays as it is");
   /** The payload of a run's answer, once the hook has seen it. */
-  const prepared = async (runId, { to = TARGET, channel = "todoist-comms", text = "the recovered answer" } = {}) => {
-    const payload = { text };
+  const prepared = async (runId, { to = TARGET, channel = "todoist-comms", text = "the recovered answer", ...rest } = {}) => {
+    const payload = { text, ...rest };
     const result = await hooks.reply_payload_sending?.({ payload, kind: "final", channel, sessionKey: SESSION, runId }, { channelId: channel, conversationId: to, sessionKey: SESSION, runId });
     return result?.payload ?? payload;
   };
@@ -109,9 +109,10 @@ test("741 R2 every payload of the run, and one openclaw sends again after anothe
   const first = await g.prepared("cm1", { text: "one" });
   await g.send(first);
   await g.send(await g.prepared("cm1", { text: "two", to: `todoist-comms:${TARGET}` }), `todoist-comms:${TARGET}`);
+  await g.send(await g.prepared("cm1", { text: "three", replyToId: "cm1" })); // one that already names what it replies to
   const again = boot(t, queueOf(begun("cm1", T0, { state: "done" })));
   await again.send(first);
-  assert.deepEqual([...told(g.api), ...told(again.api)], [narrow, narrow, narrow]);
+  assert.deepEqual([...told(g.api), ...told(again.api)], [narrow, narrow, narrow, narrow]);
 });
 
 test("741 R3 the message is the one the run is named for, whatever its state, and whoever wrote before or after it", { skip }, async (t) => {
@@ -128,7 +129,9 @@ test("741 R4 a recovery that a further restart needs has a new id: the message i
   const queue = queueOf(begun("cm1", T0, { state: "done" }), begun("cm3", T0 + 5000, { recipients: [LATER] }));
   const g = boot(t, queue, runsOf(["an-ordinary-run", "cm1", "cm1-retry-1", "new-id"]));
   await g.recover("new-id");
-  assert.deepEqual(told(g.api), [narrow]);
+  const retried = boot(t, queue, runsOf(["cm1-retry-1", "new-id"])); // the plugin's second try was cut off, then its recovery
+  await retried.recover("new-id");
+  assert.deepEqual([...told(g.api), ...told(retried.api)], [narrow, narrow]);
 });
 
 test("741 R5 when the message can't be told, the answer is refused, never sent to more people", { skip }, async (t) => {
@@ -160,9 +163,11 @@ test("741 R6 a session that isn't read in time refuses the answer before opencla
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const g = boot(t, queueOf(begun("cm1", T0)), () => new Promise(() => {}));
   g.input("new-id");
-  const preparing = g.prepared("new-id");
+  let payload = "nothing yet"; // not awaited: with no limit in time the test fails, and doesn't hang
+  void g.prepared("new-id").then((p) => (payload = p));
   t.mock.timers.tick(14_000); // openclaw waits 15 s
-  assert.equal((await preparing).replyToId, "recovered:");
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(payload, { text: "the recovered answer", replyToId: "recovered:" });
 });
 
 test("741 R7 the thread's opening post asked: its people are told, on its first try, on its second, and by a later recovery", { skip }, async (t) => {
@@ -175,9 +180,13 @@ test("741 R7 the thread's opening post asked: its people are told, on its first 
   const first = boot(t, left);
   await first.recover(runId);
   await first.recover(`${runId}-retry-1`);
-  const later = boot(t, left, runsOf([runId, "new-id"]));
-  await later.recover("new-id");
-  assert.deepEqual([...told(first.api), ...told(later.api)], [narrow, narrow, narrow]);
+  const later = [];
+  for (const earlier of [runId, `${runId}-retry-1`]) {
+    const g = boot(t, left, runsOf([earlier, "new-id"]));
+    await g.recover("new-id");
+    later.push(...told(g.api));
+  }
+  assert.deepEqual([...told(first.api), ...later], [narrow, narrow, narrow, narrow]);
 });
 
 test("741 S1 every other send to the thread tells whom it did: a tool's, another run's, a recovery's own tool send", { skip }, async (t) => {
@@ -185,6 +194,7 @@ test("741 S1 every other send to the thread tells whom it did: a tool's, another
   g.input("cm1");
   await g.send({ text: "a tool send, or a restart notice" });
   await g.send({ text: "a tool send that names a message", replyToId: "cm1" });
+  await g.send({ text: "a tool send whose id only holds the mark", replyToId: "not recovered:thread-comment:cm1" });
   const person = boot(t, queueOf(begun("cm1", T0)));
   person.input("cm1", { provenance: null }); // a person's message
   await person.send(await person.prepared("cm1"));
@@ -192,13 +202,13 @@ test("741 S1 every other send to the thread tells whom it did: a tool's, another
   other.input("cm1", { provenance: { kind: "inter_session", sourceTool: "subagent_announce" } });
   await other.send(await other.prepared("cm1"));
   await other.send(await other.prepared(undefined));
-  assert.deepEqual([g, person, other].flatMap((x) => told(x.api)), [wide, wide, wide, wide, wide]);
+  assert.deepEqual([g, person, other].flatMap((x) => told(x.api)), [wide, wide, wide, wide, wide, wide]);
   assertNeverWide(g.api);
 });
 
 test("741 S2 a recovery in another session, to another place, or of a run no message started, is as before", { skip }, async (t) => {
   const queue = queueOf(begun("cm1", T0));
-  for (const sessionKey of ["agent:main:cron:job-1", `agent:main:twist:group:thread:${TPEER}`, `agent:main:todoist-comms:direct:dm:${TPEER}`]) {
+  for (const sessionKey of ["agent:main:cron:job-1", `agent:main:twist:group:thread:${TPEER}`, `agent:main:todoist-comms:direct:dm:${TPEER}`, `${SESSION}:more`]) {
     const g = boot(t, queue);
     g.input("cm1", { sessionKey });
     await g.send(await g.prepared("cm1"));
@@ -210,12 +220,12 @@ test("741 S2 a recovery in another session, to another place, or of a run no mes
   assert.deepEqual(await g.prepared("cm1", { channel: "twist" }), { text: "the recovered answer" });
   // A subagent's report to the thread's session, cut off: openclaw marks it internal, or not at all.
   const reported = [];
-  for (const ingress of ["internal", undefined]) {
-    const r = boot(t, queue, runsOf(["new-id"], { restartRecoverySourceIngress: ingress }));
+  for (const [left, ingress] of [[queue, "internal"], [queue, undefined], [null, "internal"]]) { // null: no queue file yet
+    const r = boot(t, left, runsOf(["new-id"], { restartRecoverySourceIngress: ingress }));
     await r.recover("new-id");
     reported.push(...told(r.api));
   }
-  assert.deepEqual([...told(g.api), ...reported], [wide, wide, wide]);
+  assert.deepEqual([...told(g.api), ...reported], [wide, wide, wide, wide]);
 });
 
 test("741 S3 a recovered: id that names another thread's message, or a DM's, is refused", { skip }, async (t) => {
@@ -223,5 +233,12 @@ test("741 S3 a recovered: id that names another thread's message, or a DM's, is 
   const dm = begun("cm5", T0, { kind: "dm" });
   const g = boot(t, queueOf(elsewhere, dm));
   for (const item of [elsewhere, dm]) await assert.rejects(g.send({ text: "x", replyToId: `recovered:${item.id}` }), REFUSED, item.id);
+  assert.deepEqual(told(g.api), []);
+});
+
+test("741 S4 a recovered answer to a closed thread is refused, as every send to one", { skip }, async (t) => {
+  const g = boot(t, queueOf(begun("cm1", T0)));
+  g.api.threads[THREAD].thread.closed = true;
+  await assert.rejects(g.recover("cm1"), /closed/);
   assert.deepEqual(told(g.api), []);
 });
