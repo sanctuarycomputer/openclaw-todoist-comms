@@ -311,7 +311,7 @@ test("770 N4 a notice whose message can't be told goes to today's audience, and 
     ["a message that left the queue", CONTINUING, resumed(turn("cm1")), { queue: null }],
     ["a queue that can't be read", CONTINUING, resumed(turn("cm1")), { queue: "not a queue" }],
     ["another turn since the recovery gave up", COULDNT("why"), gaveUp(turn("cm3"), { status: undefined })],
-    ["no notice owed", UNCONFIRMED, settled([turn("cm1")], { pendingDeliveryNotice: { ...OWED, state: "acknowledged" } })],
+    ["no notice owed", UNCONFIRMED, unsettled({ intentId: "i1", sourceRunId: turn("cm1") }, { pendingDeliveryNotice: { ...OWED, state: "acknowledged" } })],
     ["another reply held", UNCONFIRMED, unsettled({ intentId: "i2", sourceRunId: turn("cm1") })],
     ["a held reply with no run", UNCONFIRMED, unsettled({ intentId: "i1" }, { restartRecoveryTerminalRunIds: [turn("cm1")] })],
   ];
