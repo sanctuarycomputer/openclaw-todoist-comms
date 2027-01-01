@@ -532,7 +532,7 @@ export function createConsumer({ queue, botUserId, now, log, classifyPeer, admis
           inFlight.set(item.peerId, { id: item.id, startedAt: now(), hungAlerted: false });
           let claimed;
           try {
-            claimed = await queue.transition(item.id, { state: "processing", claimedAt: now(), attempts: item.attempts + 1 });
+            claimed = await queue.transition(item.id, { state: "processing", claimedAt: now(), begunAt: item.begunAt ?? now(), attempts: item.attempts + 1 });
           } catch (err) {
             inFlight.delete(item.peerId);
             await storageFailed(err, item);

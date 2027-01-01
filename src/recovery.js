@@ -26,10 +26,11 @@ function unconfirmed({ pendingDeliveryNotice: owed, pendingFinalDelivery: final,
   return final ? (final.intentId === owed.intentId ? final.sourceRunId : undefined) : ended?.at(-1);
 }
 /**
- * Whether the reply the third notice is for was made while `item` was being answered. openclaw lists no run for a reply that no
- * message asked for (a subagent's report), so the last it ended can be an older message's.
+ * Whether the reply the third notice is for can be `item`'s. One openclaw still holds names its own run. Once it is settled, the
+ * run openclaw ended last can be a later message's, or, as openclaw lists none for a reply that no message asked for (a
+ * subagent's report), an older one's: the reply was made after its message was first begun and before it was finished.
  */
-const madeFor = ({ pendingDeliveryNotice: { createdAt }, pendingFinalDelivery: final }, { claimedAt, finishedAt }) => claimedAt <= createdAt && (final || !(finishedAt < createdAt));
+const madeFor = ({ pendingDeliveryNotice: { createdAt }, pendingFinalDelivery: final }, { claimedAt, begunAt = claimedAt, finishedAt }) => Boolean(final) || (begunAt < createdAt && !(finishedAt <= createdAt));
 /** openclaw 2026.10.35's three notices, word for word with each run of white space as one space, and the run each is about. */
 const NOTICES = [
   {
