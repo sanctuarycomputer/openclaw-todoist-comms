@@ -5,6 +5,7 @@
 import "./no-network.js";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,7 +54,7 @@ const queueOf = (...items) => JSON.stringify({ items: Object.fromEntries(items.m
 /** openclaw's route of a thread to its agent and session. */
 const routed = ({ cfg: given, channel, accountId, peer }) => {
   assert.deepEqual([given, channel, accountId, peer], [cfg, "todoist-comms", "default", { kind: "group", id: TARGET }]);
-  return { agentId: "main", sessionKey: SESSION };
+  return { agentId: "main", accountId, sessionKey: SESSION };
 };
 
 /** The gateway after the restart: the plugin registered anew over `queue`, the Comms its sends reach, and openclaw's entry for the session. */
@@ -261,11 +262,13 @@ const entryOf = (over) => async ({ sessionKey, agentId, readConsistency }) => {
   assert.deepEqual([sessionKey, agentId, readConsistency], [SESSION, "main", "latest"]);
   return { sessionId: "s1", ...over };
 };
+/** openclaw's own id for the turn of a message (its buildChannelSourceTurnId): the entry names a claimed turn by it. */
+const turn = (sid) => `channel-user:v1:${createHash("sha256").update(JSON.stringify(["todoist-comms", "default", TARGET, sid])).digest("hex")}`;
 const resumed = (source, over = {}) => entryOf({ restartRecoveryDeliveryRunId: "new-id", restartRecoveryDeliverySourceRunId: source, restartRecoverySourceIngress: "channel", ...over });
 const gaveUp = (source, over = {}) => entryOf({ status: "failed", restartRecoveryDeliverySourceRunId: source, ...over });
 const OWED = { intentId: "i1", createdAt: T0 + 1000, state: "owed" };
 const settled = (ended, over = {}) => entryOf({ pendingDeliveryNotice: OWED, restartRecoveryTerminalRunIds: ended, ...over });
-const unsettled = (final, over = {}) => settled(["cm3"], { pendingFinalDelivery: final, ...over });
+const unsettled = (final, over = {}) => settled([turn("cm3")], { pendingFinalDelivery: final, ...over });
 /** The thread's queue: the message a notice is about, and a later one that tells somebody else. */
 const two = (over = {}) => queueOf(begun("cm1", T0, { state: "done", ...over }), begun("cm3", T0 + 5000, { recipients: [LATER] }));
 const PLACED = /can't tell which message openclaw's restart notice to thread:/;
@@ -278,36 +281,40 @@ async function toldBy(t, text, session, { queue = two(), ...over } = {}) {
 }
 
 test("770 N1 'I'm continuing your interrupted request' tells whom the interrupted message's answer would have told", { skip }, async (t) => {
-  assert.deepEqual(await toldBy(t, CONTINUING, resumed("cm1")), [narrow, 0]);
-  assert.deepEqual(await toldBy(t, CONTINUING, resumed("cm1-retry-1")), [narrow, 0], "the plugin's own second try");
-  assert.deepEqual(await toldBy(t, CONTINUING, resumed("thread-comment:cm1"), { queue: two({ messageId: undefined }) }), [narrow, 0], "the thread's opening post");
+  assert.deepEqual(await toldBy(t, CONTINUING, resumed(turn("cm1"))), [narrow, 0]);
+  const again = { queue: two({ noAnswer: { tries: 2 } }) };
+  for (const sid of ["cm1", "cm1-retry-1", "cm1-retry-2"]) assert.deepEqual(await toldBy(t, CONTINUING, resumed(turn(sid)), again), [narrow, 0], `the plugin's own later try: ${sid}`);
+  assert.deepEqual(await toldBy(t, CONTINUING, resumed("cm1")), [narrow, 0], "a turn cut off before openclaw claimed it");
+  assert.deepEqual(await toldBy(t, CONTINUING, resumed(turn("thread-comment:cm1")), { queue: two({ messageId: undefined }) }), [narrow, 0], "the thread's opening post");
 });
 
 test("770 N2 'I couldn't continue this session' tells whom the interrupted message's answer would have told", { skip }, async (t) => {
-  assert.deepEqual(await toldBy(t, COULDNT("blocked after 3 automatic attempts; use /new"), gaveUp("cm1")), [narrow, 0]);
-  assert.deepEqual(await toldBy(t, COULDNT("one line\nand another"), gaveUp("cm1")), [narrow, 0]);
+  assert.deepEqual(await toldBy(t, COULDNT("blocked after 3 automatic attempts; use /new"), gaveUp(turn("cm1"))), [narrow, 0]);
+  assert.deepEqual(await toldBy(t, COULDNT("one line\nand another"), gaveUp(turn("cm1"))), [narrow, 0]);
 });
 
 test("770 N3 'I couldn't confirm my previous reply' tells whom that reply was for", { skip }, async (t) => {
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, unsettled({ intentId: "i1", sourceRunId: "cm1" })), [narrow, 0], "while openclaw still holds the reply");
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, settled(["cm0", "cm1"])), [narrow, 0], "once openclaw has settled it");
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, unsettled({ intentId: "i1", sourceRunId: turn("cm1") })), [narrow, 0], "while openclaw still holds the reply");
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm0"), turn("cm1")])), [narrow, 0], "once openclaw has settled it");
 });
 
 test("770 N4 a notice whose message can't be told goes to today's audience, and the log says so", { skip }, async (t) => {
   const cases = [
     ["no entry", CONTINUING, async () => undefined],
     ["an entry that can't be read", CONTINUING, async () => { throw new Error("no store"); }],
-    ["a claim nothing holds any more", CONTINUING, resumed("cm1", { restartRecoveryDeliveryRunId: undefined })],
+    ["a claim nothing holds any more", CONTINUING, resumed(turn("cm1"), { restartRecoveryDeliveryRunId: undefined })],
     ["a run no message started", CONTINUING, resumed("announce:x")],
+    ["a later try than the queue has", CONTINUING, resumed(turn("cm1-retry-1"))],
     ["no run", CONTINUING, resumed(undefined)],
-    ["a message that left the queue", CONTINUING, resumed("cm1"), { queue: null }],
-    ["a queue that can't be read", CONTINUING, resumed("cm1"), { queue: "not a queue" }],
-    ["another turn since the recovery gave up", COULDNT("why"), gaveUp("cm3", { status: undefined })],
-    ["no notice owed", UNCONFIRMED, settled(["cm1"], { pendingDeliveryNotice: { ...OWED, state: "acknowledged" } })],
-    ["another reply held", UNCONFIRMED, unsettled({ intentId: "i2", sourceRunId: "cm1" })],
+    ["a message that left the queue", CONTINUING, resumed(turn("cm1")), { queue: null }],
+    ["a queue that can't be read", CONTINUING, resumed(turn("cm1")), { queue: "not a queue" }],
+    ["another turn since the recovery gave up", COULDNT("why"), gaveUp(turn("cm3"), { status: undefined })],
+    ["no notice owed", UNCONFIRMED, settled([turn("cm1")], { pendingDeliveryNotice: { ...OWED, state: "acknowledged" } })],
+    ["another reply held", UNCONFIRMED, unsettled({ intentId: "i2", sourceRunId: turn("cm1") })],
     ["a held reply with no run", UNCONFIRMED, unsettled({ intentId: "i1" })],
     ["no run ended", UNCONFIRMED, settled(undefined)],
-    ["a later message's run ended last", UNCONFIRMED, settled(["cm1", "cm3"])],
+    ["a later message's run ended last", UNCONFIRMED, settled([turn("cm1"), turn("cm3")])],
+    ["a recovery's own run ended last", UNCONFIRMED, settled([turn("cm1"), "new-id"])],
   ];
   for (const [what, text, session, over] of cases) assert.deepEqual(await toldBy(t, text, session, over), [wide, 1], what);
 });

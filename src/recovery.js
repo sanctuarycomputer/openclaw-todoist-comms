@@ -6,6 +6,7 @@
 //
 // openclaw's own notices about a restart come with no run and no hook (comms-plugin-770). sendText knows one by its exact text
 // and by the session key it lacks, and the session's entry names the run, and so the message, it is about (noticedItem).
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { statePaths } from "./paths.js";
 
@@ -62,6 +63,15 @@ function threadItems(queuePath, peer) {
  */
 const named = (items, id) => items.find((i) => (i.messageId ?? i.id) === String(id).replace(/-retry-\d+$/, ""));
 
+/** openclaw 2026.10.35's own id for a channel's turn, made from what inbound.js gives it (AccountId, OriginatingTo, MessageSid). */
+const channelTurnId = (accountId, to, messageSid) => `channel-user:v1:${createHash("sha256").update(JSON.stringify(["todoist-comms", accountId, to, messageSid])).digest("hex")}`;
+
+/** The item of the turn the session's entry names: by openclaw's own id, or by its run id when it was cut off before openclaw claimed it. */
+function claimedFor(items, run, accountId, to) {
+  const sids = ({ id, messageId = id, noAnswer }) => [messageId, ...Array.from({ length: noAnswer?.tries ?? 0 }, (_, n) => `${messageId}-retry-${n + 1}`)];
+  return named(items, run) ?? items.find((i) => sids(i).some((sid) => channelTurnId(accountId, to, sid) === run));
+}
+
 /** The item of a "recovered:<item id>" `replyToId`, null for any other. Throws when it is not among this thread's, or can't be read. */
 export function recoveredItem(replyToId, peer, queuePath) {
   if (typeof replyToId !== "string" || !replyToId.startsWith(PREFIX)) return null;
@@ -96,11 +106,12 @@ export async function noticedItem({ cfg, accountId, peer, text, sessionKey }, { 
   const notice = NOTICES.find(({ says }) => says.test(said));
   if (!notice) return null;
   try {
-    const route = runtime.channel.routing.resolveAgentRoute({ cfg, channel: "todoist-comms", accountId, peer: { kind: "group", id: `thread:${peer}` } });
+    const to = `thread:${peer}`;
+    const route = runtime.channel.routing.resolveAgentRoute({ cfg, channel: "todoist-comms", accountId, peer: { kind: "group", id: to } });
     const read = runtime.agent.session.getSessionEntryAsync({ sessionKey: route.sessionKey, agentId: route.agentId, readConsistency: "latest" });
     const entry = (await within(lookUpMs, read)) ?? {};
     const run = notice.run(entry);
-    const item = run && named(threadItems(queuePath, peer), run);
+    const item = run && claimedFor(threadItems(queuePath, peer), run, route.accountId, to);
     if (item && !(notice.begunBy && item.claimedAt > notice.begunBy(entry))) return item;
     log(`can't tell which message openclaw's restart notice to thread:${peer} is about: sending it to the thread's usual audience`);
   } catch (err) {
