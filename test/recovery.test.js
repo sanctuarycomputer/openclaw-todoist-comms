@@ -47,7 +47,7 @@ after(() => {
 const begun = (id, claimedAt, over = {}) => ({
   id: `thread-comment:${id}`, kind: "thread", peerId: TARGET, threadId: TPEER, channelId: peerOf(901), messageId: id, objIndex: 0, senderId: OWNER,
   senderName: "User B", content: `${MENTION} hello`, attachmentCount: 0, postedTs: T0 / 1000 - 5, state: "processing", attempts: 1, nextAttemptAt: 0,
-  enqueuedAt: T0, claimedAt, begunAt: claimedAt, turnStart: { claimedAt, objIndex: 0 }, recipients: [ASKED], groups: ["g1"], ...over,
+  enqueuedAt: T0, claimedAt, turnStart: { claimedAt, objIndex: 0 }, recipients: [ASKED], groups: ["g1"], ...over,
 });
 const queueOf = (...items) => JSON.stringify({ items: Object.fromEntries(items.map((i) => [i.id, i])), tombstones: [] });
 
@@ -293,18 +293,11 @@ test("770 N2 'I couldn't continue this session' tells whom the interrupted messa
   assert.deepEqual(await toldBy(t, COULDNT("one line\nand another"), gaveUp(turn("cm1"))), [narrow, 0]);
 });
 
-test("770 N3 'I couldn't confirm my previous reply' tells whom that reply was for", { skip }, async (t) => {
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, unsettled({ intentId: "i1", sourceRunId: turn("cm1") })), [narrow, 0], "while openclaw still holds the reply");
-  const done = (at) => ({ queue: two({ finishedAt: T0 + at }) });
-  const again = { queue: two({ claimedAt: T0 + 3000 }) };
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, unsettled({ intentId: "i1", sourceRunId: turn("cm1") }), done(500)), [narrow, 0], "a recovery's reply, held, for a message the plugin had closed");
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, unsettled({ intentId: "i1", sourceRunId: turn("cm1") }), { queue: two({ claimedAt: T0 + 3000, begunAt: T0 + 3000 }) }), [narrow, 0], "held, and its message begun again by a plugin that kept no first time");
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm0"), turn("cm1")])), [narrow, 0], "once openclaw has settled it");
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm1")]), again), [narrow, 0], "settled, and its message begun again");
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm1")]), { queue: two({ begunAt: undefined }) }), [narrow, 0], "a row an older plugin wrote");
-  const earlier = { queue: queueOf(begun("cm0", T0 - 5000, { recipients: [LATER], state: "done", finishedAt: T0 - 1 }), begun("cm1", T0), begun("cm4", undefined, { state: "queued" })) };
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm0"), turn("cm1")]), earlier), [narrow, 0], "after an earlier message, and with one not begun yet");
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm0"), turn("cm1")]), done(1500)), [narrow, 0], "and the message is closed");
+test("770 N3 'I couldn't confirm my previous reply' tells whom that reply was for, while openclaw holds the reply", { skip }, async (t) => {
+  const held = unsettled({ intentId: "i1", sourceRunId: turn("cm1") });
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, held), [narrow, 0]);
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, held, { queue: two({ finishedAt: T0 + 500 }) }), [narrow, 0], "a recovery's reply, for a message the plugin had closed");
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, held, { queue: two({ claimedAt: T0 + 3000 }) }), [narrow, 0], "its message asked again since");
 });
 
 test("770 N4 a notice whose message can't be told goes to today's audience, and the log says so", { skip }, async (t) => {
@@ -321,40 +314,13 @@ test("770 N4 a notice whose message can't be told goes to today's audience, and 
     ["no notice owed", UNCONFIRMED, settled([turn("cm1")], { pendingDeliveryNotice: { ...OWED, state: "acknowledged" } })],
     ["another reply held", UNCONFIRMED, unsettled({ intentId: "i2", sourceRunId: turn("cm1") })],
     ["a held reply with no run", UNCONFIRMED, unsettled({ intentId: "i1" }, { restartRecoveryTerminalRunIds: [turn("cm1")] })],
-    ["no run ended", UNCONFIRMED, settled(undefined)],
-    ["a later message's run ended last", UNCONFIRMED, settled([turn("cm1"), turn("cm3")])],
-    ["a reply no message asked for, after the last message was answered", UNCONFIRMED, settled([turn("cm1")]), { queue: two({ finishedAt: T0 + 500 }) }],
-    // cm1's first try failed; cm3 was answered while it waited; cm1's next try ended last. The reply is cm3's.
-    ["another message answered between its tries, the next under a new id", UNCONFIRMED, settled([turn("cm3"), turn("cm1-retry-1")]), { queue: queueOf(begun("cm1", T0, { claimedAt: T0 + 3000, noAnswer: { tries: 1 } }), begun("cm3", T0 + 500, { recipients: [LATER] })) }],
-    ["another message answered between its tries, the next under the same id", UNCONFIRMED, settled([turn("cm3"), turn("cm1")]), { queue: queueOf(begun("cm1", T0, { claimedAt: T0 + 3000 }), begun("cm3", T0 + 500, { recipients: [LATER] })) }],
-    ["a later message on a row an older plugin wrote", UNCONFIRMED, settled([turn("cm3")]), { queue: queueOf(begun("cm3", T0 + 5000, { begunAt: undefined, recipients: [LATER] })) }],
-    ["a message asked again and finished before the reply was made", UNCONFIRMED, settled([turn("cm1")]), { queue: two({ claimedAt: T0 + 300, finishedAt: T0 + 500 }) }],
-    ["a later message begun as the reply was made", UNCONFIRMED, settled([turn("cm3")]), { queue: queueOf(begun("cm1", T0), begun("cm3", T0 + 1000, { recipients: [LATER] })) }],
-    ["a message finished as the reply was made", UNCONFIRMED, settled([turn("cm1")]), { queue: two({ finishedAt: T0 + 1000 }) }],
-    ["a recovery's own run ended last", UNCONFIRMED, settled([turn("cm1"), "new-id"])],
   ];
   for (const [what, text, session, over] of cases) assert.deepEqual(await toldBy(t, text, session, over), [wide, 1], what);
 });
 
-test("770 N6 a message asked again keeps the time it was first begun, so the notice about its first reply tells its people", { skip }, async (t) => {
-  const threads = () => ({ [THREAD]: fresh({ comments: [comment(0, { recipients: [ASKED], groups: ["g1"] })] }) });
-  const begin = async (row) => {
-    const h = await start(t, { threads: threads(), config: OPEN, dispatch: () => new Promise(() => {}), ...(row ? { queue: { [row.id]: row } } : {}) });
-    await h.until(() => h.contexts.length === 1, "the turn");
-    const [item] = h.threadItems(), left = readFileSync(join(h.dir, "queue.json"), "utf8");
-    h.stop();
-    return { item, left, sid: h.contexts[0].MessageSid };
-  };
-  const { item: row } = await begin();
-  const reply = (sid) => settled([turn(sid)], { pendingDeliveryNotice: { ...OWED, createdAt: T0 - 20_000 } });
-  const waited = await begin({ ...row, state: "queued", attempts: 0, enqueuedAt: T0 - 30_000, claimedAt: undefined, begunAt: undefined, turnStart: undefined });
-  assert.equal(waited.item.begunAt, T0, "the first try's time, not the time it was queued");
-  // The process died with the turn running; at boot the plugin finds no answer and asks again.
-  const cut = await begin({ ...row, claimedAt: T0 - 30_000, begunAt: T0 - 30_000 });
-  assert.deepEqual([cut.item.begunAt, cut.item.claimedAt], [T0 - 30_000, T0], "the time of its first try");
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, reply(cut.sid), { queue: cut.left }), [narrow, 0]);
-  const old = await begin({ ...row, claimedAt: T0 - 30_000, begunAt: undefined });
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, reply(old.sid), { queue: old.left }), [wide, 1], "a row an older plugin wrote, asked again");
+test("770 N6 'I couldn't confirm my previous reply' once openclaw has settled the reply goes to today's audience, and the log says so", { skip }, async (t) => {
+  // The entry has no run for the reply any more. The last one openclaw ended is the reply's own, a later message's, or a recovery's.
+  for (const ended of [[turn("cm1")], [turn("cm1"), turn("cm3")], [turn("cm1"), "new-id"], undefined]) assert.deepEqual(await toldBy(t, UNCONFIRMED, settled(ended)), [wide, 1], `settled, the runs ended: ${ended?.length ?? "none"}`);
 });
 
 test("770 N5 a session that isn't read in time doesn't hold a notice up", { skip }, async (t) => {

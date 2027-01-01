@@ -20,24 +20,11 @@ const NOTICE_LOOK_UP_MS = 3_000;
 
 /** The run openclaw's claim on the session says was cut off. */
 const claimed = (entry) => entry.restartRecoveryDeliverySourceRunId;
-/** The run whose answer may not have arrived: the one of the final answer the notice is for, or once openclaw has settled that, the last it ended. */
-function unconfirmed({ pendingDeliveryNotice: owed, pendingFinalDelivery: final, restartRecoveryTerminalRunIds: ended }) {
-  if (owed?.state !== "owed") return undefined;
-  return final ? (final.intentId === owed.intentId ? final.sourceRunId : undefined) : ended?.at(-1);
-}
-/** When an item's message was first begun; a row an older plugin wrote has only its last try's time. */
-const since = ({ begunAt, claimedAt }) => begunAt ?? claimedAt;
 /**
- * Whether the reply the third notice is for must be `item`'s. One openclaw still holds names its own run. Once it is settled,
- * the run openclaw ended last can be another message's, or, as openclaw lists none for a reply that no message asked for (a
- * subagent's report), an older one's. A thread's turns run one at a time, so the reply is this item's when it was made after the
- * item was first begun and before it was finished, and no other item was being answered from the one time to the other.
+ * The run whose answer may not have arrived: the one openclaw's held reply names. Once openclaw has settled that reply, the entry
+ * names no run for it, and the last one it ended can be another message's: the message can't be told then.
  */
-function madeFor({ pendingDeliveryNotice: { createdAt }, pendingFinalDelivery: final }, item, items) {
-  if (final) return true;
-  const between = (other) => other !== item && since(other) <= createdAt && other.claimedAt >= since(item);
-  return since(item) < createdAt && !(item.finishedAt <= createdAt) && !items.some(between);
-}
+const unconfirmed = ({ pendingDeliveryNotice: owed, pendingFinalDelivery: held }) => (owed?.state === "owed" && held?.intentId === owed.intentId ? held.sourceRunId : undefined);
 /** openclaw 2026.10.35's three notices, word for word with each run of white space as one space, and the run each is about. */
 const NOTICES = [
   {
@@ -51,7 +38,6 @@ const NOTICES = [
   {
     says: /^I couldn’t confirm whether my previous reply reached this chat, so I won’t resend it automatically\. Please ask for any missing remainder\.$/,
     run: unconfirmed,
-    fits: madeFor,
   },
 ];
 
@@ -124,9 +110,8 @@ export async function noticedItem({ cfg, accountId, peer, text, sessionKey }, { 
     const read = runtime.agent.session.getSessionEntryAsync({ sessionKey: route.sessionKey, agentId: route.agentId, readConsistency: "latest" });
     const entry = (await within(lookUpMs, read)) ?? {};
     const run = notice.run(entry);
-    const items = run ? threadItems(queuePath, peer) : [];
-    const item = run && claimedFor(items, run, route.accountId, to);
-    if (item && (!notice.fits || notice.fits(entry, item, items))) return item;
+    const item = run && claimedFor(threadItems(queuePath, peer), run, route.accountId, to);
+    if (item) return item;
     log(`can't tell which message openclaw's restart notice to thread:${peer} is about: sending it to the thread's usual audience`);
   } catch (err) {
     log(`can't tell which message openclaw's restart notice to thread:${peer} is about: sending it to the thread's usual audience: ${String(err)}`);
