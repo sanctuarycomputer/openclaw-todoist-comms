@@ -313,6 +313,7 @@ test("770 N4 a notice whose message can't be told goes to today's audience, and 
     ["another turn since the recovery gave up", COULDNT("why"), gaveUp(turn("cm3"), { status: undefined })],
     ["no notice owed", UNCONFIRMED, unsettled({ intentId: "i1", sourceRunId: turn("cm1") }, { pendingDeliveryNotice: { ...OWED, state: "acknowledged" } })],
     ["another reply held", UNCONFIRMED, unsettled({ intentId: "i2", sourceRunId: turn("cm1") })],
+    ["a held reply with no intent", UNCONFIRMED, unsettled({ sourceRunId: turn("cm1") })],
     ["a held reply with no run", UNCONFIRMED, unsettled({ intentId: "i1" }, { restartRecoveryTerminalRunIds: [turn("cm1")] })],
   ];
   for (const [what, text, session, over] of cases) assert.deepEqual(await toldBy(t, text, session, over), [wide, 1], what);
@@ -321,6 +322,8 @@ test("770 N4 a notice whose message can't be told goes to today's audience, and 
 test("770 N6 'I couldn't confirm my previous reply' once openclaw has settled the reply goes to today's audience, and the log says so", { skip }, async (t) => {
   // The entry has no run for the reply any more. The last one openclaw ended is the reply's own, a later message's, or a recovery's.
   for (const ended of [[turn("cm1")], [turn("cm1"), turn("cm3")], [turn("cm1"), "new-id"], undefined]) assert.deepEqual(await toldBy(t, UNCONFIRMED, settled(ended)), [wide, 1], `settled, the runs ended: ${ended?.length ?? "none"}`);
+  // The notice's first send failed, and a later turn was cut off since: the entry's claim is that turn's.
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm1")], { restartRecoveryDeliverySourceRunId: turn("cm3") })), [wide, 1], "settled, and a later message's claim on the session");
 });
 
 test("770 N5 a session that isn't read in time doesn't hold a notice up", { skip }, async (t) => {
