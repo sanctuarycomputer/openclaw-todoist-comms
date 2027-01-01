@@ -3,6 +3,9 @@
 // which knows only the thread. Two of openclaw's hooks tie the two together: the first sees the recovery run's own input; the
 // second sees that run's answer on its way out, finds the message it answers, and gives the answer
 // `replyToId: "recovered:<item id>"`, which openclaw hands to sendText, also when it sends again later. No openclaw SDK import.
+//
+// openclaw's own notices about a restart come with no run and no hook (comms-plugin-770). sendText knows one by its exact text
+// and by the session key it lacks, and the session's entry names the run, and so the message, it is about (noticedItem).
 import { readFileSync } from "node:fs";
 import { statePaths } from "./paths.js";
 
@@ -11,6 +14,35 @@ const PREFIX = "recovered:";
 const SOURCE_TOOL = "main_session_restart_recovery";
 /** openclaw gives the second hook 15 s, then sends the answer as it was: the look-up ends before that. */
 const LOOK_UP_MS = 10_000;
+/** openclaw gives a notice 10 s in all, the post included: its look-up ends well before that. */
+const NOTICE_LOOK_UP_MS = 3_000;
+
+/** The run openclaw's claim on the session says was cut off. */
+const claimed = (entry) => entry.restartRecoveryDeliverySourceRunId;
+/** The run whose answer may not have arrived: the one of the final answer the notice is for, or once openclaw has settled that, the last it ended. */
+function unconfirmed({ pendingDeliveryNotice: owed, pendingFinalDelivery: final, restartRecoveryTerminalRunIds: ended }) {
+  if (owed?.state !== "owed") return undefined;
+  return final ? (final.intentId === owed.intentId ? final.sourceRunId : undefined) : ended?.at(-1);
+}
+/** openclaw 2026.10.35's three notices, word for word with each run of white space as one space, and the run each is about. */
+const NOTICES = [
+  {
+    says: /^I'm continuing your interrupted request now \(the gateway has just restarted\)\. Don't be concerned with the lack of typing; I am working behind the scenes and I'll send a message when I'm done!$/,
+    run: (entry) => (entry.restartRecoveryDeliveryRunId ? claimed(entry) : undefined),
+  },
+  {
+    says: /^I couldn't continue this session after a gateway restart: .+\. Your transcript is safe\. In WebChat, use Resume in new session to continue it; in other channels, use \/new or \/reset to start a replacement session\.$/,
+    run: (entry) => (entry.status === "failed" ? claimed(entry) : undefined),
+  },
+  {
+    says: /^I couldn’t confirm whether my previous reply reached this chat, so I won’t resend it automatically\. Please ask for any missing remainder\.$/,
+    run: unconfirmed,
+    begunBy: (entry) => entry.pendingDeliveryNotice.createdAt,
+  },
+];
+
+/** openclaw's runtime, from the plugin's registration in the gateway; null anywhere else, where no notice is sent. */
+let runtime = null;
 
 /** The thread items of the queue file, as last saved. Throws when the file is there and can't be read. */
 function threadItems(queuePath, peer) {
@@ -23,6 +55,12 @@ function threadItems(queuePath, peer) {
   }
   return Object.values(JSON.parse(raw).items ?? {}).filter((i) => i.kind === "thread" && i.threadId === peer);
 }
+
+/**
+ * The item whose turn had the run id `id`, its MessageSid (inbound.js), or `<id>-retry-<n>` on the plugin's second try. The
+ * opening post has no message id: its turn goes by the item's (monitor.js).
+ */
+const named = (items, id) => items.find((i) => (i.messageId ?? i.id) === String(id).replace(/-retry-\d+$/, ""));
 
 /** The item of a "recovered:<item id>" `replyToId`, null for any other. Throws when it is not among this thread's, or can't be read. */
 export function recoveredItem(replyToId, peer, queuePath) {
@@ -48,8 +86,32 @@ async function within(ms, promise) {
   }
 }
 
-/** Registers the two hooks. */
+/**
+ * The item a send is openclaw's restart notice about; null for any other send, and when the message can't be told, with a line
+ * in the log: a notice says nothing of the conversation, and one not sent would leave who asked waiting. Never throws.
+ */
+export async function noticedItem({ cfg, accountId, peer, text, sessionKey }, { queuePath, log, lookUpMs = NOTICE_LOOK_UP_MS }) {
+  if (sessionKey) return null; // the agent's own words, a tool's or a recovered answer's
+  const said = String(text).replace(/\s+/g, " ").trim();
+  const notice = NOTICES.find(({ says }) => says.test(said));
+  if (!notice) return null;
+  try {
+    const route = runtime.channel.routing.resolveAgentRoute({ cfg, channel: "todoist-comms", accountId, peer: { kind: "group", id: `thread:${peer}` } });
+    const read = runtime.agent.session.getSessionEntryAsync({ sessionKey: route.sessionKey, agentId: route.agentId, readConsistency: "latest" });
+    const entry = (await within(lookUpMs, read)) ?? {};
+    const run = notice.run(entry);
+    const item = run && named(threadItems(queuePath, peer), run);
+    if (item && !(notice.begunBy && item.claimedAt > notice.begunBy(entry))) return item;
+    log(`can't tell which message openclaw's restart notice to thread:${peer} is about: sending it to the thread's usual audience`);
+  } catch (err) {
+    log(`can't tell which message openclaw's restart notice to thread:${peer} is about: sending it to the thread's usual audience: ${String(err)}`);
+  }
+  return null;
+}
+
+/** Registers the two hooks, and keeps openclaw's runtime for the notices. */
 export function watchRecovery(api, { queuePath = () => statePaths().queue, lookUpMs = LOOK_UP_MS, log = (m) => console.warn(`[todoist-comms] ${m}`) } = {}) {
+  runtime = api.runtime;
   // Recovery run id -> { peer, sessionKey, agentId }. Kept while the process runs: an answer can be several payloads, and
   // openclaw only starts such runs for the turns a restart cut off.
   const runs = new Map();
@@ -61,12 +123,10 @@ export function watchRecovery(api, { queuePath = () => statePaths().queue, lookU
    */
   async function answered(runId, { peer, sessionKey, agentId }) {
     const items = threadItems(queuePath(), peer);
-    // The opening post has no message id: its turn goes by the item's (monitor.js).
-    const named = (id) => items.find((i) => (i.messageId ?? i.id) === String(id).replace(/-retry-\d+$/, ""));
-    const own = named(runId);
+    const own = named(items, runId);
     if (own) return own.id;
     const entry = await api.runtime.agent.session.getSessionEntryAsync({ sessionKey, ...(agentId ? { agentId } : {}) });
-    const earlier = [...new Set((entry?.restartRecoveryRuns ?? []).map((run) => named(run.runId)?.id).filter(Boolean))];
+    const earlier = [...new Set((entry?.restartRecoveryRuns ?? []).map((run) => named(items, run.runId)?.id).filter(Boolean))];
     if (earlier.length === 1) return earlier[0];
     if (earlier.length > 1 || !entry || entry.restartRecoverySourceIngress === "channel") throw new Error("the session's entry doesn't say which message it is");
     return null;

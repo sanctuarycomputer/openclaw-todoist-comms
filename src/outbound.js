@@ -11,7 +11,7 @@ import { statePaths } from "./paths.js";
 import { assertOwnersDm, assertThreadOpen, assertThreadsOn, postToComms, postToThread } from "./post.js";
 import { findRecentSelfPost } from "./recap-receipt.js";
 import { isCronMetaRecap } from "./recap-rule.js";
-import { recoveredItem } from "./recovery.js";
+import { noticedItem, recoveredItem } from "./recovery.js";
 import { resolveOutboundTarget } from "./routing.js";
 import { createTeller } from "./untold.js";
 
@@ -28,14 +28,14 @@ const HELD = new Map();
  * of the bot's own recent post there, the one the message is about; with no such post the claim is unproven, there is
  * no id, and the run stays "not-delivered".
  */
-export async function sendToComms({ cfg, to, text, replyToId }, { fetchImpl = fetch, ownPostsPath = statePaths().ownPosts, queuePath = statePaths().queue, held = HELD } = {}) {
+export async function sendToComms({ cfg, to, text, replyToId, sessionKey }, { fetchImpl = fetch, ownPostsPath = statePaths().ownPosts, queuePath = statePaths().queue, held = HELD } = {}) {
   const account = resolveCommsAccount(cfg);
   if (!account.configured) throw new Error("todoist-comms: not configured (token/workspaceId/botUserId)");
   const { kind, id: peer } = resolveOutboundTarget(to, account.defaultTo);
   const { token, workspaceId, botUserId } = account;
   const log = (m) => console.warn(`[todoist-comms] ${m}`);
   const client = createCommsClient({ token, workspaceId, fetchImpl });
-  if (kind === "thread") return sendToThread({ account, client, log, peer, text, replyToId, ownPostsPath, queuePath, held });
+  if (kind === "thread") return sendToThread({ cfg, account, client, log, peer, text, replyToId, sessionKey, ownPostsPath, queuePath, held });
   const dms = createDms({ client, botUserId, workspaceId, log });
   const owners = postableTo(account.config);
 
@@ -56,10 +56,11 @@ export async function sendToComms({ cfg, to, text, replyToId }, { fetchImpl = fe
  * logged and the thread's audience used. When Comms didn't notify everyone the comment names, the ops target gets an alert
  * (untold.js), which the send doesn't wait for: the comment has landed, and openclaw gives a send only so long.
  *
- * The answer of openclaw's restart recovery is the one exception to that audience (recovery.js, comms-plugin-741): it
- * tells whom the interrupted message's own answer would have told, or is refused when that can't be read.
+ * What openclaw sends about a restart is the exception to that audience (recovery.js): it tells whom the interrupted
+ * message's own answer would have told. When that can't be read, the recovered answer is refused (comms-plugin-741), and a
+ * notice goes to the audience above (comms-plugin-770).
  */
-async function sendToThread({ account, client, log, peer, text, replyToId, ownPostsPath, queuePath, held }) {
+async function sendToThread({ cfg, account, client, log, peer, text, replyToId, sessionKey, ownPostsPath, queuePath, held }) {
   const policy = () => groupPolicyOf(account);
   assertThreadsOn(policy);
   const { botUserId, workspaceId } = account;
@@ -75,7 +76,7 @@ async function sendToThread({ account, client, log, peer, text, replyToId, ownPo
     throw new Error(`todoist-comms: can't send to thread:${peer}: the thread can't be read (${err?.message ?? err}): nothing was sent`);
   }
   assertThreadOpen(thread, peer);
-  const asked = recoveredItem(replyToId, peer, queuePath);
+  const asked = recoveredItem(replyToId, peer, queuePath) ?? (await noticedItem({ cfg, accountId: account.accountId, peer, text, sessionKey }, { queuePath, log }));
   let audience;
   if (asked) audience = replyAudience(asked, botUserId, await client.replyRule());
   else {
@@ -116,6 +117,6 @@ export const commsOutbound = {
   },
   attachedResults: {
     channel: "todoist-comms",
-    sendText: ({ cfg, to, text, replyToId }) => sendToComms({ cfg, to, text, replyToId }),
+    sendText: ({ cfg, to, text, replyToId, sessionKey }) => sendToComms({ cfg, to, text, replyToId, sessionKey }),
   },
 };

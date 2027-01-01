@@ -50,6 +50,12 @@ const begun = (id, claimedAt, over = {}) => ({
 });
 const queueOf = (...items) => JSON.stringify({ items: Object.fromEntries(items.map((i) => [i.id, i])), tombstones: [] });
 
+/** openclaw's route of a thread to its agent and session. */
+const routed = ({ cfg: given, channel, accountId, peer }) => {
+  assert.deepEqual([given, channel, accountId, peer], [cfg, "todoist-comms", "default", { kind: "group", id: TARGET }]);
+  return { agentId: "main", sessionKey: SESSION };
+};
+
 /** The gateway after the restart: the plugin registered anew over `queue`, the Comms its sends reach, and openclaw's entry for the session. */
 function boot(t, queue, session = async () => assert.fail("the session was read")) {
   if (queue === null) rmSync(QUEUE, { force: true });
@@ -62,7 +68,7 @@ function boot(t, queue, session = async () => assert.fail("the session was read"
   });
   t.mock.method(globalThis, "fetch", api.fetchImpl);
   const hooks = {};
-  entry.register({ on: (name, handler) => (hooks[name] = handler), runtime: { agent: { session: { getSessionEntryAsync: session } } } });
+  entry.register({ on: (name, handler) => (hooks[name] = handler), runtime: { agent: { session: { getSessionEntryAsync: session } }, channel: { routing: { resolveAgentRoute: routed } } } });
   const { sendText } = entry.plugin.outbound.attachedResults;
   /** openclaw saves the input a run answers. */
   const input = (runId, { provenance = RECOVERY, sessionKey = SESSION } = {}) =>
@@ -74,8 +80,10 @@ function boot(t, queue, session = async () => assert.fail("the session was read"
     return result?.payload ?? payload;
   };
   const send = (payload, to = TARGET) => sendText({ cfg, to, text: payload.text, replyToId: payload.replyToId ?? null });
+  /** openclaw's own notice: no hook sees it, and it comes with no session key. */
+  const notify = (text, over = {}) => sendText({ cfg, to: TARGET, text, replyToId: null, sessionKey: undefined, ...over });
   const recover = async (runId) => (input(runId), send(await prepared(runId)));
-  return { api, input, prepared, send, recover, warnings: () => warned.mock.calls.map((c) => c.arguments[0]) };
+  return { api, input, prepared, send, notify, recover, warnings: () => warned.mock.calls.map((c) => c.arguments[0]) };
 }
 const REFUSED = /can't tell whom the interrupted message in thread:[0-9a-f]{32} told: its recovered answer was not sent/;
 /** openclaw's entry for a session whose recovery has the runs `ids`. */
@@ -243,4 +251,86 @@ test("741 S4 a recovered answer to a closed thread is refused, as every send to 
   g.api.threads[THREAD].thread.closed = true;
   await assert.rejects(g.recover("cm1"), /closed/);
   assert.deepEqual(told(g.api), []);
+});
+
+// comms-plugin-770: openclaw 2026.10.35's own notices about a restart, word for word, and its entry for the session as each goes out.
+const CONTINUING = "I'm continuing your interrupted request now (the gateway has just restarted).  Don't be concerned with the lack of typing; I am working behind the scenes and I'll send a message when I'm done!";
+const COULDNT = (why) => `I couldn't continue this session after a gateway restart: ${why}. Your transcript is safe. In WebChat, use Resume in new session to continue it; in other channels, use /new or /reset to start a replacement session.`;
+const UNCONFIRMED = "I couldn\u2019t confirm whether my previous reply reached this chat, so I won\u2019t resend it automatically. Please ask for any missing remainder.";
+const entryOf = (over) => async ({ sessionKey, agentId, readConsistency }) => {
+  assert.deepEqual([sessionKey, agentId, readConsistency], [SESSION, "main", "latest"]);
+  return { sessionId: "s1", ...over };
+};
+const resumed = (source, over = {}) => entryOf({ restartRecoveryDeliveryRunId: "new-id", restartRecoveryDeliverySourceRunId: source, restartRecoverySourceIngress: "channel", ...over });
+const gaveUp = (source, over = {}) => entryOf({ status: "failed", restartRecoveryDeliverySourceRunId: source, ...over });
+const OWED = { intentId: "i1", createdAt: T0 + 1000, state: "owed" };
+const settled = (ended, over = {}) => entryOf({ pendingDeliveryNotice: OWED, restartRecoveryTerminalRunIds: ended, ...over });
+const unsettled = (final, over = {}) => settled(["cm3"], { pendingFinalDelivery: final, ...over });
+/** The thread's queue: the message a notice is about, and a later one that tells somebody else. */
+const two = (over = {}) => queueOf(begun("cm1", T0, { state: "done", ...over }), begun("cm3", T0 + 5000, { recipients: [LATER] }));
+const PLACED = /can't tell which message openclaw's restart notice to thread:/;
+/** Whom `text` tells, over `queue` and openclaw's entry `session`, and how many lines say its message can't be told. */
+async function toldBy(t, text, session, { queue = two(), ...over } = {}) {
+  const g = boot(t, queue, session);
+  await g.notify(text, over);
+  assertNeverWide(g.api);
+  return [...told(g.api), g.warnings().filter((w) => PLACED.test(w)).length];
+}
+
+test("770 N1 'I'm continuing your interrupted request' tells whom the interrupted message's answer would have told", { skip }, async (t) => {
+  assert.deepEqual(await toldBy(t, CONTINUING, resumed("cm1")), [narrow, 0]);
+  assert.deepEqual(await toldBy(t, CONTINUING, resumed("cm1-retry-1")), [narrow, 0], "the plugin's own second try");
+  assert.deepEqual(await toldBy(t, CONTINUING, resumed("thread-comment:cm1"), { queue: two({ messageId: undefined }) }), [narrow, 0], "the thread's opening post");
+});
+
+test("770 N2 'I couldn't continue this session' tells whom the interrupted message's answer would have told", { skip }, async (t) => {
+  assert.deepEqual(await toldBy(t, COULDNT("blocked after 3 automatic attempts; use /new"), gaveUp("cm1")), [narrow, 0]);
+  assert.deepEqual(await toldBy(t, COULDNT("one line\nand another"), gaveUp("cm1")), [narrow, 0]);
+});
+
+test("770 N3 'I couldn't confirm my previous reply' tells whom that reply was for", { skip }, async (t) => {
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, unsettled({ intentId: "i1", sourceRunId: "cm1" })), [narrow, 0], "while openclaw still holds the reply");
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, settled(["cm0", "cm1"])), [narrow, 0], "once openclaw has settled it");
+});
+
+test("770 N4 a notice whose message can't be told goes to today's audience, and the log says so", { skip }, async (t) => {
+  const cases = [
+    ["no entry", CONTINUING, async () => undefined],
+    ["an entry that can't be read", CONTINUING, async () => { throw new Error("no store"); }],
+    ["a claim nothing holds any more", CONTINUING, resumed("cm1", { restartRecoveryDeliveryRunId: undefined })],
+    ["a run no message started", CONTINUING, resumed("announce:x")],
+    ["no run", CONTINUING, resumed(undefined)],
+    ["a message that left the queue", CONTINUING, resumed("cm1"), { queue: null }],
+    ["a queue that can't be read", CONTINUING, resumed("cm1"), { queue: "not a queue" }],
+    ["another turn since the recovery gave up", COULDNT("why"), gaveUp("cm3", { status: undefined })],
+    ["no notice owed", UNCONFIRMED, settled(["cm1"], { pendingDeliveryNotice: { ...OWED, state: "acknowledged" } })],
+    ["another reply held", UNCONFIRMED, unsettled({ intentId: "i2", sourceRunId: "cm1" })],
+    ["a held reply with no run", UNCONFIRMED, unsettled({ intentId: "i1" })],
+    ["no run ended", UNCONFIRMED, settled(undefined)],
+    ["a later message's run ended last", UNCONFIRMED, settled(["cm1", "cm3"])],
+  ];
+  for (const [what, text, session, over] of cases) assert.deepEqual(await toldBy(t, text, session, over), [wide, 1], what);
+});
+
+test("770 N5 a session that isn't read in time doesn't hold a notice up", { skip }, async (t) => {
+  let asked;
+  const reading = new Promise((r) => (asked = r));
+  const g = boot(t, two(), () => (asked(), new Promise(() => {})));
+  const late = new Promise((_, reject) => setTimeout(reject, 5000, new Error("the notice still waits")).unref()); // a real timer, set before the clock is mocked
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent = g.notify(CONTINUING);
+  await reading;
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick(3000); // openclaw gives the whole send 10 s
+  await Promise.race([sent, late]);
+  assert.deepEqual(told(g.api), [wide]);
+});
+
+test("770 S1 every other send to the thread tells whom it did, and the session isn't read for it", { skip }, async (t) => {
+  for (const text of [CONTINUING, COULDNT("why"), UNCONFIRMED]) {
+    assert.deepEqual(await toldBy(t, text, undefined, { sessionKey: SESSION }), [wide, 0], "the agent's own send of the same words");
+    assert.deepEqual(await toldBy(t, `${text} And more.`, undefined), [wide, 0], "words after it");
+    assert.deepEqual(await toldBy(t, `They said: ${text}`, undefined), [wide, 0], "words before it");
+  }
+  assert.deepEqual(await toldBy(t, "the daily report", undefined), [wide, 0]);
 });
