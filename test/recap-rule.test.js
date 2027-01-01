@@ -317,3 +317,24 @@ test("683: only the forms are undone, where they stand; every other character co
   // Two places in one clause.
   held("Digest shared with @ as required by the job's Deliver To field.");
 });
+
+test("728: a dash with no blanks and an exclamation mark each end a clause", () => {
+  held("Run complete—posted to @.", "Digest posted to @—run complete.", "Digest posted to @–run complete.", "Digest posted to @! Run complete.");
+});
+
+test("728: the fourth form alone in a paragraph before the claim's denies nothing", () => {
+  held("Nothing more is needed.\n\nDigest posted to @.", "There is nothing to do.\n\nRun complete. Digest posted to @.");
+});
+
+test("728: a first sentence of 200 characters as written, the fourth form in it, is held, and one of 201 is posted", () => {
+  const claim = `digest posted to thread ${PEERS[0]}`;
+  const sentence = (/** @type {string} */ name) => `${name}${"weekly ".repeat(4)}${claim}, nothing else was posted, ${"weekly ".repeat(4)}${claim}.`;
+  const [fits, over] = [sentence("ads "), sentence("team ")];
+  assert.deepEqual([fits.length, over.length], [200, 201]);
+  assert.deepEqual([fits, over].map(isCronMetaRecap), [true, false]);
+});
+
+test("728: \"so\" before \"nothing else was posted\" is no form, and the note is posted", () => {
+  posted("Digest posted to @, so nothing else was posted.", "Digest posted to @. So nothing more is needed.", "Already posted to @, so nothing else was posted.");
+  held("Digest posted to @, so there is nothing to do.");
+});

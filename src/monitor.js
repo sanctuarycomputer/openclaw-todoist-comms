@@ -105,7 +105,7 @@ function acquireQueueStore(queuePath, log, now) {
  * @param {object} [p.env]  names the folder of the files shared with Stacksbot ($OPENCLAW_STATE_DIR)
  * @returns {Promise<{stop: () => void}>}
  */
-export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, ownPostsPath, fetchImpl = fetch, now = Date.now, threadPhaseMs = THREAD_PHASE_MS, threadPhaseGraceMs = THREAD_PHASE_GRACE_MS, unclaimedHoldMs, loadSdk, env = process.env }) {
+export async function monitorCommsProvider({ accountId, config, runtime, abortSignal, statusSink, cursors, queuePath, ownPostsPath, fetchImpl = fetch, now = Date.now, threadPhaseMs = THREAD_PHASE_MS, threadPhaseGraceMs = THREAD_PHASE_GRACE_MS, unclaimedHoldMs, lookupWaitMs, loadSdk, env = process.env }) {
   const core = getCommsRuntime();
   const cfg = config ?? core.config.current();
   const account = resolveCommsAccount(cfg);
@@ -143,7 +143,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
   // These outlive the producer, which is rebuilt per cycle: each holds what it has learned or said so far.
   const threadState = createThreadState();
   const dms = createDms({ client, botUserId, workspaceId: account.workspaceId, log, now });
-  const botSenders = createBotSenders({ client, log, now, env, allowBots: account.config.allowBots === true, botUserIds: account.config.botUserIds });
+  const botSenders = createBotSenders({ client, log, now, env, allowBots: account.config.allowBots === true, botUserIds: account.config.botUserIds, waitMs: lookupWaitMs });
   const owners = ownersOf(account.config, botSenders);
   // The shared mute list (Spend Guard + loop breaker). Re-read cheaply on change, so an
   // unmute in the file takes effect within seconds without a restart.
@@ -235,7 +235,7 @@ export async function monitorCommsProvider({ accountId, config, runtime, abortSi
     const denied = (why, detail) => ({ admit: false, admission: why, commandAuthorized: false, detail });
     // Nothing is decided about somebody Comms can't tell us of: the throw puts the item back for a later try.
     const settled = (answer) => {
-      if (answer === undefined) throw new Error(`Comms has not said who user ${item.senderId} is, so their message waits`);
+      if (answer === undefined) throw new Error(`Comms has not said who user ${item.senderId} is`);
       return answer;
     };
     if (item.kind === "thread") {

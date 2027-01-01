@@ -67,7 +67,7 @@ export const SECTION = { token: "fake", workspaceId: 1000002, botUserId: String(
  * tick, until the first thread sweep has sent its mark: for a case about the sweep's own order (comms-plugin-626).
  * `users` replaces the fake's workspace users.
  */
-export async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, threadPhaseGraceMs, unclaimedHoldMs, loadSdk, at = {}, statusSink, queue, sweepFirst = false, users } = {}) {
+export async function start(t, { threads = {}, conversations = {}, config = {}, dispatch, fail = {}, over = {}, threadPhaseMs, threadPhaseGraceMs, unclaimedHoldMs, lookupWaitMs, loadSdk, at = {}, statusSink, queue, sweepFirst = false, users } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "commsti-"));
   // `queue`: items by id, on disk before the monitor starts, as a process that died left them (src/queue.js's shape).
   if (queue) writeFileSync(join(dir, "queue.json"), JSON.stringify({ items: queue, tombstones: [] }));
@@ -106,7 +106,7 @@ export async function start(t, { threads = {}, conversations = {}, config = {}, 
   const { stop } = await startOwn(runtimeStore.setCommsRuntime, runtime, () => monitor.monitorCommsProvider({
     abortSignal: ended.signal, accountId: "default", config: current, cursors, queuePath: join(dir, "queue.json"), ownPostsPath: join(dir, "own-posts.json"),
     runtime: { log: (m) => logs.push(m), error: (m) => logs.push(m) }, fetchImpl: api.fetchImpl, now, env: { OPENCLAW_STATE_DIR: dir },
-    ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(threadPhaseGraceMs ? { threadPhaseGraceMs } : {}), ...(unclaimedHoldMs ? { unclaimedHoldMs } : {}), ...(loadSdk ? { loadSdk } : {}), ...(statusSink ? { statusSink } : {}),
+    ...(threadPhaseMs ? { threadPhaseMs } : {}), ...(threadPhaseGraceMs ? { threadPhaseGraceMs } : {}), ...(unclaimedHoldMs ? { unclaimedHoldMs } : {}), ...(lookupWaitMs ? { lookupWaitMs } : {}), ...(loadSdk ? { loadSdk } : {}), ...(statusSink ? { statusSink } : {}),
   }));
   t.after(() => {
     stop();
