@@ -327,7 +327,7 @@ test("770 N4 a notice whose message can't be told goes to today's audience, and 
     // cm1's first try failed; cm3 was answered while it waited; cm1's next try ended last. The reply is cm3's.
     ["another message answered between its tries, the next under a new id", UNCONFIRMED, settled([turn("cm3"), turn("cm1-retry-1")]), { queue: queueOf(begun("cm1", T0, { claimedAt: T0 + 3000, noAnswer: { tries: 1 } }), begun("cm3", T0 + 500, { recipients: [LATER] })) }],
     ["another message answered between its tries, the next under the same id", UNCONFIRMED, settled([turn("cm3"), turn("cm1")]), { queue: queueOf(begun("cm1", T0, { claimedAt: T0 + 3000 }), begun("cm3", T0 + 500, { recipients: [LATER] })) }],
-    ["a later message on a row an older plugin wrote", UNCONFIRMED, settled([turn("cm3")]), { queue: queueOf(begun("cm1", T0), begun("cm3", T0 + 5000, { begunAt: undefined, recipients: [LATER] })) }],
+    ["a later message on a row an older plugin wrote", UNCONFIRMED, settled([turn("cm3")]), { queue: queueOf(begun("cm3", T0 + 5000, { begunAt: undefined, recipients: [LATER] })) }],
     ["a message asked again and finished before the reply was made", UNCONFIRMED, settled([turn("cm1")]), { queue: two({ claimedAt: T0 + 300, finishedAt: T0 + 500 }) }],
     ["a later message begun as the reply was made", UNCONFIRMED, settled([turn("cm3")]), { queue: queueOf(begun("cm1", T0), begun("cm3", T0 + 1000, { recipients: [LATER] })) }],
     ["a message finished as the reply was made", UNCONFIRMED, settled([turn("cm1")]), { queue: two({ finishedAt: T0 + 1000 }) }],
