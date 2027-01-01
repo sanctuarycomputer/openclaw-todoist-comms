@@ -295,7 +295,10 @@ test("770 N2 'I couldn't continue this session' tells whom the interrupted messa
 
 test("770 N3 'I couldn't confirm my previous reply' tells whom that reply was for", { skip }, async (t) => {
   assert.deepEqual(await toldBy(t, UNCONFIRMED, unsettled({ intentId: "i1", sourceRunId: turn("cm1") })), [narrow, 0], "while openclaw still holds the reply");
+  const done = (at) => ({ queue: two({ finishedAt: T0 + at }) });
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, unsettled({ intentId: "i1", sourceRunId: turn("cm1") }), done(500)), [narrow, 0], "a recovery's reply, held, for a message the plugin had closed");
   assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm0"), turn("cm1")])), [narrow, 0], "once openclaw has settled it");
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm0"), turn("cm1")]), done(1500)), [narrow, 0], "and the message is closed");
 });
 
 test("770 N4 a notice whose message can't be told goes to today's audience, and the log says so", { skip }, async (t) => {
@@ -315,6 +318,7 @@ test("770 N4 a notice whose message can't be told goes to today's audience, and 
     ["no run ended", UNCONFIRMED, settled(undefined)],
     ["a later message's run ended last", UNCONFIRMED, settled([turn("cm1"), turn("cm3")])],
     ["a recovery's own run ended last", UNCONFIRMED, settled([turn("cm1"), "new-id"])],
+    ["a reply no message asked for, after the last message was answered", UNCONFIRMED, settled([turn("cm1")]), { queue: two({ finishedAt: T0 + 500 }) }],
   ];
   for (const [what, text, session, over] of cases) assert.deepEqual(await toldBy(t, text, session, over), [wide, 1], what);
 });

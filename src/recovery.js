@@ -25,6 +25,11 @@ function unconfirmed({ pendingDeliveryNotice: owed, pendingFinalDelivery: final,
   if (owed?.state !== "owed") return undefined;
   return final ? (final.intentId === owed.intentId ? final.sourceRunId : undefined) : ended?.at(-1);
 }
+/**
+ * Whether the reply the third notice is for was made while `item` was being answered. openclaw lists no run for a reply that no
+ * message asked for (a subagent's report), so the last it ended can be an older message's.
+ */
+const madeFor = ({ pendingDeliveryNotice: { createdAt }, pendingFinalDelivery: final }, { claimedAt, finishedAt }) => claimedAt <= createdAt && (final || !(finishedAt < createdAt));
 /** openclaw 2026.10.35's three notices, word for word with each run of white space as one space, and the run each is about. */
 const NOTICES = [
   {
@@ -38,7 +43,7 @@ const NOTICES = [
   {
     says: /^I couldn’t confirm whether my previous reply reached this chat, so I won’t resend it automatically\. Please ask for any missing remainder\.$/,
     run: unconfirmed,
-    begunBy: (entry) => entry.pendingDeliveryNotice.createdAt,
+    fits: madeFor,
   },
 ];
 
@@ -112,7 +117,7 @@ export async function noticedItem({ cfg, accountId, peer, text, sessionKey }, { 
     const entry = (await within(lookUpMs, read)) ?? {};
     const run = notice.run(entry);
     const item = run && claimedFor(threadItems(queuePath, peer), run, route.accountId, to);
-    if (item && !(notice.begunBy && item.claimedAt > notice.begunBy(entry))) return item;
+    if (item && (!notice.fits || notice.fits(entry, item))) return item;
     log(`can't tell which message openclaw's restart notice to thread:${peer} is about: sending it to the thread's usual audience`);
   } catch (err) {
     log(`can't tell which message openclaw's restart notice to thread:${peer} is about: sending it to the thread's usual audience: ${String(err)}`);
