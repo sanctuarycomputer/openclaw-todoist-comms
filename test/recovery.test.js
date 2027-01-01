@@ -302,6 +302,8 @@ test("770 N3 'I couldn't confirm my previous reply' tells whom that reply was fo
   assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm0"), turn("cm1")])), [narrow, 0], "once openclaw has settled it");
   assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm1")]), again), [narrow, 0], "settled, and its message begun again");
   assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm1")]), { queue: two({ begunAt: undefined }) }), [narrow, 0], "a row an older plugin wrote");
+  const earlier = { queue: queueOf(begun("cm0", T0 - 5000, { recipients: [LATER], state: "done", finishedAt: T0 - 1 }), begun("cm1", T0), begun("cm4", undefined, { state: "queued" })) };
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm0"), turn("cm1")]), earlier), [narrow, 0], "after an earlier message, and with one not begun yet");
   assert.deepEqual(await toldBy(t, UNCONFIRMED, settled([turn("cm0"), turn("cm1")]), done(1500)), [narrow, 0], "and the message is closed");
 });
 
@@ -322,6 +324,11 @@ test("770 N4 a notice whose message can't be told goes to today's audience, and 
     ["no run ended", UNCONFIRMED, settled(undefined)],
     ["a later message's run ended last", UNCONFIRMED, settled([turn("cm1"), turn("cm3")])],
     ["a reply no message asked for, after the last message was answered", UNCONFIRMED, settled([turn("cm1")]), { queue: two({ finishedAt: T0 + 500 }) }],
+    // cm1's first try failed; cm3 was answered while it waited; cm1's next try ended last. The reply is cm3's.
+    ["another message answered between its tries, the next under a new id", UNCONFIRMED, settled([turn("cm3"), turn("cm1-retry-1")]), { queue: queueOf(begun("cm1", T0, { claimedAt: T0 + 3000, noAnswer: { tries: 1 } }), begun("cm3", T0 + 500, { recipients: [LATER] })) }],
+    ["another message answered between its tries, the next under the same id", UNCONFIRMED, settled([turn("cm3"), turn("cm1")]), { queue: queueOf(begun("cm1", T0, { claimedAt: T0 + 3000 }), begun("cm3", T0 + 500, { recipients: [LATER] })) }],
+    ["a later message on a row an older plugin wrote", UNCONFIRMED, settled([turn("cm3")]), { queue: queueOf(begun("cm1", T0), begun("cm3", T0 + 5000, { begunAt: undefined, recipients: [LATER] })) }],
+    ["a message asked again and finished before the reply was made", UNCONFIRMED, settled([turn("cm1")]), { queue: two({ claimedAt: T0 + 300, finishedAt: T0 + 500 }) }],
     ["a later message begun as the reply was made", UNCONFIRMED, settled([turn("cm3")]), { queue: queueOf(begun("cm1", T0), begun("cm3", T0 + 1000, { recipients: [LATER] })) }],
     ["a message finished as the reply was made", UNCONFIRMED, settled([turn("cm1")]), { queue: two({ finishedAt: T0 + 1000 }) }],
     ["a recovery's own run ended last", UNCONFIRMED, settled([turn("cm1"), "new-id"])],
@@ -330,19 +337,24 @@ test("770 N4 a notice whose message can't be told goes to today's audience, and 
 });
 
 test("770 N6 a message asked again keeps the time it was first begun, so the notice about its first reply tells its people", { skip }, async (t) => {
-  let tries = 0;
-  const h = await start(t, { threads: { [THREAD]: fresh({ comments: [comment(0, { recipients: [ASKED], groups: ["g1"] })] }) }, config: OPEN, dispatch: () => { if (!tries++) throw new Error("the first try ends"); return new Promise(() => {}); } });
-  const item = () => h.threadItems()[0];
-  await h.until(() => item()?.state === "queued" && item().attempts === 1, "the first try's end");
-  await h.cycles(1);
-  h.clock.t = item().nextAttemptAt + 1;
-  await h.until(() => h.contexts.length === 2, "the second try");
-  const left = readFileSync(join(h.dir, "queue.json"), "utf8");
-  const { begunAt, claimedAt } = item();
-  h.stop();
-  assert.ok(begunAt < claimedAt, "the time of its first try");
-  const session = settled([turn(h.contexts[1].MessageSid)], { pendingDeliveryNotice: { ...OWED, createdAt: begunAt + 1 } });
-  assert.deepEqual(await toldBy(t, UNCONFIRMED, session, { queue: left }), [narrow, 0]);
+  const threads = () => ({ [THREAD]: fresh({ comments: [comment(0, { recipients: [ASKED], groups: ["g1"] })] }) });
+  const begin = async (row) => {
+    const h = await start(t, { threads: threads(), config: OPEN, dispatch: () => new Promise(() => {}), ...(row ? { queue: { [row.id]: row } } : {}) });
+    await h.until(() => h.contexts.length === 1, "the turn");
+    const [item] = h.threadItems(), left = readFileSync(join(h.dir, "queue.json"), "utf8");
+    h.stop();
+    return { item, left, sid: h.contexts[0].MessageSid };
+  };
+  const { item: row } = await begin();
+  const reply = (sid) => settled([turn(sid)], { pendingDeliveryNotice: { ...OWED, createdAt: T0 - 20_000 } });
+  const waited = await begin({ ...row, state: "queued", attempts: 0, enqueuedAt: T0 - 30_000, claimedAt: undefined, begunAt: undefined, turnStart: undefined });
+  assert.equal(waited.item.begunAt, T0, "the first try's time, not the time it was queued");
+  // The process died with the turn running; at boot the plugin finds no answer and asks again.
+  const cut = await begin({ ...row, claimedAt: T0 - 30_000, begunAt: T0 - 30_000 });
+  assert.deepEqual([cut.item.begunAt, cut.item.claimedAt], [T0 - 30_000, T0], "the time of its first try");
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, reply(cut.sid), { queue: cut.left }), [narrow, 0]);
+  const old = await begin({ ...row, claimedAt: T0 - 30_000, begunAt: undefined });
+  assert.deepEqual(await toldBy(t, UNCONFIRMED, reply(old.sid), { queue: old.left }), [wide, 1], "a row an older plugin wrote, asked again");
 });
 
 test("770 N5 a session that isn't read in time doesn't hold a notice up", { skip }, async (t) => {
