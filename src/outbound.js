@@ -2,7 +2,7 @@
 // deliveries). A target is "conv:<peer>" or "thread:<peer>" (parseTarget, routing.js).
 import { createCommsClient } from "../comms-api/client.js";
 import { fromPeer } from "../comms-api/ids.js";
-import { outboundAudience } from "./audience.js";
+import { outboundAudience, replyAudience } from "./audience.js";
 import { groupPolicyOf, resolveCommsAccount } from "./config.js";
 import { createDms, postableTo } from "./dms.js";
 import { createOpsAlert } from "./ops-alert.js";
@@ -11,6 +11,7 @@ import { statePaths } from "./paths.js";
 import { assertOwnersDm, assertThreadOpen, assertThreadsOn, postToComms, postToThread } from "./post.js";
 import { findRecentSelfPost } from "./recap-receipt.js";
 import { isCronMetaRecap } from "./recap-rule.js";
+import { recoveredItem } from "./recovery.js";
 import { resolveOutboundTarget } from "./routing.js";
 import { createTeller } from "./untold.js";
 
@@ -27,14 +28,14 @@ const HELD = new Map();
  * of the bot's own recent post there, the one the message is about; with no such post the claim is unproven, there is
  * no id, and the run stays "not-delivered".
  */
-export async function sendToComms({ cfg, to, text }, { fetchImpl = fetch, ownPostsPath = statePaths().ownPosts, held = HELD } = {}) {
+export async function sendToComms({ cfg, to, text, replyToId }, { fetchImpl = fetch, ownPostsPath = statePaths().ownPosts, queuePath = statePaths().queue, held = HELD } = {}) {
   const account = resolveCommsAccount(cfg);
   if (!account.configured) throw new Error("todoist-comms: not configured (token/workspaceId/botUserId)");
   const { kind, id: peer } = resolveOutboundTarget(to, account.defaultTo);
   const { token, workspaceId, botUserId } = account;
   const log = (m) => console.warn(`[todoist-comms] ${m}`);
   const client = createCommsClient({ token, workspaceId, fetchImpl });
-  if (kind === "thread") return sendToThread({ account, client, log, peer, text, ownPostsPath, held });
+  if (kind === "thread") return sendToThread({ account, client, log, peer, text, replyToId, ownPostsPath, queuePath, held });
   const dms = createDms({ client, botUserId, workspaceId, log });
   const owners = postableTo(account.config);
 
@@ -54,8 +55,11 @@ export async function sendToComms({ cfg, to, text }, { fetchImpl = fetch, ownPos
  * channel-wide, never to nobody. A thread that can't be read, or is closed, is refused; a channel that can't be read is
  * logged and the thread's audience used. When Comms didn't notify everyone the comment names, the ops target gets an alert
  * (untold.js), which the send doesn't wait for: the comment has landed, and openclaw gives a send only so long.
+ *
+ * The answer of openclaw's restart recovery is the one exception to that audience (recovery.js, comms-plugin-741): it
+ * tells whom the interrupted message's own answer would have told, or is refused when that can't be read.
  */
-async function sendToThread({ account, client, log, peer, text, ownPostsPath, held }) {
+async function sendToThread({ account, client, log, peer, text, replyToId, ownPostsPath, queuePath, held }) {
   const policy = () => groupPolicyOf(account);
   assertThreadsOn(policy);
   const { botUserId, workspaceId } = account;
@@ -71,13 +75,18 @@ async function sendToThread({ account, client, log, peer, text, ownPostsPath, he
     throw new Error(`todoist-comms: can't send to thread:${peer}: the thread can't be read (${err?.message ?? err}): nothing was sent`);
   }
   assertThreadOpen(thread, peer);
-  let channel = null;
-  try {
-    channel = await client.getChannel(thread.channel_id);
-  } catch (err) {
-    log(`the channel of thread:${peer} can't be read (${err?.message ?? err}): sending to the thread's own audience`);
+  const asked = recoveredItem(replyToId, peer, queuePath);
+  let audience;
+  if (asked) audience = replyAudience(asked, botUserId, await client.replyRule());
+  else {
+    let channel = null;
+    try {
+      channel = await client.getChannel(thread.channel_id);
+    } catch (err) {
+      log(`the channel of thread:${peer} can't be read (${err?.message ?? err}): sending to the thread's own audience`);
+    }
+    audience = outboundAudience({ channel, thread }, botUserId);
   }
-  const audience = outboundAudience({ channel, thread }, botUserId);
   if (!audience) throw new Error(`todoist-comms: can't send to thread:${peer}: nobody to notify (no default recipients, recipients or participants other than the bot): nothing was sent`);
   const ownPosts = createOwnPosts({ path: ownPostsPath });
   const { dropped, ...sent } = await postToThread({ client, ownPosts, policy, botUserId, threadId: peer, text, audience, reply: false, log });
@@ -107,6 +116,6 @@ export const commsOutbound = {
   },
   attachedResults: {
     channel: "todoist-comms",
-    sendText: ({ cfg, to, text }) => sendToComms({ cfg, to, text }),
+    sendText: ({ cfg, to, text, replyToId }) => sendToComms({ cfg, to, text, replyToId }),
   },
 };

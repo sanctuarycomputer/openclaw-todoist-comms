@@ -2,6 +2,7 @@
 // poll loop runs inside the gateway via the plugin's gateway.startAccount lifecycle.
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { commsPlugin } from "./src/channel.js";
+import { watchRecovery } from "./src/recovery.js";
 import { setCommsRuntime } from "./src/runtime.js";
 
 export default defineChannelPluginEntry({
@@ -10,4 +11,5 @@ export default defineChannelPluginEntry({
   description: "Todoist Comms channel plugin for OpenCLAW: poll-based direct messages for a bot account.",
   plugin: commsPlugin,
   setRuntime: setCommsRuntime,
+  registerFull: (api) => watchRecovery(api),
 });

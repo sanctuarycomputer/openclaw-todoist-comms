@@ -143,8 +143,8 @@ test("send: a bare cron failure alert sends nothing", { skip }, async (t) => {
 
 test("send: sendText is one call of sendToComms, which by default keeps ids in the plugin's own file", () => {
   const source = readFileSync(new URL("../src/outbound.js", import.meta.url), "utf8");
-  assert.match(source, /^ {4}sendText: \(\{ cfg, to, text \}\) => sendToComms\(\{ cfg, to, text \}\),$/m);
-  assert.match(source, /export async function sendToComms\(\{ cfg, to, text \}, \{ fetchImpl = fetch, ownPostsPath = statePaths\(\)\.ownPosts, held = HELD \} = \{\}\)/);
+  assert.match(source, /^ {4}sendText: \(\{ cfg, to, text, replyToId \}\) => sendToComms\(\{ cfg, to, text, replyToId \}\),$/m);
+  assert.match(source, /export async function sendToComms\(\{ cfg, to, text, replyToId \}, \{ fetchImpl = fetch, ownPostsPath = statePaths\(\)\.ownPosts, queuePath = statePaths\(\)\.queue, held = HELD \} = \{\}\)/);
   assert.match(source, /import \{ statePaths \} from "\.\/paths\.js";/);
 });
 
