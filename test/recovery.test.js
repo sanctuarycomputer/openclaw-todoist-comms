@@ -194,7 +194,6 @@ test("741 S1 every other send to the thread tells whom it did: a tool's, another
   g.input("cm1");
   await g.send({ text: "a tool send, or a restart notice" });
   await g.send({ text: "a tool send that names a message", replyToId: "cm1" });
-  await g.send({ text: "a tool send whose id only holds the mark", replyToId: "not recovered:thread-comment:cm1" });
   const person = boot(t, queueOf(begun("cm1", T0)));
   person.input("cm1", { provenance: null }); // a person's message
   await person.send(await person.prepared("cm1"));
@@ -202,8 +201,11 @@ test("741 S1 every other send to the thread tells whom it did: a tool's, another
   other.input("cm1", { provenance: { kind: "inter_session", sourceTool: "subagent_announce" } });
   await other.send(await other.prepared("cm1"));
   await other.send(await other.prepared(undefined));
-  assert.deepEqual([g, person, other].flatMap((x) => told(x.api)), [wide, wide, wide, wide, wide, wide]);
+  assert.deepEqual([g, person, other].flatMap((x) => told(x.api)), [wide, wide, wide, wide, wide]);
   assertNeverWide(g.api);
+  const held = boot(t, queueOf(begun("cm1", T0)));
+  await held.send({ text: "a tool send whose id only holds the mark", replyToId: "not recovered:thread-comment:cm1" });
+  assert.deepEqual(told(held.api), [wide]);
 });
 
 test("741 S2 a recovery in another session, to another place, or of a run no message started, is as before", { skip }, async (t) => {
