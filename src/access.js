@@ -1,4 +1,4 @@
-// Who may talk to the bot by their email's domain (comms-plugin-731; contract comms-channel 1.4 §3). No openclaw SDK
+// Who may talk to the bot by their email's domain (comms-plugin-731; contract comms-channel 1.5 §3). No openclaw SDK
 // import and no request: `person(id)` is what bot-senders.js knows of somebody: their row in the workspace, null when
 // Comms was asked and names nobody by that id, undefined while no lookup has settled it.
 //

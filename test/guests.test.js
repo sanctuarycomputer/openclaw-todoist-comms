@@ -28,7 +28,7 @@ test("778 rule: a guest listed by id is kept out; a listed person of no known ty
 });
 
 test("778 why: the log's reason tells a guest, and a row with no type, from an email on another domain", () => {
-  assert.equal(whyNot(user(1, "GUEST")), "they are a guest in Comms");
+  for (const email of ["a@one.example", undefined]) assert.equal(whyNot(user(1, "GUEST", { email })), "they are a guest in Comms");
   assert.equal(whyNot(user(1, undefined)), "not in allowFrom, and Comms doesn't say they are a member");
   assert.equal(whyNot(user(1, "USER")), "not in allowFrom, and their email is not on an allowed domain");
 });
