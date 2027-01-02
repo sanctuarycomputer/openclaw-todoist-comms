@@ -178,7 +178,7 @@ export function startNotes({ config, botUserId }) {
   const domains = domainsOf(config);
   if (domains !== null) {
     const where = threadDomainsOf(config) === null ? "DMs only" : "DMs and channel threads";
-    notes.push(`allowEmailDomains is set (${where}): the bot answers people whose email is at ${domains.map(shown).join(", ") || "no domain, since the list is empty"}, and those listed by id`);
+    notes.push(`allowEmailDomains is set (${where}): the bot answers people whose email is at ${domains.map(shown).join(", ") || "no domain, since the list is empty"}, and those listed by id, but no guest`);
     const odd = oddDomains(config);
     if (odd.length) notes.push(`allowEmailDomains has entries that don't look like a domain, and likely let nobody in: ${odd.map((d) => JSON.stringify(shown(d))).join(", ")} (write a domain alone, such as example.com)`);
   }

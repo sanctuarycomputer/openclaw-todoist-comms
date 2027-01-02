@@ -12,7 +12,7 @@ import { BOT, DM, OWNER, STRANGER, dmWith, idOf, peerOf } from "./fake-comms.js"
 import { MENTION, T0, THREAD, asked, comment, fresh, start } from "./thread-harness.js";
 
 const DOMAINS = ["one.example", "two.example"];
-const user = (id, email, over = {}) => ({ id, full_name: `User ${id}`, email, is_agent: false, removed: false, ...over });
+const user = (id, email, over = {}) => ({ id, full_name: `User ${id}`, email, user_type: "USER", is_agent: false, removed: false, ...over });
 const ME = user(BOT, "bot@one.example");
 const row = (obj_index, creator, over = {}) => ({ id: idOf(100 + obj_index), obj_index, creator, creator_name: `User ${creator}`, posted_ts: T0 / 1000 - 5, content: `text ${obj_index}`, system_message: null, deleted: false, ...over });
 
@@ -39,7 +39,7 @@ for (const [email, allowed] of [
   [["a@one.example"], false],
 ]) {
   test(`731 rule: ${JSON.stringify(email)} is ${allowed ? "let in" : "kept out"}`, () => {
-    assert.equal(judge({ email }, { listed: false, domains: DOMAINS }), allowed);
+    assert.equal(judge({ email, user_type: "USER" }, { listed: false, domains: DOMAINS }), allowed);
   });
 }
 
@@ -55,7 +55,7 @@ test("731 rule: nobody known: a listed id is let in, anybody else is undecided; 
 test("731 rule: an entry of white space alone is none, so an address that ends in @ matches nothing", () => {
   const domains = domainsOf({ allowEmailDomains: ["  ", "one.example"] });
   assert.deepEqual(domains, ["one.example"]);
-  assert.equal(judge({ email: "c@" }, { listed: false, domains }), false);
+  assert.equal(judge({ email: "c@", user_type: "USER" }, { listed: false, domains }), false);
 });
 
 test("731 rule: a removed account is kept out, on an allowed domain or listed", () => {
@@ -169,7 +169,7 @@ test("731 gate: without the key the section is given as it is", () => {
 test("731 gate: a sender the rule lets in is listed; one it doesn't is not, and no * is left", () => {
   const section = { dmPolicy: "open", allowFrom: ["*", 7], groupPolicy: "open", groupAllowFrom: [8], allowEmailDomains: DOMAINS };
   const told = (isGroup, senderId, email) => {
-    const g = gateSection(section, { isGroup, senderId, person: { email } });
+    const g = gateSection(section, { isGroup, senderId, person: { email, user_type: "USER" } });
     return isGroup ? [g.groupPolicy, g.allowFrom, g.groupAllowFrom] : [g.dmPolicy, g.allowFrom];
   };
   assert.deepEqual(told(false, 5, "a@one.example"), ["allowlist", ["7", "5"]]);
@@ -179,14 +179,14 @@ test("731 gate: a sender the rule lets in is listed; one it doesn't is not, and 
   assert.deepEqual(told(false, 7, "a@evil.example"), ["allowlist", ["7"]], "a listed id, whatever their email");
   assert.deepEqual(told(true, "*", "a@evil.example"), ["allowlist", ["7", "8"], ["7", "8"]], "a sender by the name of *");
   assert.notEqual(answerableTo(section, { person: () => undefined }).has("*"), true);
-  const closed = gateSection({ ...section, dmPolicy: "allowlist", allowFrom: [7] }, { isGroup: false, senderId: 5, person: { email: "a@one.example" } });
+  const closed = gateSection({ ...section, dmPolicy: "allowlist", allowFrom: [7] }, { isGroup: false, senderId: 5, person: { email: "a@one.example", user_type: "USER" } });
   assert.deepEqual([closed.dmPolicy, closed.allowFrom], ["allowlist", ["7", "5"]], "also where the policy was allowlist already");
 });
 
 test("731 gate: disabled stays disabled; DMs only leaves a thread's section as it is", () => {
   const off = { dmPolicy: "disabled", allowEmailDomains: DOMAINS };
-  assert.equal(gateSection(off, { isGroup: false, senderId: 5, person: { email: "a@one.example" } }).dmPolicy, "disabled");
-  assert.equal(gateSection(off, { isGroup: true, senderId: 5, person: { email: "a@one.example" } }).groupPolicy, "disabled");
+  assert.equal(gateSection(off, { isGroup: false, senderId: 5, person: { email: "a@one.example", user_type: "USER" } }).dmPolicy, "disabled");
+  assert.equal(gateSection(off, { isGroup: true, senderId: 5, person: { email: "a@one.example", user_type: "USER" } }).groupPolicy, "disabled");
   const dms = { groupPolicy: "open", allowEmailDomains: DOMAINS, allowEmailDomainsDmOnly: true };
   assert.equal(gateSection(dms, { isGroup: true, senderId: 5, person: null }), dms);
 });
@@ -195,7 +195,7 @@ test("731 gate: disabled stays disabled; DMs only leaves a thread's section as i
 
 test("731 start notes: the domains and where they hold, and entries that don't look like a domain", () => {
   const notes = (over) => startNotes({ config: { dmPolicy: "open", allowFrom: ["*", OWNER], ...over }, botUserId: String(BOT) });
-  assert.deepEqual(notes({ allowEmailDomains: DOMAINS }), ["allowEmailDomains is set (DMs and channel threads): the bot answers people whose email is at one.example, two.example, and those listed by id"]);
+  assert.deepEqual(notes({ allowEmailDomains: DOMAINS }), ["allowEmailDomains is set (DMs and channel threads): the bot answers people whose email is at one.example, two.example, and those listed by id, but no guest"]);
   assert.match(notes({ allowEmailDomains: DOMAINS, allowEmailDomainsDmOnly: true })[0], /\(DMs only\)/);
   assert.match(notes({ allowEmailDomains: [] })[0], /at no domain, since the list is empty/);
   assert.match(notes({ allowEmailDomains: ["@one.example", "*.two.example", "ok.example"] })[1], /let nobody in: "@one\.example", "\*\.two\.example" \(/);
@@ -385,7 +385,7 @@ test("731 reports: the DM of somebody kept out, or not known yet, that stalls is
 
 test("731 thread rule: groupPolicy disabled, or none, admits nobody, on a domain or listed", { skip }, async () => {
   const { groupAdmits } = await import("../src/config.js");
-  const ask = (groupPolicy, id) => groupAdmits({ config: { groupPolicy, allowFrom: [OWNER], allowEmailDomains: DOMAINS } }, id, () => ({ email: "a@one.example" }));
+  const ask = (groupPolicy, id) => groupAdmits({ config: { groupPolicy, allowFrom: [OWNER], allowEmailDomains: DOMAINS } }, id, () => ({ email: "a@one.example", user_type: "USER" }));
   assert.deepEqual(["disabled", undefined, "allowlist", "open"].map((p) => [ask(p, STRANGER), ask(p, OWNER)]), [[false, false], [false, false], [true, true], [true, true]]);
 });
 

@@ -22,19 +22,28 @@ export function domainOf(email) {
   return at > 0 ? lower(email.slice(at + 1)) : null;
 }
 
-/** Whether `person` may talk to the bot. `listed`: the config names them by id, so their email isn't asked about. */
+/** Comms's user types whose people are members. The third, "GUEST", is not, and one we don't know isn't taken for one. */
+const MEMBER_TYPES = ["USER", "ADMIN"];
+const isGuest = (person) => person?.user_type === "GUEST";
+
+/**
+ * Whether `person` may talk to the bot. `listed`: the config names them by id, so their email isn't asked about. A guest
+ * never may: any turn can start a job or a skill, and guests may start neither (comms-plugin-778).
+ */
 export function judge(person, { listed, domains }) {
-  if (person?.removed) return false;
+  if (person?.removed || isGuest(person)) return false;
   if (listed) return true;
   if (person === undefined) return undefined;
-  return domains.includes(domainOf(person?.email));
+  return MEMBER_TYPES.includes(person?.user_type) && domains.includes(domainOf(person?.email));
 }
 
 /** Why somebody is kept out, for the log. Never the address. `disabled`: the DMs are closed, so nobody was judged. */
 export function whyNot(person, { disabled = false } = {}) {
   if (disabled) return "dmPolicy is disabled";
   if (person?.removed) return "their account is removed";
+  if (isGuest(person)) return "they are a guest in Comms";
   if (domainOf(person?.email) === null) return "not in allowFrom, and Comms gives no email for them";
+  if (!MEMBER_TYPES.includes(person.user_type)) return "not in allowFrom, and Comms doesn't say they are a member";
   return "not in allowFrom, and their email is not on an allowed domain";
 }
 

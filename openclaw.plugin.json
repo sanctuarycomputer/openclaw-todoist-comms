@@ -226,7 +226,7 @@
         },
         "allowEmailDomains": {
           "label": "Allowed email domains",
-          "help": "Answer only people whose workspace email is at one of these domains, exactly, and those listed by id. It alone decides: it narrows \"open\" and \"*\", and under any other policy but \"disabled\" it opens the bot to those domains at once."
+          "help": "Answer only people whose workspace email is at one of these domains, exactly, and those listed by id, but never a guest. It alone decides: it narrows \"open\" and \"*\", and under any other policy but \"disabled\" it opens the bot to those domains at once."
         },
         "allowEmailDomainsDmOnly": {
           "label": "Email domains in DMs only",

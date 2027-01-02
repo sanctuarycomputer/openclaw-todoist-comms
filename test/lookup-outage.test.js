@@ -14,7 +14,7 @@ import { MENTION, T0, THREAD, comment, fresh, start } from "./thread-harness.js"
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-const user = (id, email) => ({ id, full_name: `User ${id}`, email, is_agent: false, removed: false });
+const user = (id, email) => ({ id, full_name: `User ${id}`, email, user_type: "USER", is_agent: false, removed: false });
 const ME = user(BOT, "bot@one.example");
 const row = (obj_index, creator) => ({ id: idOf(100 + obj_index), obj_index, creator, creator_name: `User ${creator}`, posted_ts: T0 / 1000 - 5, content: `text ${obj_index}`, system_message: null, deleted: false });
 const parsed = (lines) => lines.map((l) => JSON.parse(l.slice(PREFIX.length)));

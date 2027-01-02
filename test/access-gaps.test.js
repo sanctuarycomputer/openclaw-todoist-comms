@@ -19,7 +19,7 @@ import { MENTION, T0, THREAD, comment, fresh, start } from "./thread-harness.js"
 
 const LOOKUP = "workspace_users/get";
 const DOMAINS = ["one.example"];
-const user = (id, email, over = {}) => ({ id, full_name: `User ${id}`, email, is_agent: false, removed: false, ...over });
+const user = (id, email, over = {}) => ({ id, full_name: `User ${id}`, email, user_type: "USER", is_agent: false, removed: false, ...over });
 const ME = user(BOT, "bot@one.example");
 const row = (obj_index, creator) => ({ id: idOf(100 + obj_index), obj_index, creator, creator_name: `User ${creator}`, posted_ts: T0 / 1000 - 5, content: `text ${obj_index}`, system_message: null, deleted: false });
 const RULE = { dmPolicy: "open", allowFrom: ["*", String(OWNER)], groupPolicy: "open", allowEmailDomains: DOMAINS };
@@ -42,7 +42,7 @@ test("758 rule: an entry with a * matches nobody", () => {
   for (const entry of ["*", "*.one.example", "*one.example", "one.*", "o*e.example", "one.*.example"]) {
     const domains = domainsOf({ allowEmailDomains: [entry] });
     for (const email of ["a@one.example", "a@mail.one.example", "a@one.mail.example", "a@elsewhere.example"]) {
-      assert.equal(judge({ email }, { listed: false, domains }), false, `${email} by ${entry}`);
+      assert.equal(judge({ email, user_type: "USER" }, { listed: false, domains }), false, `${email} by ${entry}`);
     }
   }
 });
@@ -56,7 +56,7 @@ test("758 gate: somebody not known yet is not told as let in, and a listed accou
   assert.deepEqual(told(false, 5, undefined), ["7"], "a DM, not known yet");
   assert.deepEqual(told(true, 5, undefined), [["7", "8"], ["7", "8"]], "a thread, not known yet");
   assert.deepEqual(told(false, 7, undefined), ["7"], "a listed one stays, known or not");
-  const removed = { email: "a@one.example", removed: true };
+  const removed = { email: "a@one.example", user_type: "USER", removed: true };
   assert.deepEqual(told(false, 7, removed), [], "a DM, listed and removed");
   assert.deepEqual(told(true, 8, removed), [["7"], ["7"]], "a thread, listed and removed");
 });

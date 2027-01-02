@@ -72,7 +72,7 @@ test("send: the monitor's own list, if it is open, keeps the monitor's log and c
 });
 
 test("731 send: allowEmailDomains lets no send into the DM of somebody allowFrom doesn't list", { skip }, async (t) => {
-  const s = setup(t, { conversations: { [idOf(1)]: dmWith(STRANGER, []) }, users: [{ id: STRANGER, email: "c@one.example", is_agent: false, removed: false }], section: { dmPolicy: "open", allowFrom: ["*", String(OWNER)], allowEmailDomains: ["one.example"] } });
+  const s = setup(t, { conversations: { [idOf(1)]: dmWith(STRANGER, []) }, users: [{ id: STRANGER, email: "c@one.example", user_type: "USER", is_agent: false, removed: false }], section: { dmPolicy: "open", allowFrom: ["*", String(OWNER)], allowEmailDomains: ["one.example"] } });
   await assert.rejects(s.send(`conv:${peerOf(1)}`), /nothing was sent/);
   assert.deepEqual(s.api.posts(), []);
 });
