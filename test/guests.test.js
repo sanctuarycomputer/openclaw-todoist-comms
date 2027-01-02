@@ -1,7 +1,7 @@
 // comms-plugin-778: a guest's message starts no turn, and so no job or skill, wherever the email rule holds (contract
 // comms-channel 1.5 §3). The rule (src/access.js), what openclaw's gate is told (src/dms.js), and the real monitor from
 // the poll on, in DMs and in channel threads, with openclaw stubbed. Each guest here has an email on an allowed domain,
-// so only their user type keeps them out.
+// so only their user type keeps them out; one in the log's test has none.
 import "./no-network.js";
 import test from "node:test";
 import assert from "node:assert/strict";
